@@ -641,6 +641,11 @@ func (s *Server) reportRun(c *ctx) (any, error) {
 		s.db.W.Exec(`UPDATE principals SET context_tokens=?, context_at=? WHERE id=?`, min(req.ContextTokens, int64(1e8)), now(), c.a.ID)
 	}
 	s.finishRun(req.GroupID, c.a.ID)
+	// v1.6.2: a run that really finished (ok) consumes the one-time org-change note; a failure leaves
+	// it for the next attempt, so a retried run still learns about the replacement.
+	if req.OK {
+		s.db.W.Exec(`UPDATE principals SET handoff_note='' WHERE id=? AND handoff_note<>''`, c.a.ID)
+	}
 	if err == nil {
 		s.failureAlerts(c.a.ID, req.GroupID, req.OK, req.Detail)
 	}

@@ -435,14 +435,14 @@ func (s *Server) dissolveIfEmpty(tx *sql.Tx, after *[]func(), bot, ws string) er
 func (s *Server) handoffNote(fate, fromName, toName string, reports int) string {
 	lang := s.instanceLang()
 	if fate == "report" {
-		return i18n.T(lang, "组织变动：你在组织架构里的位置变了：%s 接替了你的负责人位置，你原来的 %d 个下属、工作区、职位和职责都交给了它，现在你是它的下属。以后按新的上下级关系工作；这条说明只在这次运行里出现一次。", toName, reports)
+		return i18n.T(lang, "组织变动：你在组织架构里的位置变了：%s 接替了你的负责人位置，你原来的 %d 个下属、工作区、职位和职责都交给了它，现在你是它的下属。以后按新的上下级关系工作；这次运行会带上这条说明，运行成功后就不再出现。", toName, reports)
 	}
-	return i18n.T(lang, "组织变动：你在组织架构里的位置变了：%s 接替了你的负责人位置，你原来的 %d 个下属、工作区、职位和职责都交给了它，你不再属于原来的组织。以后按新的关系工作；这条说明只在这次运行里出现一次。", toName, reports)
+	return i18n.T(lang, "组织变动：你在组织架构里的位置变了：%s 接替了你的负责人位置，你原来的 %d 个下属、工作区、职位和职责都交给了它，你不再属于原来的组织。以后按新的关系工作；这次运行会带上这条说明，运行成功后就不再出现。", toName, reports)
 }
 
 // handoffNoteLead: the one-time note to's next run carries (it took over from's position).
 func (s *Server) handoffNoteLead(fromName string, reports int) string {
-	return i18n.T(s.instanceLang(), "组织变动：你接替了 %s 担任负责人。它的上级、组织、职位和职责、工作区以及手上的任务都交给了你，原来的 %d 个直接下属现在由你派活和验收。以后按新的上下级关系工作；这条说明只在这次运行里出现一次。", fromName, reports)
+	return i18n.T(s.instanceLang(), "组织变动：你接替了 %s 担任负责人。它的上级、组织、职位和职责、工作区以及手上的任务都交给了你，原来的 %d 个直接下属现在由你派活和验收。以后按新的上下级关系工作；这次运行会带上这条说明，运行成功后就不再出现。", fromName, reports)
 }
 
 // handoffNoteOf: the agent's pending one-time note ("" = none).

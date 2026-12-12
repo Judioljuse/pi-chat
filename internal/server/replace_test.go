@@ -121,8 +121,16 @@ func TestReplaceLead(t *testing.T) {
 	if got := me(next)["handoffNote"]; got == nil || !strings.Contains(got.(string), "接替了 Lead") {
 		t.Fatalf("/me handoffNote: %v", got)
 	}
-	// POST /runs/start (what the listener sends before reading /me) consumes it: the next run has none.
+	// A failed run (or a 503 retry) must not consume the note: POST /runs/start and a failed
+	// POST /runs leave it in place, so the next attempt still learns about the replacement.
 	next.ok("POST", "/runs/start", map[string]any{"groupId": ws})
+	next.ok("POST", "/runs", map[string]any{"groupId": ws, "ok": false, "detail": "codex 失败：503"})
+	if got := me(next)["handoffNote"]; got == nil {
+		t.Fatal("a failed run consumed the handoff note")
+	}
+	// A successful run consumes it: the next /me has nothing.
+	next.ok("POST", "/runs/start", map[string]any{"groupId": ws})
+	next.ok("POST", "/runs", map[string]any{"groupId": ws, "ok": true, "detail": "运行完成"})
 	if got := me(next)["handoffNote"]; got != nil {
 		t.Fatalf("note said twice: %v", got)
 	}
@@ -290,4 +298,26 @@ func memberOfGID(c *client, gid, pid string) bool {
 		}
 	}
 	return false
+}
+
+// The note is cleared by a successful run report, not by the run starting: one failing run keeps it
+// for the retry, and only a finished run drops it.
+func TestHandoffNoteClearedOnSuccessOnly(t *testing.T) {
+	e := newEnv(t)
+	alice := e.human("alice")
+	gid := alice.group("g")
+	a := e.agent(alice, "A", gid)
+	e.s.db.W.Exec(`UPDATE principals SET handoff_note='组织变动：测试' WHERE id=?`, a.id)
+	a.ok("POST", "/runs/start", map[string]any{"groupId": gid})
+	if got := e.s.handoffNoteOf(a.id); got == "" {
+		t.Fatal("runs/start cleared the note")
+	}
+	a.ok("POST", "/runs", map[string]any{"groupId": gid, "ok": false, "detail": "codex 失败：503"})
+	if got := e.s.handoffNoteOf(a.id); got == "" {
+		t.Fatal("a failed run cleared the note")
+	}
+	a.ok("POST", "/runs", map[string]any{"groupId": gid, "ok": true, "detail": "运行完成"})
+	if got := e.s.handoffNoteOf(a.id); got != "" {
+		t.Fatalf("a successful run did not clear the note: %q", got)
+	}
 }
