@@ -96,6 +96,9 @@ function codexFailHint(events) {
   const lines = String(events || '').split('\n').filter(Boolean);
   const last = lines.length ? lines[lines.length - 1] : '';
   if (!last) return '';
+  // v1.6.1 (dev group #534 item d): a model the gateway group does not serve fails the same way
+  // every time, so it must not be described as "not this machine's problem".
+  if (MODEL_NOT_SERVED.test(last)) return '这个模型在当前网关的组里不可用，换一个模型';
   const temp = TRANSIENT.test(last);
   return temp ? '模型服务暂时出错（会自动重试）' : '这是模型或网关返回的错误，不是本机的问题';
 }
@@ -2359,7 +2362,11 @@ export default function (pi) {
       // same way every time, so start a fresh one (any agent type) and run the job again; what came
       // before survives in the agent's long-term memory and the group's tasks and messages.
       const failText = `${r.error}\n${r.stderr}`;
-      const compact = COMPACT_FAILED.test(failText), full = compact || CONTEXT_FULL.test(failText), rejected = !full && sessionRejected(failText);
+      // v1.6.1 (dev group #534 item d): a model error fails the same way whatever the session, so it
+      // never counts as "context full" (an error that mentions compaction after a model switch used
+      // to replace a perfectly good session).
+      const modelBad = MODEL_NOT_SERVED.test(failText);
+      const compact = !modelBad && COMPACT_FAILED.test(failText), full = compact || (!modelBad && CONTEXT_FULL.test(failText)), rejected = !full && !modelBad && sessionRejected(failText);
       if (!r.ok && !contextReset && s.started && (full || rejected)) {
         contextReset = full ? 'full' : 'rejected';
         const old = s.id;
@@ -2801,6 +2808,11 @@ const sessionRejected = (e) => SESSION_REJECTED.test(e) && !CONTEXT_FULL.test(e)
 function failReason(err, lang = 'zh') {
   const e = String(err || '');
   const T = (zh, en) => (lang === 'en' ? en : zh);
+  // v1.6.1 (dev group #534 item d): the right words for a model the gateway group does not serve,
+  // before anything else it might quote ("Error running remote compact task: Model ... is not
+  // available for this group"): no new session helps, only another model does. A gateway status
+  // quoted in the same text keeps the temporary wording below (isPermanent says it is retried).
+  if (MODEL_NOT_SERVED.test(e) && isPermanent(e)) return T('这个模型在当前网关的组里不可用，请 owner 换一个模型', 'This model is not available for this group on the gateway; the owner should switch to another model');
   if (CONTEXT_FULL.test(e) || COMPACT_FAILED.test(e)) return T('会话上下文满了（会话太长），已经自动换了新会话，再 @ 我一次就行', 'The session context was full (the session got too long); it has been replaced with a new session automatically, just @ me again');
   if (sessionRejected(e)) return T('模型网关拒绝了请求（400），换了新会话也没好，请 owner 看看网关或者这次的消息内容', 'The model gateway rejected the request (400), and a new session did not help; the owner should check the gateway or this message');
   if (/Not logged in|\/login/i.test(e)) return T('模型未登录（这台机器的网关配置没有生效）', 'The model is not logged in (the gateway settings on this machine did not take effect)');
@@ -2832,13 +2844,24 @@ const TEMPORARY = /\b(429|502|503|504|529)\b|Service (Temporarily )?Unavailable|
 // even when the CLI's stderr also mentions 529 or overloaded: a timed-out long job must not be run
 // again for another full run limit, and a credential or balance error must not be retried.
 const MODEL_NAME = /unrecognized_model|model.*not (found|exist|support)/i;
-const isPermanent = (e) => (MODEL_NAME.test(e) ? !TEMPORARY.test(e) : PERMANENT.test(e));
+// v1.6.1 (dev group #534 item d): Codex 0.168 reports a model the gateway group does not serve as
+// `Model "gpt-6.3-astra" is not available for this group` (codex_error_info model_not_found,
+// stock-opus 12-12 02:35-02:42, 4 runs). It fails every run the same way, so it is permanent: no
+// session replacement (the session is fine, the model is not) and no gateway retries.
+const MODEL_NOT_SERVED = /model_not_found|model .* is not available for (this|the) group/i;
+// Like a model-name error, it yields to a gateway 5xx/429 quoted in the same text: the upstream
+// call that could not be satisfied may be quoted next to it.
+const isPermanent = (e) => ((MODEL_NOT_SERVED.test(e) || MODEL_NAME.test(e)) ? !TEMPORARY.test(e) : PERMANENT.test(e));
 // Failed attempts a saved retry record stands for: older records have no count (one failure), and a
 // run interrupted by a restart (v1.5.2) is saved with attempt 0, since it never failed.
 const retryAttempts = (prev) => (!prev ? 0 : typeof prev === 'object' ? prev.attempt ?? 1 : 1);
 function retryDelay(err, prev) {
   const done = retryAttempts(prev);
   const e = String(err || '');
+  // v1.6.1 (dev group #534 item d): a model the gateway group does not serve does not start
+  // working five minutes later; report it once and stop, the owner switches the model and asks again.
+  // A gateway status in the same text still wins (isPermanent decides), as for a model name.
+  if (MODEL_NOT_SERVED.test(e) && isPermanent(e)) return 0;
   const transient = TRANSIENT.test(e) && !isPermanent(e) && !CONTEXT_FULL.test(e) && !COMPACT_FAILED.test(e);
   if (!transient) return done ? 0 : RETRY_MS;
   return TRANSIENT_DELAYS[done] || 0;
@@ -4325,7 +4348,7 @@ function isMain() {
   try { return import.meta.url === pathToFileURL(fs.realpathSync(process.argv[1])).href; } catch { return import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href; }
 }
 
-export { Listener, pickedCli, attachCliRefusal, localCeiling, groupCliChange, isHandoffNote, agyResumeCounts, NO_MCP_CLIS, TRANSIENT, AGY_MISSING, agyResumeStale, codexResumeUnusable, CODEX_PROVIDER_MISMATCH, codexFailHint, agentKind, langOf, fmtInbox, freeMemory, parseAfter, parseSize, queueTurn, codexContext, agyCommand, agyInput, detectClis, findExe, agentKindWith, cliChangeOf, cliNoteOf, outputParser, sessionRejected, pickTrigger, extraGroupsBlock, MERGE_MAX, memoryBlock, MEMORY_FULL, pendingRetries, RETRY_MS, retryDelay, TRANSIENT_DELAYS, mdWithUploadedImages, installSkills, skillDirs, blockHash, PROMPT_FULL_EVERY, claudeContext, gatewayModels, tomlSection, splitModel, orgBlock, sessionFiles, retiredFromLog, SESSION_ID, CONTEXT_FULL, COMPACT_FAILED, hostlessEnv, describeTool, agentCommand, botBlocks, listModels, failReason, isSilentReply, isAckOnly, repeatsReply, fmtMessage, fmtForward, stripReplyPrefix, askerIds, rulesBlock, dispatcherLine, buildPrompt, normalizeMentions };
+export { Listener, pickedCli, attachCliRefusal, localCeiling, groupCliChange, isHandoffNote, agyResumeCounts, NO_MCP_CLIS, TRANSIENT, AGY_MISSING, agyResumeStale, codexResumeUnusable, CODEX_PROVIDER_MISMATCH, codexFailHint, agentKind, langOf, fmtInbox, freeMemory, parseAfter, parseSize, queueTurn, codexContext, agyCommand, agyInput, detectClis, findExe, agentKindWith, cliChangeOf, cliNoteOf, outputParser, sessionRejected, pickTrigger, extraGroupsBlock, MERGE_MAX, memoryBlock, MEMORY_FULL, pendingRetries, RETRY_MS, retryDelay, TRANSIENT_DELAYS, mdWithUploadedImages, installSkills, skillDirs, blockHash, PROMPT_FULL_EVERY, claudeContext, gatewayModels, tomlSection, splitModel, orgBlock, sessionFiles, retiredFromLog, SESSION_ID, CONTEXT_FULL, COMPACT_FAILED, MODEL_NOT_SERVED, isPermanent, hostlessEnv, describeTool, agentCommand, botBlocks, listModels, failReason, isSilentReply, isAckOnly, repeatsReply, fmtMessage, fmtForward, stripReplyPrefix, askerIds, rulesBlock, dispatcherLine, buildPrompt, normalizeMentions };
 
 if (isMain()) {
   const argv = parseArgs(process.argv.slice(2));

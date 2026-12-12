@@ -18,6 +18,7 @@ const log = path.join(tmp, 'argv.log');
 //              session (no resume) answers normally
 //   fail     - exit 1 with nothing on stderr (a failure that says nothing about the session)
 //   silent   - exit 1 with nothing on stderr, the reason only on the JSON stream (item c)
+//   model    - the gateway group does not serve the model, real 0.168 wording (item d)
 //   ok       - a normal answer
 fs.writeFileSync(path.join(bin, 'codex'), `#!/bin/sh
 printf '%s\\n' "$0 $*" >> ${log}
@@ -34,6 +35,14 @@ case "$FAKE_CODEX_MODE" in
     ;;
   fail)
     echo '{"type":"thread.started","thread_id":"99999999-9999-4999-8999-999999999999"}'
+    exit 1
+    ;;
+  model)
+    echo '{"type":"thread.started","thread_id":"88888888-8888-4888-8888-888888888888"}'
+    echo '{"type":"turn.started"}'
+    echo '{"type":"error","message":"Error running remote compact task: Model \\"gpt-6.3-astra\\" is not available for this group"}'
+    echo '{"type":"turn.failed","error":{"message":"Error running remote compact task: Model \\"gpt-6.3-astra\\" is not available for this group"}}'
+    echo '2026-12-12T02:35:31.000Z ERROR codex_core::session::turn: Failed to run pre-sampling compact: Model "gpt-6.3-astra" is not available for this group' >&2
     exit 1
     ;;
   silent)
@@ -267,3 +276,52 @@ test('3c. the fail hint names a temporary error as temporary', () => {
   assert.match(codexFailHint('unexpected status 429 Too Many Requests'), /暂时/);
 });
 
+// v1.6.1 (dev group #534 item d): "Model ... is not available for this group" is permanent. The
+// session is fine (only the model is not), so it must not be replaced, and no retry is scheduled:
+// the run is reported once with the model named.
+const MODEL_ERROR = 'codex 失败：退出码 1 Error running remote compact task: Model "gpt-6.3-astra" is not available for this group 2026-12-12T02:35:31.000Z ERROR codex_core::session::turn: Failed to run pre-sampling compact';
+
+test('6a. a model the gateway does not serve keeps the session and schedules no retry', async () => {
+  const { retryDelay, RETRY_MS, failReason, MODEL_NOT_SERVED, isPermanent } = m;
+  assert.equal(MODEL_NOT_SERVED.test(MODEL_ERROR), true);
+  assert.equal(isPermanent(MODEL_ERROR), true);
+  assert.equal(retryDelay(MODEL_ERROR, undefined), 0, 'not even the first 5-minute retry');
+  assert.equal(retryDelay(MODEL_ERROR, { attempt: 1 }), 0);
+  // A gateway status quoted in the same text still wins (the upstream call that failed may be
+  // quoted next to the model error): it is temporary and retried.
+  assert.equal(isPermanent('unexpected status 503 Service Unavailable model "x" is not available for this group'), false);
+  assert.equal(retryDelay('unexpected status 503 Service Unavailable model "x" is not available for this group', undefined), 5 * 60e3);
+  assert.match(failReason(MODEL_ERROR), /这个模型在当前网关的组里不可用/);
+  assert.match(failReason(MODEL_ERROR, 'en'), /not available for this group/);
+  // It still is not a generic failure, and a plain 429/503 stays temporary.
+  assert.notEqual(failReason(MODEL_ERROR), '运行出错');
+  assert.equal(retryDelay('unexpected status 503 Service Unavailable', undefined), RETRY_MS);
+});
+
+test('6b. a model error after a compaction message does not replace the Codex session', async () => {
+  // The real failure (stock-opus 12-12 02:35:31) was "Error running remote compact task: Model ...
+  // is not available", which the compaction rule used to read as "context full, start a new session".
+  const l = makeListener({ id: 'u_o', kind: 'human', canCommandYou: true }, { dir: path.join(tmp, 'agent-model'), gid: 'g_model' });
+  l.state.main = { id: '22222222-2222-4222-8222-222222222222', createdAt: Date.now(), runs: 1, started: true, cwd: path.join(tmp, 'proj'), agent: 'codex' };
+  fs.mkdirSync(path.join(tmp, 'proj'), { recursive: true });
+  l.saveState();
+  process.env.FAKE_CODEX_MODE = 'model';
+  const mark = fs.existsSync(log) ? fs.statSync(log).size : 0;
+  try {
+    await l.runJob({ groupId: 'g_model' });
+  } finally {
+    process.env.FAKE_CODEX_MODE = '';
+  }
+  const calls = fs.readFileSync(log, 'utf8').slice(mark).trim().split('\n').filter(Boolean);
+  assert.equal(calls.length, 1, `one attempt, no fresh session: ${calls.join(' | ')}`);
+  assert.match(calls[0], /exec resume 22222222/, 'it resumed the old session');
+  const st = JSON.parse(fs.readFileSync(path.join(l.dir, 'state.json'), 'utf8'));
+  assert.equal(st.main.id, '88888888-8888-4888-8888-888888888888', 'the session it ran, not a replaced one');
+  assert.deepEqual(l.state.retries, {}, 'no retry scheduled');
+  const r = l.runs.runs.at(-1);
+  assert.equal(r.ok, false);
+  assert.match(r.detail, /这个模型在当前网关的组里不可用/, r.detail);
+  assert.ok(l.runs.replies.some((t) => /这个模型在当前网关的组里不可用/.test(t)), l.runs.replies.join(' | '));
+  // The failure reason on the run and in the group names the model, not "退出码 1".
+  assert.doesNotMatch(r.detail, /^.*失败：退出码 1$/);
+});
