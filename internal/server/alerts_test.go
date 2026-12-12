@@ -67,7 +67,22 @@ func TestFailKind(t *testing.T) {
 		"运行超时（长任务请用 job 命令放到后台跑）":              "timeout",
 		// v1.6.1: a model the gateway group does not serve is its own kind, not a gateway outage.
 		"codex full 2s 失败：这个模型在当前网关的组里不可用，请 owner 换一个模型；退出码 1 Error running remote compact task: Model \"gpt-6.3-astra\" is not available for this group": "model",
-		"退出码 1": "other",
+		// v1.6.1 review round 3 item 3: a gateway status quoted next to the model error wins, as in
+		// the listener (it retries such an error), or the alert would say "switch model" for a 5xx.
+		"unexpected status 503 Service Unavailable: Model \"x\" is not available for this group": "gateway",
+		"model_not_found; no available accounts":                                                 "gateway",
+		"model_not_found: 429 Too Many Requests":                                                 "ratelimit",
+		// A plain 429-only detail stays a rate limit too (no separate gateway wording to catch it).
+		"unexpected status 429 Too Many Requests": "ratelimit",
+		// A session id that happens to contain 502 is not a gateway status.
+		"session 01a50233 failed: model_not_found \"x\" is not available for this group": "model",
+		// 429 is a rate limit, not an outage, even beside a 5xx — the listener's failReason puts
+		// TEMPORARY_5XX first, and retryDelay treats the two the same anyway.
+		"model_not_found: 503 Service Unavailable; 429 Too Many Requests": "gateway",
+		// Quota wording the listener also counts as temporary.
+		"model_not_found: out of quota":        "ratelimit",
+		"model_not_found: rate_limit_exceeded": "ratelimit",
+		"退出码 1":                                "other",
 	} {
 		if k, _, _ := failKind(detail); k != want {
 			t.Errorf("failKind(%q) = %s, want %s", detail, k, want)

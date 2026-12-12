@@ -9,6 +9,7 @@ package server
 
 import (
 	"database/sql"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -34,11 +35,14 @@ func failKind(detail string) (key, label, advice string) {
 		return "requeued", "", ""
 	// v1.6.1: a model the gateway group does not serve (Codex model_not_found). Not the gateway being
 	// down: it fails every run until the owner picks another model, and a new session does not help.
-	case strings.Contains(detail, "这个模型在当前网关的组里不可用") || strings.Contains(d, "model_not_found") || strings.Contains(d, "is not available for this group"): // i18n-ignore
+	// Review round 3 item 3: a gateway 5xx/429 quoted in the same text wins, exactly as in the
+	// listener (isPermanent yields to it and retries), so the alert names the outage or the rate
+	// limit, not the model.
+	case isModelError(detail, d) && !gatewayStatus(detail, d) && !rateStatus(detail, d): // i18n-ignore
 		return "model", i18n.K("模型在当前网关的组里不可用"), i18n.K("在「我的 agent」里换一个模型；换新会话没用。")
-	case strings.Contains(d, "no available accounts") || strings.Contains(detail, "5xx") || strings.Contains(d, " 503") || strings.Contains(d, " 502") || strings.Contains(d, " 529") || strings.Contains(d, "overloaded"):
+	case gatewayStatus(detail, d):
 		return "gateway", i18n.K("模型网关暂时不可用（5xx / 没有可用账号）"), i18n.K("去模型网关后台看账号和额度；急的话在「我的 agent」里临时换一个别的网关的模型。listener 会每 5 分钟自动重试。")
-	case strings.Contains(detail, "429") || strings.Contains(detail, "限流") || strings.Contains(detail, "额度"): // i18n-ignore
+	case rateStatus(detail, d): // i18n-ignore
 		return "ratelimit", i18n.K("模型额度不足或被限流（429）"), i18n.K("去模型网关后台看额度；或者临时换模型。")
 	case strings.Contains(detail, "（400）") || strings.Contains(d, "api error: 400"): // i18n-ignore
 		return "rejected", i18n.K("模型网关拒绝了请求（400）"), i18n.K("换新会话也没好，看看是不是这次的消息内容或网关的问题；可以在「我的 agent」里重置会话后再 @ 它。")
@@ -48,6 +52,39 @@ func failKind(detail string) (key, label, advice string) {
 		return "auth", i18n.K("模型服务鉴权失败或未登录"), i18n.K("检查这台机器上的模型网关配置。")
 	}
 	return "other", i18n.K("运行出错"), i18n.K("详情在「我的 agent」的最近运行里。")
+}
+
+// isModelError reports Codex's "model the gateway group does not serve". d is detail lower-cased.
+func isModelError(detail, d string) bool { // i18n-ignore
+	return strings.Contains(detail, "这个模型在当前网关的组里不可用") || strings.Contains(d, "model_not_found") ||
+		strings.Contains(d, "is not available for this group")
+}
+
+// gatewayCode / rateCode match an HTTP status as a whole number: a session id like 01a50233 must
+// not count as a 502 (v1.6.1 review round 3 item 3).
+var (
+	gatewayCode = regexp.MustCompile(`\b(502|503|504|529)\b`)
+	rateCode    = regexp.MustCompile(`\b429\b`)
+)
+
+// gatewayStatus reports a temporary gateway failure the listener retries (the 5xx family, no
+// accounts, an overloaded upstream). A model error quoted next to one of these is retried by the
+// listener, so failKind must not call it a model problem (review round 3 item 3).
+func gatewayStatus(detail, d string) bool { // i18n-ignore
+	return strings.Contains(d, "no available accounts") || strings.Contains(d, "5xx") ||
+		gatewayCode.MatchString(d) || strings.Contains(d, "overloaded") ||
+		strings.Contains(detail, "服务暂时不可用") || strings.Contains(detail, "网关超时") || // i18n-ignore
+		strings.Contains(d, "service unavailable") || strings.Contains(d, "gateway timeout") ||
+		strings.Contains(d, "bad gateway")
+}
+
+// rateStatus reports a rate limit or exhausted quota: the listener treats these as temporary too.
+// A 429 is a rate limit even when the same text also carries a 5xx; the two are retried alike,
+// only the alert's wording differs.
+func rateStatus(detail, d string) bool { // i18n-ignore
+	return strings.Contains(detail, "限流") || strings.Contains(detail, "额度") || // i18n-ignore
+		rateCode.MatchString(d) || strings.Contains(d, "rate limit") || strings.Contains(d, "rate_limit") ||
+		strings.Contains(d, "quota") || strings.Contains(d, "too many requests")
 }
 
 // failureAlerts runs after a run report is stored (no cursor of the caller is open).
