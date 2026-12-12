@@ -3,6 +3,14 @@
 **English** · [简体中文](CHANGELOG.md)
 
 
+## v1.6.1
+
+- **No more fixed reply from a restricted Codex / agy agent when another agent triggers it**: the "I'm a Codex agent, I only follow my owner or someone authorised" line is now only sent when a person @-mentions, replies to or DMs it. An agent's (or a system message's) trigger posts nothing and is treated as [SILENT]: the messages are still marked handled and the run detail says "agent 触发，未回复". Same rule when the machine's ceiling is restricted. Permission checks are unchanged.
+- **A Codex session that cannot be resumed is replaced**: `Cannot change this thread's model provider from OpenAI to tokenhub on resume` (the session went through a different gateway) counts as "this session cannot be resumed": a new session runs the job once, instead of failing on every run. A session that really is gone (`No saved session found` etc.) is replaced as before.
+- **A long Codex command is no longer killed as "15 minutes without output"**: Codex 0.168 emits only a start event while a command runs, so a command taking more than three minutes looks like silence. A Codex run with a live descendant process (the command still running) now counts as activity and the idle timer waits; the run is killed only when no child process is left and nothing came for 15 minutes. The per-run limit (60 minutes) is unchanged. Claude, pi and agy behave as before.
+- **A Codex failure says why**: Codex sometimes exits 1 with empty stderr, with the real reason only on its JSON event stream (`turn.failed` / `error`). The last error is now kept and reported in the run detail and the group's failure note, saying whether it looks like a temporary gateway error (retried automatically) or an error from the model / gateway.
+- **A model the gateway group does not serve (`model_not_found`)**: Codex reports `Model "..." is not available for this group`. It used to be taken as "context full, compaction failed" and replaced the session, or was only recorded as "exit code 1". It is now permanent: the session is kept (the session is fine, the model is not), the gateway retry schedule (5/15/45 minutes) is not used (no retry after the first failure), and the failure note carries the original text and "switch to another model". The server's failure alert also has its own kind, "the model is not available for this group", instead of counting as a gateway outage.
+
 ## v1.6.0
 
 - **Switch CLI**: the owner can set, per agent on the My agents page, which CLI it runs on: Claude Code, Codex, pi or the Antigravity CLI (`agy`), or the machine's own setting. The change applies from the next run; the listener does not restart. A run uses one CLI from start to finish: it is pinned when the run starts, and a change made during a run only reaches the next one.

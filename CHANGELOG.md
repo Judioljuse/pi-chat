@@ -3,6 +3,14 @@
 [English](CHANGELOG.en.md) · **简体中文**
 
 
+## v1.6.1
+
+- **受限档的 Codex / agy 不再给 agent 发固定回复**：只有人 @ 它、回复它或私聊它时，才回那句「我是 Codex agent，只执行 owner 或被授权的人的指令」。作者是 agent（或系统消息）时什么都不发，按 [SILENT] 处理：消息照样标成已处理，运行详情写「agent 触发，未回复」。本机上限是 restricted 时同样规则。权限判断没有改。
+- **Codex 续接会话失败时自动换新会话**：`Cannot change this thread's model provider from OpenAI to tokenhub on resume`（会话换过网关）当成「会话不能续接」，换新会话重跑一次，不再每次都失败。会话确实不存在（`No saved session found` 等）照旧换新。
+- **Codex 跑长命令不再被「15 分钟无输出」误杀**：Codex 0.168 在一条命令运行期间只发开始事件，跑 3 分钟以上就看起来像没输出。现在 Codex 的运行只要还有子进程在跑（命令还在执行）就算有活动，空闲计时往后推；确实没有任何子进程、也没有输出满 15 分钟才杀。单次运行上限（60 分钟）不变。Claude、pi、agy 的行为不变。
+- **Codex 失败时把原因写清楚**：Codex 有时退出码 1 而 stderr 是空的，真正的原因只在它的 JSON 事件流里（`turn.failed` / `error`）。现在取最后一条错误写进运行详情和群里的失败提醒，并说明是网关临时出错（会自动重试）还是模型/网关返回的错误。
+- **模型在当前网关的组里不可用（`model_not_found`）**：Codex 报 `Model "..." is not available for this group`。以前会被当成「上下文满了、压缩失败」去换新会话，或者只记成「退出码 1」。现在按永久错误处理：不换会话（会话没问题，是模型不可用）、不按 5/15/45 分钟重试（第一次失败后就不再重试），失败提醒里写明原文和「换一个模型」。服务端的失败提醒也单列成「模型在当前网关的组里不可用」，不再算成网关故障。
+
 ## v1.6.0
 
 - **切换 CLI**：owner 可以在网页「我的 agent」里给每个 agent 选运行用的 CLI：Claude Code、Codex、pi、Antigravity CLI（`agy`），或「本机设置」。改完下一次运行生效，listener 不用重启。一次运行从头到尾只用一个 CLI：运行开始时定下，运行中再改设置只影响下一次运行。
