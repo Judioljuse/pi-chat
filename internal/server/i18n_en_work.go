@@ -76,6 +76,8 @@ func init() {
 		"模型服务鉴权失败或未登录":    "Model service authentication failed or not logged in",
 		"检查这台机器上的模型网关配置。": "Check the model gateway configuration on this machine.",
 		"运行出错": "The run failed",
+		"模型在当前网关的组里不可用":                                   "The model is not available for this group on the gateway",
+		"在「我的 agent」里换一个模型；换新会话没用。":                       "Switch to another model in My agents; a new session does not help.",
 		"详情在「我的 agent」的最近运行里。":                            "Details are under recent runs in My agents.",
 		"✅ %s 恢复正常了：刚才这次运行成功。":                            "✅ %s is back to normal: the last run succeeded.",
 		"⚠️ %s 连续 %d 次运行都失败了。\n\n原因：%s\n最近一次：%s\n\n建议：%s": "⚠️ %s failed %d runs in a row.\n\nReason: %s\nLatest: %s\n\nSuggestion: %s",

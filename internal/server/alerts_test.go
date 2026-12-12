@@ -65,6 +65,8 @@ func TestFailKind(t *testing.T) {
 		"模型服务额度不足或被限流（429）":                    "ratelimit",
 		"模型网关拒绝了请求（400），换了新会话也没好":              "rejected",
 		"运行超时（长任务请用 job 命令放到后台跑）":              "timeout",
+		// v1.6.1: a model the gateway group does not serve is its own kind, not a gateway outage.
+		"codex full 2s 失败：这个模型在当前网关的组里不可用，请 owner 换一个模型；退出码 1 Error running remote compact task: Model \"gpt-6.3-astra\" is not available for this group": "model",
 		"退出码 1": "other",
 	} {
 		if k, _, _ := failKind(detail); k != want {

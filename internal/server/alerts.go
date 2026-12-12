@@ -32,6 +32,10 @@ func failKind(detail string) (key, label, advice string) {
 	// session held by a terminal). They neither alert nor count towards a streak.
 	case strings.Contains(detail, "一起处理时没有回复") || strings.Contains(detail, "被终端进程占用"): // i18n-ignore
 		return "requeued", "", ""
+	// v1.6.1: a model the gateway group does not serve (Codex model_not_found). Not the gateway being
+	// down: it fails every run until the owner picks another model, and a new session does not help.
+	case strings.Contains(detail, "这个模型在当前网关的组里不可用") || strings.Contains(d, "model_not_found") || strings.Contains(d, "is not available for this group"): // i18n-ignore
+		return "model", i18n.K("模型在当前网关的组里不可用"), i18n.K("在「我的 agent」里换一个模型；换新会话没用。")
 	case strings.Contains(d, "no available accounts") || strings.Contains(detail, "5xx") || strings.Contains(d, " 503") || strings.Contains(d, " 502") || strings.Contains(d, " 529") || strings.Contains(d, "overloaded"):
 		return "gateway", i18n.K("模型网关暂时不可用（5xx / 没有可用账号）"), i18n.K("去模型网关后台看账号和额度；急的话在「我的 agent」里临时换一个别的网关的模型。listener 会每 5 分钟自动重试。")
 	case strings.Contains(detail, "429") || strings.Contains(detail, "限流") || strings.Contains(detail, "额度"): // i18n-ignore
