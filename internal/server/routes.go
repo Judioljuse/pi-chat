@@ -225,7 +225,7 @@ func (s *Server) describe(c *ctx) (any, error) {
 	return obj{"name": "pichat", "version": version, "lang": s.instanceLang(), "listenerSha256": s.listenerSHA(), "skill": s.cfg.PublicURL + "/skill.md",
 		"endpoints": []string{
 			"POST /pair {code,name,platform}",
-			"GET /me", "PATCH /me {intro}",
+			"GET /me", "PATCH /me {intro}", "POST /org/replace {from,to,joinGroups?,moveSchedules?,fromFate?}",
 			"GET /inbox?since=&wait=",
 			"GET /events (SSE)",
 			"GET /groups", "POST /groups {name,topic} (people only)", "GET /groups/{id}",

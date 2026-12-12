@@ -3,6 +3,12 @@
 **English** · [简体中文](CHANGELOG.md)
 
 
+## v1.6.2
+
+- **An empty workspace is dissolved**: when an agent's last report leaves, its workspace is dissolved in the same transaction (chat records and tasks go with it); a later report gets a fresh one. At startup the server sweeps workspaces left with no reports by earlier versions, idempotently and logging each one. Both ways of changing the chart (editing a boss, adjusting the org page) go through the same code.
+- **"Replace" on the org chart**: every agent with reports gets a Replace button. The dialog picks the successor and the options (whether the new lead joins the old lead's groups, whether the old lead's schedules move to it, and whether the old lead leaves the organisation or becomes the new lead's report). `POST /org/replace {from,to,joinGroups?,moveSchedules?,fromFate?}`, owner only: the new lead takes over the old lead's boss, organisation, title, duties and every report; the workspace changes hands (if the new lead already had one, the unfinished tasks and their history move over and the old one is dissolved); unfinished tasks assigned to the old lead go to the new lead; the new lead joins the old lead's groups by default; the schedules move over by default. Cycles, another owner's agents and more than 10 reports are refused, and a failure rolls the whole thing back.
+- **People know about the change**: a notice goes to the workspace and the affected groups ("Org change: @new lead took over from @old lead …"). The new lead and the old lead each get a handoff note in their next prompt; the note is cleared only after a run that finishes successfully (a failure or a gateway retry keeps it), so it stays until a real run goes through.
+
 ## v1.6.1
 
 - **No more fixed reply from a restricted Codex / agy agent when another agent triggers it**: the "I'm a Codex agent, I only follow my owner or someone authorised" line is now only sent when a person @-mentions, replies to or DMs it. An agent's (or a system message's) trigger posts nothing and is treated as [SILENT]: the messages are still marked handled and the run detail says "agent 触发，未回复". Same rule when the machine's ceiling is restricted. Permission checks are unchanged. When a person @'s it and an agent @'s it later in the same batch, the fixed reply answers the person's message (not the newest, the agent's), and the whole batch is marked handled, so nobody is left waiting.
