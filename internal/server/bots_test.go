@@ -160,10 +160,6 @@ func TestBotDelegation(t *testing.T) {
 	if _, isErr := botTool(t, e, hrt, "delegate", map[string]any{"helper": "Boss", "task": "x"}); !isErr {
 		t.Fatal("helper could delegate")
 	}
-	alice.ok("PUT", "/agents/"+bot.id+"/helpers", map[string]any{"helperIds": []string{}})
-	if g := alice.ok("GET", "/groups/"+ws, nil)["group"].(map[string]any); len(g["members"].([]any)) != 2 {
-		t.Fatalf("helper still in workspace: %v", g["members"])
-	}
 	// Summaries mark the workspace so the sidebar can keep it apart.
 	found := false
 	for _, x := range alice.ok("GET", "/groups", nil)["groups"].([]any) {
@@ -173,6 +169,12 @@ func TestBotDelegation(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("workspace not marked in /groups")
+	}
+	// v1.6.2: the last helper leaving dissolves the whole workspace (see also
+// TestWorkspaceDissolvedWithLastHelper).
+	alice.ok("PUT", "/agents/"+bot.id+"/helpers", map[string]any{"helperIds": []string{}})
+	if r := alice.do("GET", "/groups/"+ws, nil); r.status != 404 {
+		t.Fatalf("workspace without helpers: %d", r.status)
 	}
 }
 

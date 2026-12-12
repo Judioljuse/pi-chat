@@ -309,10 +309,52 @@ func (s *Server) setHelpers(owner *actor, bot string, helperIDs []string) error 
 				}
 			}
 		}
+		// v1.6.2: a bot without a single helper is not a boss any more: dissolve its workspace in the
+		// same transaction (the owner asked for it to go, chat records included). A later helper
+		// makes a fresh one.
+		if ws != "" {
+			var left int
+			if err := tx.QueryRow(`SELECT COUNT(*) FROM bot_helpers h JOIN principals p ON p.id=h.helper_id WHERE h.bot_id=? AND p.deleted_at IS NULL`, bot).Scan(&left); err != nil {
+				return err
+			}
+			if left == 0 {
+				if err := s.dissolve(tx, after, ws); err != nil {
+					return err
+				}
+			}
+		}
 		*after = append(*after, func() { s.hub.sendHumans(c.a.ID, encodeEvent(0, "groups", obj{})) })
 		return nil
 	})
 	return err
+}
+
+// sweepEmptyWorkspaces (v1.6.2): dissolve every workspace whose bot has no helper left. Run once at
+// startup for the workspaces left behind before this version; idempotent, it logs each one it removed.
+func (s *Server) sweepEmptyWorkspaces() {
+	rows, err := s.db.R.Query(`SELECT g.id,g.work_of,COALESCE(p.display_name,'') FROM groups g LEFT JOIN principals p ON p.id=g.work_of
+		WHERE g.work_of IS NOT NULL AND g.work_of <> ''
+		AND NOT EXISTS (SELECT 1 FROM bot_helpers h JOIN principals hp ON hp.id=h.helper_id WHERE h.bot_id=g.work_of AND hp.deleted_at IS NULL)`)
+	if err != nil {
+		return
+	}
+	type ws struct{ gid, bot, name string }
+	var list []ws
+	for rows.Next() {
+		var w ws
+		if rows.Scan(&w.gid, &w.bot, &w.name) == nil {
+			list = append(list, w)
+		}
+	}
+	rows.Close()
+	for _, w := range list {
+		err := s.tx(func(tx *sql.Tx, after *[]func()) error { return s.dissolve(tx, after, w.gid) })
+		if err != nil {
+			s.log.Error("解散空工作区失败", "group", w.gid, "bot", w.bot, "err", err)
+			continue
+		}
+		s.log.Info("解散了没有手下的工作区", "group", w.gid, "bot", w.bot, "name", w.name)
+	}
 }
 
 // workspaceBot: the bot whose workspace gid is ("" for ordinary groups).

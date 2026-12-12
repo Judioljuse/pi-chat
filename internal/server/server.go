@@ -247,6 +247,7 @@ func (s *Server) Run(ctx context.Context) error {
 	go s.opsLoop(ctx)
 	go s.backfillDefaultSchedules()
 	go s.renameWorkspaces()
+	go s.sweepEmptyWorkspaces() // v1.6.2: workspaces left behind by an org change before this version
 	srv := &http.Server{Addr: s.cfg.Listen, Handler: s.mux, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 120 * time.Second}
 	s.httpSrv = srv
 	s.startUpdates(ctx)
