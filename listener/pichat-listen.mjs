@@ -1796,8 +1796,12 @@ class Listener {
       const cliChange = switchNote;
       // A restricted trigger gets a fixed reply and no run: the CLI switch this run would have
       // announced stays pending for the next run that really starts (review round 2 item C).
-      if (tier === 'restricted' && cli === 'codex' && !this.config.forward) return await this.codexRestricted(gid, trigger, freshToken, !!cmdTrigger, lang, switchFrom);
-      if (tier === 'restricted' && cli === 'agy' && !this.config.forward) return await this.agyRestricted(gid, trigger, freshToken, !!cmdTrigger, lang, switchFrom);
+      // v1.6.1: the fixed reply is only for a person addressing the agent (@, reply or DM). An agent
+      // that @'d it gets the fixed line dozens of times a day for nothing (dev group #532); an agent
+      // trigger or a system message is handled silently, exactly like the model's own [SILENT].
+      const humanAsk = trigger.author?.kind === 'human' && aimedFresh.includes(trigger);
+      if (tier === 'restricted' && cli === 'codex' && !this.config.forward) return await this.codexRestricted(gid, trigger, freshToken, !!cmdTrigger, lang, switchFrom, humanAsk);
+      if (tier === 'restricted' && cli === 'agy' && !this.config.forward) return await this.agyRestricted(gid, trigger, freshToken, !!cmdTrigger, lang, switchFrom, humanAsk);
       this.cliSwitchedFrom = '';
       if (!this.countRun()) {
         this.log(`今日 run 已达上限 ${DAILY_CAP}，跳过群 ${gid}`);
@@ -2153,6 +2157,14 @@ class Listener {
     }
   }
 
+  // v1.6.1: a restricted trigger from an agent (or a system message) gets no reply: mark the
+  // messages handled and report it as a silent run, so nothing is left unread and the owner sees why.
+  async settleCapped(gid, trigger, why) {
+    const g = this.groups.get(gid);
+    if (g) g.doneSeq = Math.max(g.doneSeq, trigger.seq);
+    await this.call('POST', '/runs', { groupId: gid, ok: true, detail: why.slice(0, 1000) }).catch((e) => this.log('上报 run 失败：', e.message));
+  }
+
   // A non-commander @ of a Codex agent: one fixed reply per trigger (opKey), Codex is not started.
   // capped: the trigger is a commander's, but the machine ceiling is restricted.
   // Forward mode (v0.8.0, `config --forward '<command>'`): the wake goes to an external bot instead of
@@ -2183,7 +2195,15 @@ class Listener {
     });
   }
 
-  async codexRestricted(gid, trigger, freshToken, capped, lang = 'zh', switchFrom = '') {
+  // humanAsk: the trigger is a person's message aimed at this agent (@, reply or DM). An agent
+  // trigger (or anything else) is silent: the messages are marked handled, /runs says why, nothing is
+  // posted (v1.6.1, dev group #532: agents reporting to a Codex agent made it post this line dozens
+  // of times a day).
+  async codexRestricted(gid, trigger, freshToken, capped, lang = 'zh', switchFrom = '', humanAsk = true) {
+    if (!humanAsk) {
+      this.log(`群 ${gid} 触发 #${trigger.seq} ${capped ? '本机上限是 restricted' : '不是指挥者'}，作者是 ${trigger.author?.kind || '系统'}：Codex 不运行，也不发送固定回复`);
+      return this.settleCapped(gid, trigger, 'agent 触发，未回复');
+    }
     this.log(`群 ${gid} 触发 #${trigger.seq} ${capped ? '本机上限是 restricted' : '不是指挥者'}：Codex 不运行，发送固定回复${switchFrom ? `（CLI 切换说明留到下一次真正运行：${switchFrom} → codex）` : ''}`);
     let ok = true, detail = 'codex restricted 未运行（固定回复）';
     try {
@@ -2199,7 +2219,11 @@ class Listener {
 
   // v1.6.0: agy (Antigravity CLI) has no confirmed tool-free mode either: a restricted trigger gets
   // this fixed reply instead of a run (no model call), like Codex.
-  async agyRestricted(gid, trigger, freshToken, capped, lang = 'zh', switchFrom = '') {
+  async agyRestricted(gid, trigger, freshToken, capped, lang = 'zh', switchFrom = '', humanAsk = true) {
+    if (!humanAsk) {
+      this.log(`群 ${gid} 触发 #${trigger.seq} ${capped ? '本机上限是 restricted' : '不是指挥者'}，作者是 ${trigger.author?.kind || '系统'}：agy 不运行，也不发送固定回复`);
+      return this.settleCapped(gid, trigger, 'agent 触发，未回复');
+    }
     this.log(`群 ${gid} 触发 #${trigger.seq} ${capped ? '本机上限是 restricted' : '不是指挥者'}：agy 不运行，发送固定回复${switchFrom ? `（CLI 切换说明留到下一次真正运行：${switchFrom} → agy）` : ''}`);
     let ok = true, detail = 'agy restricted 未运行（固定回复）';
     try {
