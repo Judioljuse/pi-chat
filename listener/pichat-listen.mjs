@@ -88,6 +88,17 @@ const CODEX_MISSING = /No saved session found|no rollout found|thread not found|
 // unusable for this configuration: start a new one and run the job again, like a missing thread.
 const CODEX_PROVIDER_MISMATCH = /Cannot change this thread['’]s model provider/i;
 const codexResumeUnusable = (e) => CODEX_MISSING.test(e) || CODEX_PROVIDER_MISMATCH.test(e);
+// v1.6.1 (dev group #534 item c): Codex can exit 1 with nothing on stderr; the reason only exists
+// on its JSON event stream as turn.failed, and some failures (a gateway 503, an unsupported tool)
+// carry no recognizable words. The listener keeps the last error event and, when a run fails with
+// nothing else to say, reports that as the reason and whether the error looks temporary.
+function codexFailHint(events) {
+  const lines = String(events || '').split('\n').filter(Boolean);
+  const last = lines.length ? lines[lines.length - 1] : '';
+  if (!last) return '';
+  const temp = TRANSIENT.test(last);
+  return temp ? '模型服务暂时出错（会自动重试）' : '这是模型或网关返回的错误，不是本机的问题';
+}
 // agy --conversation with an id it doesn't have (wording unverified: agy isn't installed here).
 const AGY_MISSING = /conversation (not found|does not exist)|no such conversation|unknown conversation/i;
 // v1.6.0 (review fix 3, review round 2 item B): whether a failed agy run should drop the
@@ -2578,12 +2589,21 @@ export default function (pi) {
         this.children.delete(child);
         if (out) parser.line(out);
         const res = parser.result();
+        // v1.6.1: parser.result() is a plain object, so the Codex stream error must be read through
+        // the parser (its errors array is also already part of the returned stderr).
+        const apiError = res.apiError ?? parser.apiError ?? '';
         const ok = !why && !err && code === 0 && res.ok;
-        const error = why || err?.message || (code !== 0 ? `退出码 ${code ?? signal}` : res.error) || '未知错误';
+        // v1.6.1 (dev group #534 item c): a failed Codex run that said nothing (exit 1, empty stderr)
+        // still has the error on its JSON stream (an unsupported tool, a gateway 503 in a response
+        // the CLI swallowed). Use it as the reason and name whether it looks temporary.
+        const hint = cli === 'codex' && !ok && !why && !err && apiError
+          && !(code !== 0 && String(stderr).replace(apiError, '').trim())
+          ? `；模型返回的错误：${String(apiError).replace(/\s+/g, ' ').slice(0, 200)}（${codexFailHint(apiError)}）` : '';
+        const error = (why || err?.message || (code !== 0 ? `退出码 ${code ?? signal}` : res.error) || '未知错误') + hint;
         // Background processes the agent started may still hold the pipes: keep draining
         // (so they never block on a full pipe) but discard the output.
         for (const st of [child.stdout, child.stderr]) { st.removeAllListeners('data'); st.on('data', () => {}); }
-        resolve({ ok, usage: res.usage, context: res.context, model: res.model, contextWindow: res.contextWindow, text: res.text, threadId: res.threadId, conversationId: res.conversationId, leaf: res.leaf, leaves: res.leaves, subtype: res.subtype, error: ok ? '' : `${error} ${stderr.trim().split('\n').slice(-3).join(' | ')}`.trim().slice(0, 600), stderr: stderr + '\n' + (res.errors || '') });
+        resolve({ ok, usage: res.usage, context: res.context, model: res.model, contextWindow: res.contextWindow, text: res.text, threadId: res.threadId, conversationId: res.conversationId, leaf: res.leaf, leaves: res.leaves, subtype: res.subtype, apiError, error: ok ? '' : `${error} ${stderr.trim().split('\n').slice(-3).join(' | ')}`.trim().slice(0, 600), stderr: stderr + '\n' + (res.errors || '') });
       };
       child.on('error', (e) => done(null, null, e));
       // 'close' waits for every pipe holder (e.g. a dev server the agent started); 'exit' plus a
@@ -3053,6 +3073,8 @@ function outputParser(agent) {
     // last agent_message), turn.completed / turn.failed. Items of type "error" are mostly config
     // warnings (unrecognized settings, hooks) and do not fail the run; turn.failed and top-level
     // error events do.
+    // v1.6.1 (dev group #534 item c): the last error event of this run, kept as the reason when the
+    // process also failed without saying why (see codexFailHint).
     let threadId = '', text = '', hasMsg = false, failed = '';
     const warns = [];
     return {
@@ -3066,6 +3088,7 @@ function outputParser(agent) {
         else if (o.type === 'item.started' && o.item) activity = describeTool(o.item.type === 'mcp_tool_call' ? o.item.tool : o.item.type, { command: o.item.command, path: o.item.changes?.[0]?.path, query: o.item.query });
         else if (o.type === 'turn.failed') failed = String(o.error?.message || 'turn.failed');
         else if (o.type === 'error') failed ||= String(o.message || 'error');
+        if (o.type === 'turn.failed' || o.type === 'error') apiError = String(o.error?.message || o.message || '').slice(0, 300);
       },
       activity: () => activity,
       result() {
@@ -3074,6 +3097,7 @@ function outputParser(agent) {
         if (!hasMsg) return { ok: false, threadId, error: '没有拿到 agent_message', errors, usage };
         return { ok: true, threadId, text, errors, usage, context };
       },
+      get apiError() { return apiError; },
     };
   }
   if (agent === 'claude') return {
@@ -4301,7 +4325,7 @@ function isMain() {
   try { return import.meta.url === pathToFileURL(fs.realpathSync(process.argv[1])).href; } catch { return import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href; }
 }
 
-export { Listener, pickedCli, attachCliRefusal, localCeiling, groupCliChange, isHandoffNote, agyResumeCounts, NO_MCP_CLIS, TRANSIENT, AGY_MISSING, agyResumeStale, codexResumeUnusable, CODEX_PROVIDER_MISMATCH, agentKind, langOf, fmtInbox, freeMemory, parseAfter, parseSize, queueTurn, codexContext, agyCommand, agyInput, detectClis, findExe, agentKindWith, cliChangeOf, cliNoteOf, outputParser, sessionRejected, pickTrigger, extraGroupsBlock, MERGE_MAX, memoryBlock, MEMORY_FULL, pendingRetries, RETRY_MS, retryDelay, TRANSIENT_DELAYS, mdWithUploadedImages, installSkills, skillDirs, blockHash, PROMPT_FULL_EVERY, claudeContext, gatewayModels, tomlSection, splitModel, orgBlock, sessionFiles, retiredFromLog, SESSION_ID, CONTEXT_FULL, COMPACT_FAILED, hostlessEnv, describeTool, agentCommand, botBlocks, listModels, failReason, isSilentReply, isAckOnly, repeatsReply, fmtMessage, fmtForward, stripReplyPrefix, askerIds, rulesBlock, dispatcherLine, buildPrompt, normalizeMentions };
+export { Listener, pickedCli, attachCliRefusal, localCeiling, groupCliChange, isHandoffNote, agyResumeCounts, NO_MCP_CLIS, TRANSIENT, AGY_MISSING, agyResumeStale, codexResumeUnusable, CODEX_PROVIDER_MISMATCH, codexFailHint, agentKind, langOf, fmtInbox, freeMemory, parseAfter, parseSize, queueTurn, codexContext, agyCommand, agyInput, detectClis, findExe, agentKindWith, cliChangeOf, cliNoteOf, outputParser, sessionRejected, pickTrigger, extraGroupsBlock, MERGE_MAX, memoryBlock, MEMORY_FULL, pendingRetries, RETRY_MS, retryDelay, TRANSIENT_DELAYS, mdWithUploadedImages, installSkills, skillDirs, blockHash, PROMPT_FULL_EVERY, claudeContext, gatewayModels, tomlSection, splitModel, orgBlock, sessionFiles, retiredFromLog, SESSION_ID, CONTEXT_FULL, COMPACT_FAILED, hostlessEnv, describeTool, agentCommand, botBlocks, listModels, failReason, isSilentReply, isAckOnly, repeatsReply, fmtMessage, fmtForward, stripReplyPrefix, askerIds, rulesBlock, dispatcherLine, buildPrompt, normalizeMentions };
 
 if (isMain()) {
   const argv = parseArgs(process.argv.slice(2));

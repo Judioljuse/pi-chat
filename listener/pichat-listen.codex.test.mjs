@@ -17,6 +17,7 @@ const log = path.join(tmp, 'argv.log');
 //   provider - `exec resume` refuses with the real provider-mismatch error (code -32600); a fresh
 //              session (no resume) answers normally
 //   fail     - exit 1 with nothing on stderr (a failure that says nothing about the session)
+//   silent   - exit 1 with nothing on stderr, the reason only on the JSON stream (item c)
 //   ok       - a normal answer
 fs.writeFileSync(path.join(bin, 'codex'), `#!/bin/sh
 printf '%s\\n' "$0 $*" >> ${log}
@@ -33,6 +34,11 @@ case "$FAKE_CODEX_MODE" in
     ;;
   fail)
     echo '{"type":"thread.started","thread_id":"99999999-9999-4999-8999-999999999999"}'
+    exit 1
+    ;;
+  silent)
+    echo '{"type":"thread.started","thread_id":"55555555-5555-4555-8555-555555555555"}'
+    echo '{"type":"turn.failed","error":{"message":"{\\"error\\":{\\"code\\":\\"server_error\\",\\"message\\":\\"The requested tool is not supported for this model.\\"}}"}}'
     exit 1
     ;;
   *)
@@ -64,7 +70,7 @@ globalThis.setTimeout = (fn, ms, ...args) => {
 };
 
 const m = await import('./pichat-listen.mjs');
-const { Listener, codexResumeUnusable, CODEX_PROVIDER_MISMATCH } = m;
+const { Listener, outputParser, codexResumeUnusable, CODEX_PROVIDER_MISMATCH, codexFailHint } = m;
 
 // One listener on a stubbed server. author.kind / author.canCommandYou drive what the run is:
 // a non-commander person, an agent that @'d it (commander by canCommandYou), or a commander person.
@@ -227,3 +233,37 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"output_tokens":2}}'
   assert.equal(quiet.ok, false);
   assert.match(quiet.error, /15 分钟无输出/);
 });
+test('3a. a Codex run that fails silently reports the error from its JSON stream', () => {
+  const p = outputParser('codex');
+  p.line('{"type":"thread.started","thread_id":"55555555-5555-4555-8555-555555555555"}');
+  p.line('{"type":"turn.failed","error":{"message":"{\\"error\\":{\\"code\\":\\"server_error\\",\\"message\\":\\"The requested tool is not supported for this model.\\"}}"}}');
+  const r = p.result();
+  assert.equal(r.ok, false);
+  assert.equal(r.threadId, '55555555-5555-4555-8555-555555555555');
+  assert.match(r.error, /requested tool is not supported/);
+});
+
+test('3b. a failed codex run with nothing on stderr carries the stream error as the reason', async () => {
+  // The run itself goes through runWithSession: the fake codex exits 1 with empty stderr and the
+  // reason only exists on its JSON stream. Drive it through the real spawn path.
+  const dir = path.join(tmp, 'spawn');
+  fs.mkdirSync(dir, { recursive: true });
+  const s = makeListener({ id: 'u_o', kind: 'human', canCommandYou: true });
+  process.env.FAKE_CODEX_MODE = 'silent';
+  let r;
+  try {
+    r = await s.spawnAgent(path.join(bin, 'codex'), ['exec', '--json', '-'], dir, { ...process.env }, 'hi', 'codex');
+  } finally {
+    process.env.FAKE_CODEX_MODE = '';
+  }
+  assert.equal(r.ok, false);
+  assert.match(r.error, /模型返回的错误/, r.error);
+  assert.match(r.error, /requested tool is not supported/, 'the real cause is in the reason');
+});
+
+test('3c. the fail hint names a temporary error as temporary', () => {
+  assert.match(codexFailHint('unexpected status 503 Service Unavailable: No available accounts'), /暂时/);
+  assert.match(codexFailHint('{"error":"The requested tool is not supported for this model."}'), /不是本机/);
+  assert.match(codexFailHint('unexpected status 429 Too Many Requests'), /暂时/);
+});
+
