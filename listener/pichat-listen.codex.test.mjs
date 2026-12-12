@@ -14,12 +14,27 @@ fs.mkdirSync(bin, { recursive: true });
 const log = path.join(tmp, 'argv.log');
 
 // Fake codex: records its argv, then behaves by env FAKE_CODEX_MODE:
+//   provider - `exec resume` refuses with the real provider-mismatch error (code -32600); a fresh
+//              session (no resume) answers normally
+//   fail     - exit 1 with nothing on stderr (a failure that says nothing about the session)
 //   ok       - a normal answer
-// Test 1 only proves Codex is never started, so a plain answer is enough here.
 fs.writeFileSync(path.join(bin, 'codex'), `#!/bin/sh
 printf '%s\\n' "$0 $*" >> ${log}
 cat > /dev/null
 case "$FAKE_CODEX_MODE" in
+  provider)
+    if [ "$1" = exec ] && [ "$2" = resume ]; then
+      echo 'Error: thread/resume: thread/resume failed: failed to load configuration: Cannot change this thread'\\''s model provider from \`OpenAI\` to \`tokenhub\` on resume. (code -32600)' >&2
+      exit 1
+    fi
+    echo '{"type":"thread.started","thread_id":"44444444-4444-4444-8444-444444444444"}'
+    echo '{"type":"item.completed","item":{"type":"agent_message","text":"[codex] fresh session"}}'
+    echo '{"type":"turn.completed","usage":{"input_tokens":10,"output_tokens":2}}'
+    ;;
+  fail)
+    echo '{"type":"thread.started","thread_id":"99999999-9999-4999-8999-999999999999"}'
+    exit 1
+    ;;
   *)
     echo '{"type":"thread.started","thread_id":"33333333-3333-4333-8333-333333333333"}'
     echo '{"type":"item.completed","item":{"type":"agent_message","text":"[codex] hi"}}'
@@ -49,7 +64,7 @@ globalThis.setTimeout = (fn, ms, ...args) => {
 };
 
 const m = await import('./pichat-listen.mjs');
-const { Listener } = m;
+const { Listener, codexResumeUnusable, CODEX_PROVIDER_MISMATCH } = m;
 
 // One listener on a stubbed server. author.kind / author.canCommandYou drive what the run is:
 // a non-commander person, an agent that @'d it (commander by canCommandYou), or a commander person.
@@ -123,4 +138,61 @@ test('1d. an agent-triggered restricted agy run stays silent too', async () => {
   await l.runJob({ groupId: 'g_1' });
   assert.equal(l.runs.replies.length, 0);
   assert.match(l.runs.runs.at(-1).detail, /agent 触发，未回复/);
+});
+test('2a. a Codex session whose model provider changed is replaced and the run succeeds', async () => {
+  const l = makeListener({ id: 'u_o', kind: 'human', canCommandYou: true });
+  // A main session that this configuration cannot resume.
+  l.state.main = { id: '22222222-2222-4222-8222-222222222222', createdAt: Date.now(), runs: 1, started: true, cwd: path.join(tmp, 'proj'), agent: 'codex' };
+  fs.mkdirSync(path.join(tmp, 'proj'), { recursive: true });
+  l.saveState();
+  process.env.FAKE_CODEX_MODE = 'provider';
+  try {
+    await l.runJob({ groupId: 'g_1' });
+  } finally {
+    process.env.FAKE_CODEX_MODE = '';
+  }
+  const calls = fs.readFileSync(log, 'utf8').trim().split('\n');
+  assert.equal(calls.length, 2, calls.join('\n'));
+  assert.match(calls[0], /exec resume 22222222/, 'first it tried the old session');
+  assert.doesNotMatch(calls[1], /resume/, 'then it started a fresh session');
+  assert.deepEqual(l.runs.replies, ['[codex] fresh session']);
+  const st = JSON.parse(fs.readFileSync(path.join(l.dir, 'state.json'), 'utf8'));
+  assert.notEqual(st.main.id, '22222222-2222-4222-8222-222222222222');
+  assert.equal(st.main.started, true);
+  assert.equal(l.runs.runs.at(-1).ok, true);
+});
+
+test('2b. a session that fails for a different reason is not replaced', async () => {
+  // Its own directory and group: a failure schedules a 5-minute retry, and its timers must not leak
+  // into the next test's process (the group ids in 2a/2b would otherwise collide and keep a run
+  // queued in this same listener).
+  const l = makeListener({ id: 'u_o', kind: 'human', canCommandYou: true }, { dir: path.join(tmp, 'agent-2b'), gid: 'g_2b' });
+  l.state.main = { id: '22222222-2222-4222-8222-222222222222', createdAt: Date.now(), runs: 1, started: true, cwd: path.join(tmp, 'proj'), agent: 'codex' };
+  fs.mkdirSync(path.join(tmp, 'proj'), { recursive: true });
+  l.saveState();
+  process.env.FAKE_CODEX_MODE = 'fail';
+  const mark = fs.existsSync(log) ? fs.statSync(log).size : 0;
+  try {
+    await l.runJob({ groupId: 'g_2b' });
+  } finally {
+    process.env.FAKE_CODEX_MODE = '';
+    // A plain failure gets the 5-minute retry instead of a give-up notice; drop it so no timer
+    // outlives this test.
+    l.state.retries = {};
+    l.saveState();
+  }
+  // Only this test's spawns: the argv log is shared, so count from the marker taken before the run.
+  const inThisTest = fs.readFileSync(log, 'utf8').slice(mark).trim().split('\n').filter(Boolean);
+  assert.equal(inThisTest.length, 1, `only the one attempt, no fresh session: ${inThisTest.join(' | ')}`);
+  assert.match(inThisTest[0], /exec resume/);
+  assert.equal(l.runs.replies.length, 0, 'nothing is posted as an answer');
+});
+
+test('4. helpers: provider mismatch is a resume failure, missing session still is', () => {
+  assert.equal(CODEX_PROVIDER_MISMATCH.test('Cannot change this thread\'s model provider from `OpenAI` to `tokenhub` on resume'), true);
+  for (const e of ['Cannot change this thread\'s model provider from `OpenAI` to `tokenhub` on resume. (code -32600)',
+    'Error: thread/resume: No saved session found', 'no rollout found for thread id 01a25', 'thread not found'])
+    assert.equal(codexResumeUnusable(e), true, e);
+  for (const e of ['unexpected status 503 Service Unavailable', 'turn.failed: 没有拿到 agent_message', '15 分钟无输出'])
+    assert.equal(codexResumeUnusable(e), false, e);
 });

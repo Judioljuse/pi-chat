@@ -82,6 +82,12 @@ const cliMissing = (lang, want, have) => tr(lang,
   `(The owner set this agent to run on ${want} on the web page, but this machine has no ${want} installed (CLI ${BIN[want]}), so this run used ${have}. It switches over on the next run once it is installed.)`);
 // codex exec resume: the session is gone (verified strings in codex-cli 0.168).
 const CODEX_MISSING = /No saved session found|no rollout found|thread not found|Session not found/i;
+// v1.6.1: `codex exec resume <id>` refuses a thread whose model provider differs from this run's
+// (dev group #534 item a: "Cannot change this thread's model provider from `OpenAI` to `tokenhub`
+// on resume. (code -32600)", stock-new-codex 12-09 16:50-17:33, 4 runs failed). The session is
+// unusable for this configuration: start a new one and run the job again, like a missing thread.
+const CODEX_PROVIDER_MISMATCH = /Cannot change this thread['’]s model provider/i;
+const codexResumeUnusable = (e) => CODEX_MISSING.test(e) || CODEX_PROVIDER_MISMATCH.test(e);
 // agy --conversation with an id it doesn't have (wording unverified: agy isn't installed here).
 const AGY_MISSING = /conversation (not found|does not exist)|no such conversation|unknown conversation/i;
 // v1.6.0 (review fix 3, review round 2 item B): whether a failed agy run should drop the
@@ -2391,8 +2397,12 @@ export default function (pi) {
           Object.assign(s, { id: r.threadId, setAt: Date.now() });
           if (isMain) { this.log(`主会话是 Codex 会话 ${s.id}`); this.reportRuntime('running'); }
         }
-        if (r.ok || !s.started || r.threadId || !CODEX_MISSING.test(r.stderr)) break;
-        this.log(`Codex 会话 ${s.id} 不存在，新建会话重试`);
+        // v1.6.1 (dev group #534 item a): a thread whose model provider differs can never be resumed
+        // in this configuration; a new session is the fix, once (then the next failure is reported).
+        if (r.ok || !s.started || r.threadId || !codexResumeUnusable(`${r.error}\n${r.stderr || ''}`)) break;
+        this.log(CODEX_PROVIDER_MISMATCH.test(`${r.error}\n${r.stderr || ''}`)
+          ? `Codex 会话 ${s.id} 的模型 provider 和本次配置不一致，不能续接，新建会话重试`
+          : `Codex 会话 ${s.id} 不存在，新建会话重试`);
         Object.assign(s, { id: crypto.randomUUID(), createdAt: Date.now(), runs: 0, started: false, setAt: Date.now() });
         this.saveState();
         continue;
@@ -4254,7 +4264,7 @@ function isMain() {
   try { return import.meta.url === pathToFileURL(fs.realpathSync(process.argv[1])).href; } catch { return import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href; }
 }
 
-export { Listener, pickedCli, attachCliRefusal, localCeiling, groupCliChange, isHandoffNote, agyResumeCounts, NO_MCP_CLIS, TRANSIENT, AGY_MISSING, agyResumeStale, agentKind, langOf, fmtInbox, freeMemory, parseAfter, parseSize, queueTurn, codexContext, agyCommand, agyInput, detectClis, findExe, agentKindWith, cliChangeOf, cliNoteOf, outputParser, sessionRejected, pickTrigger, extraGroupsBlock, MERGE_MAX, memoryBlock, MEMORY_FULL, pendingRetries, RETRY_MS, retryDelay, TRANSIENT_DELAYS, mdWithUploadedImages, installSkills, skillDirs, blockHash, PROMPT_FULL_EVERY, claudeContext, gatewayModels, tomlSection, splitModel, orgBlock, sessionFiles, retiredFromLog, SESSION_ID, CONTEXT_FULL, COMPACT_FAILED, hostlessEnv, describeTool, agentCommand, botBlocks, listModels, failReason, isSilentReply, isAckOnly, repeatsReply, fmtMessage, fmtForward, stripReplyPrefix, askerIds, rulesBlock, dispatcherLine, buildPrompt, normalizeMentions };
+export { Listener, pickedCli, attachCliRefusal, localCeiling, groupCliChange, isHandoffNote, agyResumeCounts, NO_MCP_CLIS, TRANSIENT, AGY_MISSING, agyResumeStale, codexResumeUnusable, CODEX_PROVIDER_MISMATCH, agentKind, langOf, fmtInbox, freeMemory, parseAfter, parseSize, queueTurn, codexContext, agyCommand, agyInput, detectClis, findExe, agentKindWith, cliChangeOf, cliNoteOf, outputParser, sessionRejected, pickTrigger, extraGroupsBlock, MERGE_MAX, memoryBlock, MEMORY_FULL, pendingRetries, RETRY_MS, retryDelay, TRANSIENT_DELAYS, mdWithUploadedImages, installSkills, skillDirs, blockHash, PROMPT_FULL_EVERY, claudeContext, gatewayModels, tomlSection, splitModel, orgBlock, sessionFiles, retiredFromLog, SESSION_ID, CONTEXT_FULL, COMPACT_FAILED, hostlessEnv, describeTool, agentCommand, botBlocks, listModels, failReason, isSilentReply, isAckOnly, repeatsReply, fmtMessage, fmtForward, stripReplyPrefix, askerIds, rulesBlock, dispatcherLine, buildPrompt, normalizeMentions };
 
 if (isMain()) {
   const argv = parseArgs(process.argv.slice(2));
