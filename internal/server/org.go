@@ -346,6 +346,15 @@ func (s *Server) putOrg(c *ctx) (any, error) {
 func (s *Server) orgFor(id string) obj {
 	title, duty := s.orgInfo(id)
 	o := obj{"title": title, "duty": duty, "boss": nil, "reports": []obj{}}
+	// v1.6.2: the boss's own boss and title, so a replaced lead's next run can say whose place it took.
+	if b := s.bossOf(id); b != "" {
+		if bb := s.bossOf(b); bb != "" {
+			bt, _ := s.orgInfo(bb)
+			var bn string
+			s.db.R.QueryRow(`SELECT display_name FROM principals WHERE id=?`, bb).Scan(&bn)
+			o["bossBoss"] = obj{"id": bb, "name": bn, "title": bt}
+		}
+	}
 	if org := s.orgOf(id); org != "" {
 		name, goal, strict := s.orgBrief(org)
 		o["org"] = obj{"name": name, "goal": goal, "strict": strict}

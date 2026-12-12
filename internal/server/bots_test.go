@@ -171,7 +171,7 @@ func TestBotDelegation(t *testing.T) {
 		t.Fatal("workspace not marked in /groups")
 	}
 	// v1.6.2: the last helper leaving dissolves the whole workspace (see also
-// TestWorkspaceDissolvedWithLastHelper).
+	// TestWorkspaceDissolvedWithLastHelper).
 	alice.ok("PUT", "/agents/"+bot.id+"/helpers", map[string]any{"helperIds": []string{}})
 	if r := alice.do("GET", "/groups/"+ws, nil); r.status != 404 {
 		t.Fatalf("workspace without helpers: %d", r.status)

@@ -58,6 +58,7 @@ func (s *Server) routes() {
 	h("PUT "+p+"/skills/{name}", human, s.putSkill)
 	h("GET "+p+"/me/skills", agentTok|runAny, s.getSkills)
 	h("POST "+p+"/orgs", human, s.postOrg)
+	h("POST "+p+"/org/replace", human, s.replaceLead) // v1.6.2: hand a lead's position to another agent
 	h("PATCH "+p+"/orgs/{id}", human, s.patchOrg)
 	h("DELETE "+p+"/orgs/{id}", human, s.deleteOrg)
 	h("GET "+p+"/agents/{id}/schedules", human, s.getSchedules)

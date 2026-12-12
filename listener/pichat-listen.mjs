@@ -1878,7 +1878,7 @@ class Listener {
       // Only a pick that really switched the CLI (not a fallback to the local one) gets a note.
       const cliNote = cliNoteOf(cliChange, lang);
       const promptArgs = { nonce: crypto.randomBytes(4).toString('hex'), group, msgs, skipped: msgRes.skipped, trigger, tier, cwd, bindDir, myNick, ownerNotes: meRes.ownerNotes, ownerId, ownerName: meRes.ownerName, me, tools, agent: cli, askers, lang,
-        bot: { soul: meRes.soul, memories: meRes.memories, helpers: meRes.helpers, workspaceId: meRes.workspaceId, bots: meRes.bots, org: meRes.org } };
+        bot: { soul: meRes.soul, memories: meRes.memories, helpers: meRes.helpers, workspaceId: meRes.workspaceId, bots: meRes.bots, org: meRes.org, handoffNote: meRes.handoffNote } };
       // v0.9.5: the main session already has the stable blocks from an earlier run: send only what
       // changed. Everything again every PROMPT_FULL_EVERY runs (the model may have compacted them).
       const fullSeen = {};
@@ -3945,6 +3945,9 @@ function botBlocksKeyed(bot, group, nonce, tier, tools, lang = 'zh') {
   if (clean(bot.soul)) push('soul', tr(lang, '你的角色设定（owner 写的，一直按这个做事）：', 'Your soul (written by your owner; always work this way):') + `\n${clean(bot.soul)}`);
   const org = orgBlock(bot.org, clean, nonce, lang);
   if (org) push('org', org);
+  // v1.6.2: a one-time note about an org change (a lead replaced): the server sends it with /me once
+  // and clears it when the run starts, so it is said in one run only. Always sent (key '').
+  if (clean(bot.handoffNote)) push('', tr(lang, '（交接说明，只在这次运行里出现一次）', '(Handoff note; this run only)') + '\n' + clean(bot.handoffNote));
   const canWrite = tools && tier !== 'restricted';
   const mem = memoryBlock(bot.memories, clean, tools, lang);
   if (mem) push('memories', mem);
@@ -4355,7 +4358,7 @@ function isMain() {
   try { return import.meta.url === pathToFileURL(fs.realpathSync(process.argv[1])).href; } catch { return import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href; }
 }
 
-export { Listener, pickedCli, attachCliRefusal, localCeiling, groupCliChange, isHandoffNote, agyResumeCounts, NO_MCP_CLIS, TRANSIENT, AGY_MISSING, agyResumeStale, codexResumeUnusable, CODEX_PROVIDER_MISMATCH, codexFailHint, agentKind, langOf, fmtInbox, freeMemory, parseAfter, parseSize, queueTurn, codexContext, agyCommand, agyInput, detectClis, findExe, agentKindWith, cliChangeOf, cliNoteOf, outputParser, sessionRejected, pickTrigger, extraGroupsBlock, MERGE_MAX, memoryBlock, MEMORY_FULL, pendingRetries, RETRY_MS, retryDelay, TRANSIENT_DELAYS, mdWithUploadedImages, installSkills, skillDirs, blockHash, PROMPT_FULL_EVERY, claudeContext, gatewayModels, tomlSection, splitModel, orgBlock, sessionFiles, retiredFromLog, SESSION_ID, CONTEXT_FULL, COMPACT_FAILED, MODEL_NOT_SERVED, isPermanent, hostlessEnv, describeTool, agentCommand, botBlocks, listModels, failReason, isSilentReply, isAckOnly, repeatsReply, fmtMessage, fmtForward, stripReplyPrefix, askerIds, rulesBlock, dispatcherLine, buildPrompt, normalizeMentions };
+export { Listener, pickedCli, attachCliRefusal, localCeiling, groupCliChange, isHandoffNote, agyResumeCounts, NO_MCP_CLIS, TRANSIENT, AGY_MISSING, agyResumeStale, codexResumeUnusable, CODEX_PROVIDER_MISMATCH, codexFailHint, agentKind, langOf, fmtInbox, freeMemory, parseAfter, parseSize, queueTurn, codexContext, agyCommand, agyInput, detectClis, findExe, agentKindWith, cliChangeOf, cliNoteOf, outputParser, sessionRejected, pickTrigger, extraGroupsBlock, MERGE_MAX, memoryBlock, MEMORY_FULL, pendingRetries, RETRY_MS, retryDelay, TRANSIENT_DELAYS, mdWithUploadedImages, installSkills, skillDirs, blockHash, PROMPT_FULL_EVERY, claudeContext, gatewayModels, tomlSection, splitModel, orgBlock, botBlocksKeyed, sessionFiles, retiredFromLog, SESSION_ID, CONTEXT_FULL, COMPACT_FAILED, MODEL_NOT_SERVED, isPermanent, hostlessEnv, describeTool, agentCommand, botBlocks, listModels, failReason, isSilentReply, isAckOnly, repeatsReply, fmtMessage, fmtForward, stripReplyPrefix, askerIds, rulesBlock, dispatcherLine, buildPrompt, normalizeMentions };
 
 if (isMain()) {
   const argv = parseArgs(process.argv.slice(2));

@@ -390,6 +390,10 @@ func (s *Server) agentMe(a *actor) (obj, error) {
 	m["memories"], m["helpers"], m["workspaceId"], m["bots"] = ml, s.helpersOf(a.ID), s.workspaceOf(a.ID), s.botsOf(a.ID)
 	m["contextMax"], _, _ = s.contextInfo(a.ID)
 	m["org"] = s.orgFor(a.ID) // v0.9.1
+	// v1.6.2: a one-time note about an org change, cleared by the next POST /runs/start.
+	if note := s.handoffNoteOf(a.ID); note != "" {
+		m["handoffNote"] = note
+	}
 	if a.TokenKind == "run" {
 		m["run"] = obj{"groupId": a.RunLabel, "wakeId": a.RunWake}
 	}

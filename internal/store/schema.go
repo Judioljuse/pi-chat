@@ -562,4 +562,9 @@ CREATE INDEX ix_forwarded_files_group ON forwarded_files(group_id);
 	`
 ALTER TABLE principals ADD COLUMN run_agent TEXT;
 ALTER TABLE principals ADD COLUMN runtime_clis TEXT;
+`,
+	// 33: v1.6.2 replacing a lead. principals.handoff_note: a one-time note (an org change) that the
+	// listener adds to the agent's next prompt and that POST /runs/start clears, so it is said once.
+	`
+ALTER TABLE principals ADD COLUMN handoff_note TEXT NOT NULL DEFAULT '';
 `}

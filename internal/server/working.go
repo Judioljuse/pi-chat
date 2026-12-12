@@ -272,6 +272,9 @@ func (s *Server) startRun(c *ctx) (any, error) {
 		return nil, err
 	}
 	gid, agent, at := req.GroupID, c.a.ID, now()
+	// v1.6.2: the one-time org-change note goes out with this run's /me; consuming it here means the
+	// next run sees nothing. A run that dies before /me loses the note (better than repeating it).
+	s.db.W.Exec(`UPDATE principals SET handoff_note='' WHERE id=? AND handoff_note<>''`, agent)
 	s.work.start(gid, agent, at, func() { s.broadcastWorking(gid, agent, 0) })
 	s.broadcastWorking(gid, agent, at)
 	return obj{"startedAt": at}, nil
