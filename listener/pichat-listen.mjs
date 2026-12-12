@@ -3110,12 +3110,14 @@ function outputParser(agent) {
         else if (o.type === 'turn.failed') failed = String(o.error?.message || 'turn.failed');
         else if (o.type === 'error') failed ||= String(o.message || 'error');
         if (o.type === 'turn.failed' || o.type === 'error') apiError = String(o.error?.message || o.message || '').slice(0, 300);
-        // v1.6.1 (item b): a command/tool item Codex started and has not finished. Turn events clear
-        // the set; item.completed removes its own id (verified shapes on 0.168: command_execution and
+        // v1.6.1 (item b): a command/tool item Codex started and has not finished. Only a turn event
+        // clears the set (review round 3 item 2: a non-fatal top-level `error`, e.g. "Reconnecting...
+        // 1/2", does not end a running command and must not restart the idle kill).
+        // item.completed removes its own id (verified shapes on 0.168: command_execution and
         // mcp_tool_call both start with status in_progress and end with item.completed).
         if (o.type === 'item.started' && id && /^(command_execution|file_change|mcp_tool_call)$/.test(o.item?.type || '')) open.add(id);
         else if (o.type === 'item.completed' && id) open.delete(id);
-        else if (o.type === 'turn.completed' || o.type === 'turn.failed' || o.type === 'error') open.clear();
+        else if (o.type === 'turn.completed' || o.type === 'turn.failed') open.clear();
       },
       activity: () => activity,
       result() {

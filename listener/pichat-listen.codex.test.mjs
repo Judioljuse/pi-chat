@@ -321,6 +321,24 @@ exec sleep 2.5
   assert.match(r.error, /15 分钟无输出/, 'a live child process is not activity');
 });
 
+test('3g. a non-fatal codex error event does not clear a running command', () => {
+  // Review round 3 item 2: Codex emits top-level `error` events mid-run that do not end anything
+  // ("Reconnecting... 1/2"). Clearing `open` on those would restart the idle kill while a command
+  // is still running. Only turn.completed / turn.failed end the command set.
+  const p = outputParser('codex');
+  p.line('{"type":"item.started","item":{"id":"item_7","type":"command_execution","command":"./backtest --all"}}');
+  assert.equal(p.commandRunning, true);
+  p.line('{"type":"error","message":"Reconnecting... 1/2"}');
+  assert.equal(p.commandRunning, true, 'a reconnect note is not the end of the command');
+  p.line('{"type":"error","message":"stream disconnected, retrying"}');
+  assert.equal(p.commandRunning, true);
+  p.line('{"type":"item.completed","item":{"id":"item_7","type":"command_execution","exit_code":0}}');
+  assert.equal(p.commandRunning, false);
+  p.line('{"type":"item.started","item":{"id":"item_8","type":"command_execution"}}');
+  p.line('{"type":"turn.failed","error":{"message":"turn failed"}}');
+  assert.equal(p.commandRunning, false, 'a failed turn ends it');
+});
+
 test('3a. a Codex run that fails silently reports the error from its JSON stream', () => {
   const p = outputParser('codex');
   p.line('{"type":"thread.started","thread_id":"55555555-5555-4555-8555-555555555555"}');
