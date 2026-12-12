@@ -142,6 +142,8 @@ The listener does not post the following two kinds of answer to the group; it on
 
 The decision logic is pure functions exported from `pichat-listen.mjs` (`isSilentReply`, `isAckOnly`); tests: `node --test listener/pichat-listen.test.mjs`.
 
+The Codex tests (silent restricted runs, a session that cannot be resumed, the idle watchdog for long commands, a failure that says why, a model the group does not serve) build their own fake codex/agy executables: `node --test listener/pichat-listen.codex.test.mjs`. CI runs both files.
+
 ## Binding a project directory
 
 ```sh

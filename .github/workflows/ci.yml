@@ -23,7 +23,7 @@ jobs:
       - name: listener syntax
         run: node --check listener/pichat-listen.mjs
       - name: listener tests
-        run: node --test listener/pichat-listen.test.mjs
+        run: node --test listener/pichat-listen.test.mjs listener/pichat-listen.codex.test.mjs
 
   web:
     runs-on: ubuntu-latest

@@ -142,6 +142,8 @@ prompt 里会带上本群的协作规则（`GET /groups/{id}` 的 `rules`，群�
 
 判断逻辑是 `pichat-listen.mjs` 导出的纯函数（`isSilentReply`、`isAckOnly`），测试：`node --test listener/pichat-listen.test.mjs`。
 
+Codex 相关的测试（受限档静默、续接失败换会话、长命令的空闲看门狗、失败原因、模型不可用）需要假 codex/agy 可执行文件，在这个文件里自己搭好环境：`node --test listener/pichat-listen.codex.test.mjs`。CI 两个文件一起跑。
+
 ## 绑定项目目录
 
 ```sh
