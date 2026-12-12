@@ -88,7 +88,7 @@ function makeListener(author, opts = {}) {
   fs.mkdirSync(path.join(dir, 'runs'), { recursive: true });
   const cfg = { server: 'http://127.0.0.1:9', agentId: 'a_me', agent: opts.cli || 'codex', maxTier: opts.maxTier || 'full', dir: opts.proj || path.join(tmp, 'proj') };
   fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify(cfg));
-  const runs = { replies: [], runs: [], details: [] };
+  const runs = { replies: [], runs: [], details: [], sent: [] };
   const gid = opts.gid || 'g_1';
   const l = new Listener({ name: 'codex', dir, token: 'tok', config: JSON.parse(fs.readFileSync(path.join(dir, 'config.json'), 'utf8')) });
   l.gid = gid;
@@ -102,8 +102,16 @@ function makeListener(author, opts = {}) {
       const trigger = { seq, kind: 'text', text: '@me hi', author: { ...author, id: author.id || 'x1' }, createdAt: Date.now(), new: true, mentions: ['a_me'] };
       // opts.trailing: newer messages after the trigger that this run also read (another person's
       // line the agent is not addressed in, which must be marked handled too, like a real run).
+      // opts.humanThenAgent: a person @'s it first (#1), then an agent (#2) — the newest aimed
+      // message (the agent's) is the trigger, the person's must still be answered (review #30 item 1).
       const trailing = (opts.trailing || 0) > 0 ? [{ seq: seq + 1, kind: 'text', text: 'fyi', author: { id: 'u_other', kind: 'human' }, createdAt: Date.now(), new: true }] : [];
       if (trailing.length) seq += trailing.length;
+      if (opts.humanThenAgent) {
+        return { messages: [
+          { seq: 1, kind: 'text', text: '@me please', author: { id: 'u_1', kind: 'human' }, createdAt: Date.now(), new: true, mentions: ['a_me'] },
+          { seq: 2, kind: 'text', text: '@me from the agent', author: { id: 'a_other', kind: 'agent' }, createdAt: Date.now(), new: true, mentions: ['a_me'] },
+        ] };
+      }
       return { messages: [trigger, ...trailing] };
     }
     if (method === 'GET' && /after=/.test(p)) return { messages: [] };
@@ -114,7 +122,7 @@ function makeListener(author, opts = {}) {
       return { group };
     }
     if (method === 'GET' && p === '/me') return { lang: 'zh', ownerId: 'u_o', runAgent: l.serverAgent || 'codex', memories: [] };
-    if (method === 'POST' && p === `/groups/${gid}/messages`) { runs.replies.push(body.text); return { message: { seq: 100 + runs.replies.length } }; }
+    if (method === 'POST' && p === `/groups/${gid}/messages`) { runs.replies.push(body.text); runs.sent.push(body); return { message: { seq: 100 + runs.replies.length } }; }
     if (method === 'POST' && p === '/runs') { runs.runs.push({ ok: body.ok, detail: body.detail }); runs.details.push(body.detail); return {}; }
     if (method === 'PUT' && p === '/me/runtime') return {};
     return {};
@@ -133,6 +141,20 @@ test('1. an agent-triggered restricted Codex run posts nothing and is reported a
   assert.equal(r.ok, true);
   assert.match(r.detail, /agent 触发，未回复/);
   assert.equal(l.groups.get('g_1').doneSeq, 1, 'the trigger is marked handled');
+  assert.ok(!fs.existsSync(log), 'Codex was never started');
+});
+
+test('1f. a person who @s first and an agent after it still get the fixed reply, on the person', async () => {
+  // Review round 3 item 1: pickTrigger takes the newest aimed message, the agent's #2, so a
+  // humanAsk of "the trigger is a person" would be false and settleCapped would swallow #1.
+  const l = makeListener({ id: 'a_other', kind: 'agent', canCommandYou: true }, { maxTier: 'restricted', dir: path.join(tmp, 'agent-1f'), gid: 'g_1f', humanThenAgent: true });
+  await l.runJob({ groupId: 'g_1f' });
+  assert.equal(l.runs.replies.length, 1, 'the person is answered');
+  assert.match(l.runs.replies[0], /我是 Codex agent，只执行 owner 或被授权的人的指令/);
+  assert.equal(l.runs.sent[0].replyTo, 1, 'the reply answers the person\'s #1, not the agent\'s #2');
+  assert.equal(l.groups.get('g_1f').doneSeq, 2, 'both messages are handled');
+  const r = l.runs.runs.at(-1);
+  assert.match(r.detail, /codex restricted 未运行/);
   assert.ok(!fs.existsSync(log), 'Codex was never started');
 });
 
