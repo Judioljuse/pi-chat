@@ -1820,8 +1820,9 @@ class Listener {
       // that @'d it gets the fixed line dozens of times a day for nothing (dev group #532); an agent
       // trigger or a system message is handled silently, exactly like the model's own [SILENT].
       const humanAsk = trigger.author?.kind === 'human' && aimedFresh.includes(trigger);
-      if (tier === 'restricted' && cli === 'codex' && !this.config.forward) return await this.codexRestricted(gid, trigger, freshToken, !!cmdTrigger, lang, switchFrom, humanAsk);
-      if (tier === 'restricted' && cli === 'agy' && !this.config.forward) return await this.agyRestricted(gid, trigger, freshToken, !!cmdTrigger, lang, switchFrom, humanAsk);
+      const restrictedUpto = lastSeq ?? trigger.seq;
+      if (tier === 'restricted' && cli === 'codex' && !this.config.forward) return await this.codexRestricted(gid, trigger, freshToken, !!cmdTrigger, lang, switchFrom, humanAsk, restrictedUpto);
+      if (tier === 'restricted' && cli === 'agy' && !this.config.forward) return await this.agyRestricted(gid, trigger, freshToken, !!cmdTrigger, lang, switchFrom, humanAsk, restrictedUpto);
       this.cliSwitchedFrom = '';
       if (!this.countRun()) {
         this.log(`今日 run 已达上限 ${DAILY_CAP}，跳过群 ${gid}`);
@@ -2178,10 +2179,11 @@ class Listener {
   }
 
   // v1.6.1: a restricted trigger from an agent (or a system message) gets no reply: mark the
-  // messages handled and report it as a silent run, so nothing is left unread and the owner sees why.
-  async settleCapped(gid, trigger, why) {
+  // messages handled (up to the last one this run read, not just the trigger) and report it as a
+  // silent run, so nothing is left unread and the owner sees why.
+  async settleCapped(gid, trigger, why, upto = trigger.seq) {
     const g = this.groups.get(gid);
-    if (g) g.doneSeq = Math.max(g.doneSeq, trigger.seq);
+    if (g) g.doneSeq = Math.max(g.doneSeq, upto);
     await this.call('POST', '/runs', { groupId: gid, ok: true, detail: why.slice(0, 1000) }).catch((e) => this.log('上报 run 失败：', e.message));
   }
 
@@ -2219,10 +2221,10 @@ class Listener {
   // trigger (or anything else) is silent: the messages are marked handled, /runs says why, nothing is
   // posted (v1.6.1, dev group #532: agents reporting to a Codex agent made it post this line dozens
   // of times a day).
-  async codexRestricted(gid, trigger, freshToken, capped, lang = 'zh', switchFrom = '', humanAsk = true) {
+  async codexRestricted(gid, trigger, freshToken, capped, lang = 'zh', switchFrom = '', humanAsk = true, upto = trigger.seq) {
     if (!humanAsk) {
       this.log(`群 ${gid} 触发 #${trigger.seq} ${capped ? '本机上限是 restricted' : '不是指挥者'}，作者是 ${trigger.author?.kind || '系统'}：Codex 不运行，也不发送固定回复`);
-      return this.settleCapped(gid, trigger, 'agent 触发，未回复');
+      return this.settleCapped(gid, trigger, 'agent 触发，未回复', upto);
     }
     this.log(`群 ${gid} 触发 #${trigger.seq} ${capped ? '本机上限是 restricted' : '不是指挥者'}：Codex 不运行，发送固定回复${switchFrom ? `（CLI 切换说明留到下一次真正运行：${switchFrom} → codex）` : ''}`);
     let ok = true, detail = 'codex restricted 未运行（固定回复）';
@@ -2239,10 +2241,10 @@ class Listener {
 
   // v1.6.0: agy (Antigravity CLI) has no confirmed tool-free mode either: a restricted trigger gets
   // this fixed reply instead of a run (no model call), like Codex.
-  async agyRestricted(gid, trigger, freshToken, capped, lang = 'zh', switchFrom = '', humanAsk = true) {
+  async agyRestricted(gid, trigger, freshToken, capped, lang = 'zh', switchFrom = '', humanAsk = true, upto = trigger.seq) {
     if (!humanAsk) {
       this.log(`群 ${gid} 触发 #${trigger.seq} ${capped ? '本机上限是 restricted' : '不是指挥者'}，作者是 ${trigger.author?.kind || '系统'}：agy 不运行，也不发送固定回复`);
-      return this.settleCapped(gid, trigger, 'agent 触发，未回复');
+      return this.settleCapped(gid, trigger, 'agent 触发，未回复', upto);
     }
     this.log(`群 ${gid} 触发 #${trigger.seq} ${capped ? '本机上限是 restricted' : '不是指挥者'}：agy 不运行，发送固定回复${switchFrom ? `（CLI 切换说明留到下一次真正运行：${switchFrom} → agy）` : ''}`);
     let ok = true, detail = 'agy restricted 未运行（固定回复）';
@@ -2515,30 +2517,6 @@ export default function (pi) {
     return plan;
   }
 
-  // Live descendant processes of the run (Codex's command_execution shells). /proc walk; cheap
-  // enough for one call every 30 minutes. 0 on macOS (no /proc) means "not busy", the old timeout.
-  descendantCount(rootPid) {
-    if (!rootPid || !fs.existsSync('/proc/self/stat')) return 0;
-    let pids = [];
-    try { pids = fs.readdirSync('/proc').filter((x) => /^\d+$/.test(x)); } catch { return 0; }
-    const kids = new Map();
-    for (const p of pids) {
-      try {
-        const st = fs.readFileSync(`/proc/${p}/stat`, 'utf8');
-        const ppid = Number(st.slice(st.lastIndexOf(')') + 2).split(' ')[1]);
-        if (!kids.has(ppid)) kids.set(ppid, []);
-        kids.get(ppid).push(Number(p));
-      } catch {}
-    }
-    let n = 0;
-    const walk = (pid, depth) => {
-      if (depth > 32) return;
-      for (const c of kids.get(pid) || []) { n++; walk(c, depth + 1); }
-    };
-    walk(rootPid, 0);
-    return n;
-  }
-
   spawnAgent(cmd, args, cwd, env, prompt, cli = this.cli()) {
     return new Promise((resolve) => {
       let child;
@@ -2551,22 +2529,29 @@ export default function (pi) {
       }
       const parser = outputParser(cli);
       let out = '', stderr = '', why = '', idle;
-      // v1.6.1: while Codex runs a command it emits no events at all (verified on 0.168: a 3.5-minute
-      // command produced only item.started, then item.completed), so a long command looked like 15
-      // minutes of silence and was killed 24 times (stock-new-codex, dev group #534 item b). A live
-      // descendant of this run is real work: the idle check waits instead of killing, and only a run
-      // with no child process and no output for 15 minutes is still killed. Codex only; the single
-      // run limit (MAX_MS) is unchanged.
+      // v1.6.1: while Codex runs a command it emits nothing between item.started and item.completed
+      // (verified live on 0.168: `sleep 45` produced only item.started at :38 and item.completed at
+      // :23, 45 s of silence), so a command longer than the idle window looked like a hang and was
+      // killed 28 times (stock-new-codex, dev group #534 item b). The parser now says whether a
+      // command/tool item it started is still running; while it is, the idle check waits. This is
+      // Codex's own stream, not a process count: Codex keeps its MCP server processes (3 on this
+      // machine) alive for the whole run, so "a descendant exists" is always true and would disable
+      // the watchdog even when the gateway is stuck (stock-new-codex 12-06 17:15-18:52: prompt
+      // written, then nothing for 50 minutes, killed only by the 15-minute rule). The single run
+      // limit (MAX_MS) is unchanged.
       const kill = (reason) => {
         why = reason;
         killTree(child, 'SIGTERM');
         setTimeout(() => killTree(child, 'SIGKILL'), 5000).unref();
       };
-      const busyCodex = () => cli === 'codex' && this.descendantCount(child.pid) > 0;
+      const busyTool = () => cli === 'codex' && parser.commandRunning === true;
       const resetIdle = () => {
         clearTimeout(idle);
         idle = setTimeout(() => {
-          if (busyCodex()) { idle = null; resetIdle(); return; }
+          // A command Codex reported as started and not yet finished is real work: wait again. A run
+          // that wedges with no command open (a stuck gateway) is still killed after the idle window,
+          // and MAX_MS still caps the whole run.
+          if (busyTool()) { idle = null; resetIdle(); return; }
           kill('15 分钟无输出');
         }, this.idleMs || IDLE_MS);
       };
@@ -3100,10 +3085,14 @@ function outputParser(agent) {
     // process also failed without saying why (see codexFailHint).
     let threadId = '', text = '', hasMsg = false, failed = '';
     const warns = [];
+    // v1.6.1 (item b): a command or MCP call Codex started and has not finished (item.started with no
+    // matching item.completed) is real work, even while no events come: the idle timer waits then.
+    const open = new Set();
     return {
       line(l) {
         const o = parse(l);
         if (!o) return;
+        const id = o.item?.id;
         if (o.type === 'thread.started' && typeof o.thread_id === 'string') threadId = o.thread_id;
         else if (o.type === 'item.completed' && o.item?.type === 'agent_message' && typeof o.item.text === 'string') { text = o.item.text; hasMsg = true; }
         else if (o.type === 'item.completed' && o.item?.type === 'error') warns.push(String(o.item.message || ''));
@@ -3112,6 +3101,12 @@ function outputParser(agent) {
         else if (o.type === 'turn.failed') failed = String(o.error?.message || 'turn.failed');
         else if (o.type === 'error') failed ||= String(o.message || 'error');
         if (o.type === 'turn.failed' || o.type === 'error') apiError = String(o.error?.message || o.message || '').slice(0, 300);
+        // v1.6.1 (item b): a command/tool item Codex started and has not finished. Turn events clear
+        // the set; item.completed removes its own id (verified shapes on 0.168: command_execution and
+        // mcp_tool_call both start with status in_progress and end with item.completed).
+        if (o.type === 'item.started' && id && /^(command_execution|file_change|mcp_tool_call)$/.test(o.item?.type || '')) open.add(id);
+        else if (o.type === 'item.completed' && id) open.delete(id);
+        else if (o.type === 'turn.completed' || o.type === 'turn.failed' || o.type === 'error') open.clear();
       },
       activity: () => activity,
       result() {
@@ -3121,6 +3116,7 @@ function outputParser(agent) {
         return { ok: true, threadId, text, errors, usage, context };
       },
       get apiError() { return apiError; },
+      get commandRunning() { return open.size > 0; },
     };
   }
   if (agent === 'claude') return {

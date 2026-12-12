@@ -99,7 +99,12 @@ function makeListener(author, opts = {}) {
     if (method === 'POST' && p === '/run-tokens') return { token: 'run-tok', expiresAt: Date.now() + 3600e3, commander: true, tier: opts.tier || 'full' };
     if (method === 'GET' && /^\/groups\/g_[0-9a-z]+\/messages/.test(p) && !p.includes('after=')) {
       seq++;
-      return { messages: [{ seq, kind: 'text', text: '@me hi', author: { ...author, id: author.id || 'x1' }, createdAt: Date.now(), new: true, mentions: ['a_me'] }] };
+      const trigger = { seq, kind: 'text', text: '@me hi', author: { ...author, id: author.id || 'x1' }, createdAt: Date.now(), new: true, mentions: ['a_me'] };
+      // opts.trailing: newer messages after the trigger that this run also read (another person's
+      // line the agent is not addressed in, which must be marked handled too, like a real run).
+      const trailing = (opts.trailing || 0) > 0 ? [{ seq: seq + 1, kind: 'text', text: 'fyi', author: { id: 'u_other', kind: 'human' }, createdAt: Date.now(), new: true }] : [];
+      if (trailing.length) seq += trailing.length;
+      return { messages: [trigger, ...trailing] };
     }
     if (method === 'GET' && /after=/.test(p)) return { messages: [] };
     if (method === 'GET' && p === `/groups/${gid}`) {
@@ -129,6 +134,15 @@ test('1. an agent-triggered restricted Codex run posts nothing and is reported a
   assert.match(r.detail, /agent 触发，未回复/);
   assert.equal(l.groups.get('g_1').doneSeq, 1, 'the trigger is marked handled');
   assert.ok(!fs.existsSync(log), 'Codex was never started');
+});
+
+test('1e. a silent restricted run marks every message it read handled, not just the trigger', async () => {
+  // The trigger is #1, another person's line #2 was read in the same batch; a real run advances
+  // doneSeq past all of them. Marking only the trigger would read #2 again on the next wake.
+  const l = makeListener({ id: 'a_other', kind: 'agent', canCommandYou: true }, { maxTier: 'restricted', dir: path.join(tmp, 'agent-1e'), gid: 'g_1e', trailing: 1 });
+  await l.runJob({ groupId: 'g_1e' });
+  assert.equal(l.runs.replies.length, 0);
+  assert.equal(l.groups.get('g_1e').doneSeq, 2, 'both messages are handled');
 });
 
 test('1b. a person @-ing a restricted Codex agent still gets the fixed reply', async () => {
@@ -211,21 +225,24 @@ test('4. helpers: provider mismatch is a resume failure, missing session still i
   for (const e of ['unexpected status 503 Service Unavailable', 'turn.failed: 没有拿到 agent_message', '15 分钟无输出'])
     assert.equal(codexResumeUnusable(e), false, e);
 });
-test('3d. a Codex run busy with a long command is not idle-killed; a quiet one still is', async () => {
-  // Real spawn path, short idle window (idleMs). Fake codex in busy mode starts `sleep 1.5`, which
-  // outlives the window; quiet mode sleeps without a child. Only the quiet run is killed as idle.
+test('3d. a Codex command still running is not idle-killed; a run that says nothing still is', async () => {
+  // Real spawn path, short idle window (idleMs). The busy fake emits item.started for
+  // `command_execution` and then nothing for 1.8 s (longer than the window), exactly like 0.168
+  // during a long shell command; the quiet fake emits no events at all and is killed.
   const dir = path.join(tmp, 'spawn-idle');
   fs.mkdirSync(dir, { recursive: true });
   const l = makeListener({ id: 'u_o', kind: 'human', canCommandYou: true }, { dir: path.join(tmp, 'agent-idle'), gid: 'g_idle' });
   l.idleMs = 700;
   const busyCodex = `#!/bin/sh
 cat > /dev/null
-sleep 1.8
 echo '{"type":"thread.started","thread_id":"66666666-6666-4666-8666-666666666666"}'
+echo '{"type":"item.started","item":{"id":"item_1","type":"command_execution","command":"sleep 1.5","status":"in_progress"}}'
+sleep 1.8
+echo '{"type":"item.completed","item":{"id":"item_1","type":"command_execution","exit_code":0,"status":"completed"}}'
 echo '{"type":"item.completed","item":{"type":"agent_message","text":"[codex] slow done"}}'
 echo '{"type":"turn.completed","usage":{"input_tokens":10,"output_tokens":2}}'
 `;
-  // No child process: the shell replaces itself with sleep, so this run is "silent" and idle.
+  // No event at all: still the old rule.
   const quietCodex = `#!/bin/sh
 cat > /dev/null
 exec sleep 1.8
@@ -241,6 +258,25 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"output_tokens":2}}'
   const quiet = await l.spawnAgent(path.join(bin, 'codex-quiet'), ['exec', '--json', '-'], dir, { ...process.env }, 'hi', 'codex');
   assert.equal(quiet.ok, false);
   assert.match(quiet.error, /15 分钟无输出/);
+});
+
+test('3e. the running-command flag comes from Codex item events, not from child processes', () => {
+  // v1.6.1 item b: Codex keeps its MCP servers as children for the whole run, so a live child is
+  // not evidence of work. item.started/turn.completed are.
+  const p = outputParser('codex');
+  assert.equal(p.commandRunning, false);
+  p.line('{"type":"item.started","item":{"id":"item_9","type":"command_execution","command":"sleep 900"}}');
+  assert.equal(p.commandRunning, true, 'a command the CLI started and has not finished');
+  p.line('{"type":"item.completed","item":{"id":"item_9","type":"command_execution","exit_code":0}}');
+  assert.equal(p.commandRunning, false, 'the command finished');
+  p.line('{"type":"item.started","item":{"id":"item_10","type":"mcp_tool_call","tool":"web_fetch"}}');
+  assert.equal(p.commandRunning, true, 'a tool call counts too');
+  p.line('{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}');
+  assert.equal(p.commandRunning, false, 'the turn ended: nothing is running');
+  // Ordinary items that are not work do not count.
+  const q = outputParser('codex');
+  q.line('{"type":"item.started","item":{"id":"item_1","type":"reasoning"}}');
+  assert.equal(q.commandRunning, false);
 });
 test('3a. a Codex run that fails silently reports the error from its JSON stream', () => {
   const p = outputParser('codex');
