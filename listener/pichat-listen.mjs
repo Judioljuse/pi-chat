@@ -2497,6 +2497,30 @@ export default function (pi) {
     return plan;
   }
 
+  // Live descendant processes of the run (Codex's command_execution shells). /proc walk; cheap
+  // enough for one call every 30 minutes. 0 on macOS (no /proc) means "not busy", the old timeout.
+  descendantCount(rootPid) {
+    if (!rootPid || !fs.existsSync('/proc/self/stat')) return 0;
+    let pids = [];
+    try { pids = fs.readdirSync('/proc').filter((x) => /^\d+$/.test(x)); } catch { return 0; }
+    const kids = new Map();
+    for (const p of pids) {
+      try {
+        const st = fs.readFileSync(`/proc/${p}/stat`, 'utf8');
+        const ppid = Number(st.slice(st.lastIndexOf(')') + 2).split(' ')[1]);
+        if (!kids.has(ppid)) kids.set(ppid, []);
+        kids.get(ppid).push(Number(p));
+      } catch {}
+    }
+    let n = 0;
+    const walk = (pid, depth) => {
+      if (depth > 32) return;
+      for (const c of kids.get(pid) || []) { n++; walk(c, depth + 1); }
+    };
+    walk(rootPid, 0);
+    return n;
+  }
+
   spawnAgent(cmd, args, cwd, env, prompt, cli = this.cli()) {
     return new Promise((resolve) => {
       let child;
@@ -2509,12 +2533,25 @@ export default function (pi) {
       }
       const parser = outputParser(cli);
       let out = '', stderr = '', why = '', idle;
+      // v1.6.1: while Codex runs a command it emits no events at all (verified on 0.168: a 3.5-minute
+      // command produced only item.started, then item.completed), so a long command looked like 15
+      // minutes of silence and was killed 24 times (stock-new-codex, dev group #534 item b). A live
+      // descendant of this run is real work: the idle check waits instead of killing, and only a run
+      // with no child process and no output for 15 minutes is still killed. Codex only; the single
+      // run limit (MAX_MS) is unchanged.
       const kill = (reason) => {
         why = reason;
         killTree(child, 'SIGTERM');
         setTimeout(() => killTree(child, 'SIGKILL'), 5000).unref();
       };
-      const resetIdle = () => { clearTimeout(idle); idle = setTimeout(() => kill('15 分钟无输出'), IDLE_MS); };
+      const busyCodex = () => cli === 'codex' && this.descendantCount(child.pid) > 0;
+      const resetIdle = () => {
+        clearTimeout(idle);
+        idle = setTimeout(() => {
+          if (busyCodex()) { idle = null; resetIdle(); return; }
+          kill('15 分钟无输出');
+        }, this.idleMs || IDLE_MS);
+      };
       const maxMs = this.runMaxMs || MAX_MS;
       const max = setTimeout(() => kill(`超过 ${Math.round(maxMs / 60e3)} 分钟`), maxMs);
       resetIdle();

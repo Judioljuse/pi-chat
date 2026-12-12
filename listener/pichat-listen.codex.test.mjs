@@ -196,3 +196,34 @@ test('4. helpers: provider mismatch is a resume failure, missing session still i
   for (const e of ['unexpected status 503 Service Unavailable', 'turn.failed: 没有拿到 agent_message', '15 分钟无输出'])
     assert.equal(codexResumeUnusable(e), false, e);
 });
+test('3d. a Codex run busy with a long command is not idle-killed; a quiet one still is', async () => {
+  // Real spawn path, short idle window (idleMs). Fake codex in busy mode starts `sleep 1.5`, which
+  // outlives the window; quiet mode sleeps without a child. Only the quiet run is killed as idle.
+  const dir = path.join(tmp, 'spawn-idle');
+  fs.mkdirSync(dir, { recursive: true });
+  const l = makeListener({ id: 'u_o', kind: 'human', canCommandYou: true }, { dir: path.join(tmp, 'agent-idle'), gid: 'g_idle' });
+  l.idleMs = 700;
+  const busyCodex = `#!/bin/sh
+cat > /dev/null
+sleep 1.8
+echo '{"type":"thread.started","thread_id":"66666666-6666-4666-8666-666666666666"}'
+echo '{"type":"item.completed","item":{"type":"agent_message","text":"[codex] slow done"}}'
+echo '{"type":"turn.completed","usage":{"input_tokens":10,"output_tokens":2}}'
+`;
+  // No child process: the shell replaces itself with sleep, so this run is "silent" and idle.
+  const quietCodex = `#!/bin/sh
+cat > /dev/null
+exec sleep 1.8
+echo '{"type":"thread.started","thread_id":"77777777-7777-4777-8777-777777777777"}'
+echo '{"type":"item.completed","item":{"type":"agent_message","text":"[codex] nothing"}}'
+echo '{"type":"turn.completed","usage":{"input_tokens":10,"output_tokens":2}}'
+`;
+  fs.writeFileSync(path.join(bin, 'codex-busy'), busyCodex, { mode: 0o755 });
+  fs.writeFileSync(path.join(bin, 'codex-quiet'), quietCodex, { mode: 0o755 });
+  const busy = await l.spawnAgent(path.join(bin, 'codex-busy'), ['exec', '--json', '-'], dir, { ...process.env }, 'hi', 'codex');
+  assert.equal(busy.ok, true, busy.error);
+  assert.equal(busy.text, '[codex] slow done');
+  const quiet = await l.spawnAgent(path.join(bin, 'codex-quiet'), ['exec', '--json', '-'], dir, { ...process.env }, 'hi', 'codex');
+  assert.equal(quiet.ok, false);
+  assert.match(quiet.error, /15 分钟无输出/);
+});
