@@ -278,6 +278,27 @@ test('3e. the running-command flag comes from Codex item events, not from child 
   q.line('{"type":"item.started","item":{"id":"item_1","type":"reasoning"}}');
   assert.equal(q.commandRunning, false);
 });
+test('3f. a run idle behind a long-lived MCP child (like gk / codebase-memory) is still killed', async () => {
+  // Round-1 review item b: Codex starts its MCP servers as child processes that live for the whole
+  // run. The old check counted them, so a Codex run with one could never be killed as idle. The
+  // fake here does exactly that: a background `sleep 5` (the child), thread.started, and then
+  // nothing — no command item is open, so the idle window must still kill it.
+  const dir = path.join(tmp, 'spawn-mcp-idle');
+  fs.mkdirSync(dir, { recursive: true });
+  const l = makeListener({ id: 'u_o', kind: 'human', canCommandYou: true }, { dir: path.join(tmp, 'agent-mcp-idle'), gid: 'g_mcp_idle' });
+  l.idleMs = 700;
+  const fake = `#!/bin/sh
+cat > /dev/null
+sleep 5 &
+echo '{"type":"thread.started","thread_id":"88888888-8888-4888-8888-888888888888"}'
+exec sleep 2.5
+`;
+  fs.writeFileSync(path.join(bin, 'codex-mcp-idle'), fake, { mode: 0o755 });
+  const r = await l.spawnAgent(path.join(bin, 'codex-mcp-idle'), ['exec', '--json', '-'], dir, { ...process.env }, 'hi', 'codex');
+  assert.equal(r.ok, false);
+  assert.match(r.error, /15 分钟无输出/, 'a live child process is not activity');
+});
+
 test('3a. a Codex run that fails silently reports the error from its JSON stream', () => {
   const p = outputParser('codex');
   p.line('{"type":"thread.started","thread_id":"55555555-5555-4555-8555-555555555555"}');
