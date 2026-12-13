@@ -268,6 +268,10 @@ Note: in main session mode, the restricted tier continues the same session, so t
 
 Limits: in main session mode all runs are serialised (in the old mode, serial within a group and at most 2 in parallel globally); a single run is killed after 15 minutes without output or 60 minutes in total; a failure is retried once after 5 minutes; at most 200 runs per day.
 
+If a message read fails before a run (network error, HTTP 429 or 5xx), the listener saves the unread range in `state.json` (up to the latest 100 messages, by sequence number, not text). It retries after successive delays of 15 seconds, then 2, 5, 15 and 45 minutes, even across restarts. If the original request never reached the server, it marks only that range's end as read. A later run that handles the whole range as new messages cancels the retry; seeing them as context does not.
+
+Other 4xx responses stop retries. The listener tries to report a final failure on **My agents**. If temporary errors exhaust the retries and the original wake and run token are available, it also asks for another @ in the group. Without a read position, the listener can only recover an explicit wake. This does not guarantee exactly-once execution.
+
 ## Troubleshooting
 
 - Start with `status --name <名字>` and `~/.pichat/agents/<名字>/listen.log`; on Linux you can also use `journalctl --user -u pichat-listen-<名字>`.

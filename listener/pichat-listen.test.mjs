@@ -1021,3 +1021,307 @@ test('review fix 1 (in a listener): a config event during a run leaves the run\'
   assert.equal(l.cliChecked, 'codex');
   assert.equal(reports.at(-1), 'idle');
 });
+
+// A read before the run that fails must not lose the wake: a plain read (?until=) can mark the
+// messages read on the server even when its answer never arrives, so nothing else would bring them
+// back. These drive runJob against a canned server; timers are captured, not waited for.
+async function readFailFixture({ cursor = 11, msgs, onRead } = {}) {
+  const fs = await import('node:fs'); const os = await import('node:os'); const path = await import('node:path');
+  const { Listener } = await import('./pichat-listen.mjs');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rf-'));
+  const config = { agent: 'pi', agentId: 'a_me', server: 'http://127.0.0.1:9', sessionScope: 'group', maxTier: 'project' };
+  const l = new Listener({ name: 'rf', dir, token: 'tok', config });
+  const a = { l, calls: [], runs: [], reads: 0, timers: [], posts: [], reports: [] };
+  l.log = () => {}; l.mcpAvailable = async () => false; l.reportRuntime = () => {};
+  l.runWithSession = async ({ prompt }) => { a.runs.push(prompt); return { ok: true, text: 'done' }; };
+  const msg = (seq, extra = {}) => ({ seq, kind: 'text', text: `@rf task ${seq}`, author: { id: 'u_boss', kind: 'human', canCommandYou: true }, mentions: ['a_me'], createdAt: 1, new: false, ...extra });
+  a.msg = msg;
+  l.call = async (method, p, body, token) => {
+    a.calls.push({ method, p, body, token });
+    if (method === 'POST' && p === '/run-tokens') return { token: 'run-tok', tier: 'project', commander: true, expiresAt: Date.now() + 3600e3 };
+    if (method === 'GET' && p === '/groups/g') return { group: { id: 'g', kind: 'group', name: 'g', lastSeq: 12, members: [{ id: 'a_me', kind: 'agent', lastReadSeq: cursor }, { id: 'u_boss', kind: 'human' }] } };
+    if (method === 'GET' && p.startsWith('/groups/g/messages')) { a.reads++; return onRead ? onRead(a, p) : { messages: msgs ? msgs(a, p) : [msg(12, { new: true })] }; }
+    if (method === 'GET' && p === '/me') return { lang: 'en' };
+    if (method === 'POST' && p === '/groups/g/messages') { a.posts.push(body); return { message: { seq: 99 } }; }
+    if (method === 'POST' && p === '/runs') { a.reports.push(body); return {}; }
+    return {};
+  };
+  a.capture = async (fn) => {
+    const real = globalThis.setTimeout;
+    globalThis.setTimeout = (cb, ms) => { a.timers.push({ cb, ms }); return { unref() {} }; };
+    try { return await fn(); } finally { globalThis.setTimeout = real; }
+  };
+  // What pump() runs when a captured retry timer fires.
+  a.retryJob = () => { const r = l.state.retries['g:12']; return { groupId: 'g', wake: r.wake, lastSeq: r.lastSeq, retry: r }; };
+  return a;
+}
+const lostAnswer = () => { throw new TypeError('fetch failed'); };
+const wakeJob = () => ({ groupId: 'g', lastSeq: 12, wake: { groupId: 'g', seq: 12, wakeId: 'w_12', commander: true } });
+
+test('read failure: a lost answer to the first read becomes a saved retry of the messages unread before it', async () => {
+  const a = await readFailFixture({ onRead: (x, p) => (x.reads === 1 ? lostAnswer() : { messages: [x.msg(10), x.msg(11), x.msg(12)] }) });
+  await a.capture(() => a.l.runJob(wakeJob()));
+  // The group (with this agent's read position) is fetched before the plain read.
+  const order = a.calls.filter((c) => c.method === 'GET' && c.p !== '/me').map((c) => c.p);
+  assert.deepEqual(order, ['/groups/g', '/groups/g/messages?until=12']);
+  assert.equal(a.runs.length, 0);
+  const r = a.l.state.retries['g:12'];
+  assert.equal(r.fromSeq, 12); assert.equal(r.lastSeq, 12); assert.equal(r.readFailed, true); assert.equal(r.readFails, 1);
+  assert.equal(r.wake.wakeId, 'w_12');
+  assert.equal(a.timers.length, 1);
+  // The retry re-reads without moving the read position and runs #12 as the new message, once.
+  const before = a.calls.length;
+  await a.capture(() => a.l.runJob(a.retryJob()));
+  assert.ok(a.calls.some((c) => c.p === '/groups/g/messages?after=6&limit=50'), 'paged re-read, read position untouched');
+  assert.ok(!a.calls.slice(before).some((c) => /until=/.test(c.p)));
+  assert.equal(a.runs.length, 1);
+  assert.equal(a.l.state.retries['g:12'], undefined);
+});
+
+test('read failure: the retry survives a restart (state.json) and keeps its readFailed mark', async () => {
+  const a = await readFailFixture({ onRead: lostAnswer });
+  await a.capture(() => a.l.runJob(wakeJob()));
+  const fs = await import('node:fs'); const path = await import('node:path');
+  const saved = JSON.parse(fs.readFileSync(path.join(a.l.dir, 'state.json'), 'utf8')).retries['g:12'];
+  assert.equal(saved.readFailed, true);
+  const queued = [];
+  a.l.enqueue = (gid, x) => queued.push({ gid, ...x });
+  await a.capture(async () => { a.l.resumeRetries(); for (const t of a.timers.slice(1)) t.cb(); });
+  assert.equal(queued.at(-1).retry.readFailed, true);
+  assert.equal(queued.at(-1).retry.fromSeq, 12);
+});
+
+test('read failure: a later run settles the retry only when its new messages covered the whole range', async () => {
+  // The lost read had marked #12 read: a later @ at #13 shows #12 only as context, so the retry stays.
+  const a = await readFailFixture({ onRead: (x) => (x.reads === 1 ? lostAnswer() : { messages: [x.msg(12), x.msg(13, { new: true })] }) });
+  await a.capture(() => a.l.runJob(wakeJob()));
+  await a.capture(() => a.l.runJob({ groupId: 'g', lastSeq: 13 }));
+  assert.equal(a.runs.length, 1);
+  assert.ok(a.l.state.retries['g:12'], 'not covered: #12 was not among the new messages');
+  const { keepRetry } = await import('./pichat-listen.mjs');
+  const g = { doneSeq: 13 };
+  const pending = a.retryJob().retry;
+  assert.equal(keepRetry('g', pending, g, a.l.state.retries), true);
+  assert.equal(keepRetry('g', { ...pending, readFails: 0 }, g, a.l.state.retries), false, 'stale timer');
+  assert.equal(keepRetry('g', { lastSeq: 12 }, g, a.l.state.retries), false, 'run-failure retries keep the doneSeq rule');
+  // The read had not gone through: the later run saw #12 as new, so the retry is settled and dropped.
+  const b = await readFailFixture({ onRead: (x) => (x.reads === 1 ? lostAnswer() : { messages: [x.msg(12, { new: true }), x.msg(13, { new: true })] }) });
+  await b.capture(() => b.l.runJob(wakeJob()));
+  await b.capture(() => b.l.runJob({ groupId: 'g', lastSeq: 13 }));
+  assert.equal(b.l.state.retries['g:12'], undefined);
+  assert.equal(keepRetry('g', pending, g, b.l.state.retries), false);
+});
+
+test('read failure: a recalled message in the retried range does not trigger a run', async () => {
+  const a = await readFailFixture({ onRead: (x) => (x.reads === 1 ? lostAnswer() : { messages: [x.msg(12, { recalled: true, text: '' })] }) });
+  await a.capture(() => a.l.runJob(wakeJob()));
+  await a.capture(() => a.l.runJob(a.retryJob()));
+  assert.equal(a.runs.length, 0);
+  assert.equal(a.l.state.retries['g:12'], undefined);
+});
+
+test('read failure: a 4xx is not retried; temporary failures give up after the last delay and say so', async () => {
+  const forbidden = await readFailFixture({ onRead: () => { throw Object.assign(new Error('GET /groups/g/messages -> 403'), { status: 403 }); } });
+  await forbidden.capture(() => forbidden.l.runJob(wakeJob()));
+  assert.equal(forbidden.timers.length, 0);
+  assert.equal(forbidden.l.state.retries['g:12'], undefined);
+  assert.equal(forbidden.posts.length, 0);
+  assert.equal(forbidden.reports.at(-1).ok, false);
+
+  const { READ_RETRY_DELAYS } = await import('./pichat-listen.mjs');
+  const a = await readFailFixture({ onRead: () => { throw Object.assign(new Error('GET /groups/g/messages -> 503 <html>proxy secret</html>'), { status: 503 }); } });
+  await a.capture(() => a.l.runJob(wakeJob()));
+  for (let i = 1; i <= READ_RETRY_DELAYS.length; i++) await a.capture(() => a.l.runJob(a.retryJob()));
+  assert.deepEqual(a.timers.map((t) => t.ms), READ_RETRY_DELAYS);
+  assert.equal(a.l.state.retries['g:12'].gaveUp, true);
+  assert.equal(a.runs.length, 0);
+  assert.equal(a.posts.length, 1);
+  assert.equal(a.posts[0].replyTo, 12);
+  assert.equal(a.posts[0].opKey, 'w_12:12:readfail');
+  assert.doesNotMatch(a.posts[0].text, /proxy secret|503/, 'no raw server or proxy text in the group');
+  assert.match(a.posts[0].text, /couldn't read/i, 'in the owner\'s language');
+});
+
+test('read failure: when the group itself cannot be fetched nothing was read, so the wake is queued again', async () => {
+  const a = await readFailFixture();
+  const call = a.l.call;
+  a.l.call = async (m, p, b, t) => { if (p === '/groups/g') throw new TypeError('fetch failed'); return call(m, p, b, t); };
+  const queued = [];
+  a.l.enqueue = (gid, x) => queued.push({ gid, ...x });
+  await a.capture(() => a.l.runJob(wakeJob()));
+  assert.equal(a.reads, 0);
+  assert.equal(a.l.state.retries['g:12'], undefined);
+  a.timers[0].cb();
+  assert.equal(queued[0].wake.wakeId, 'w_12');
+  assert.equal(queued[0].lastSeq, 12);
+  await a.capture(() => a.l.runJob({ groupId: 'g', ...queued[0] }));
+  assert.equal(a.timers.length, 1, 'do not keep acquiring tokens forever');
+  assert.equal(a.reports.at(-1).ok, false);
+});
+
+test('read failure: a retry answered with the fixed Codex or agy reply is settled too', async () => {
+  for (const cli of ['codex', 'agy']) {
+    const a = await readFailFixture({ onRead: (x) => (x.reads === 1 ? lostAnswer() : { messages: [x.msg(12, { author: { id: 'u_x', kind: 'human' } })] }) });
+    a.l.config.agent = cli; a.l.clis = [cli]; a.l.cliChecked = cli; a.l.prevCli = cli;
+    const call = a.l.call;
+    a.l.call = async (m, p, b, t) => (p === '/run-tokens' ? { token: 'run-tok', tier: 'restricted', commander: false } : call(m, p, b, t));
+    await a.capture(() => a.l.runJob(wakeJob()));
+    await a.capture(() => a.l.runJob(a.retryJob()));
+    assert.equal(a.runs.length, 0, cli);
+    assert.equal(a.posts.length, 1, cli);
+    assert.match(a.posts[0].opKey, new RegExp(`^${cli}-restricted:12$`));
+    assert.equal(a.l.state.retries['g:12'], undefined, cli);
+  }
+});
+
+test('read failure: restricted Codex and agy settle an agent-only retry silently', async () => {
+  for (const cli of ['codex', 'agy']) {
+    const a = await readFailFixture({ onRead: (x) => x.reads === 1 ? lostAnswer() : {
+      messages: [x.msg(12, { author: { id: 'a_peer', kind: 'agent' } })],
+    } });
+    a.l.config.agent = cli;
+    a.l.config.maxTier = 'restricted';
+    await a.capture(() => a.l.runJob(wakeJob()));
+    await a.capture(() => a.l.runJob(a.retryJob()));
+    assert.equal(a.runs.length, 0, cli);
+    assert.equal(a.posts.length, 0, cli);
+    assert.equal(a.reports.at(-1).ok, true, cli);
+    assert.equal(a.l.state.retries['g:12'], undefined, cli);
+  }
+});
+
+test('read failure: a queued group whose read fails while merging into another run becomes a retry', async () => {
+  const a = await readFailFixture();
+  const l = a.l;
+  l.call = async (method, p) => {
+    a.calls.push({ method, p });
+    if (p === '/run-tokens') return { token: 'tok2', tier: 'project', commander: true };
+    if (p === '/groups/g2') return { group: { id: 'g2', kind: 'group', name: 'g2', lastSeq: 7, members: [{ id: 'a_me', lastReadSeq: 5 }] } };
+    if (p.startsWith('/groups/g2/messages')) throw new TypeError('fetch failed');
+    return {};
+  };
+  const g = { running: false, queued: true, pending: true, retries: [], doneSeq: 0, lastSeq: 7, wake: { groupId: 'g2', seq: 7, wakeId: 'w_7', commander: true } };
+  l.groups.set('g2', g);
+  l.queue.push('g2');
+  const out = await a.capture(() => l.takeQueued('g', 'project', 'a_me'));
+  assert.deepEqual(out, []);
+  assert.deepEqual(l.queue, []);
+  assert.equal(g.pending, false);
+  const r = l.state.retries['g2:7'];
+  assert.equal(r.fromSeq, 6); assert.equal(r.lastSeq, 7); assert.equal(r.readFailed, true); assert.equal(r.wake.wakeId, 'w_7');
+  assert.equal(a.timers.length, 1);
+});
+
+test('read failure: with nothing unread before the read, a failed run\'s saved retry is left alone', async () => {
+  const a = await readFailFixture({ cursor: 12, onRead: lostAnswer });
+  const saved = { at: Date.now(), due: Date.now() + 300e3, gid: 'g', lastSeq: 12, fromSeq: 10, attempt: 1 };
+  a.l.state.retries['g:12'] = { ...saved };
+  await a.capture(() => a.l.runJob({ groupId: 'g', lastSeq: 12 }));
+  assert.deepEqual(a.l.state.retries['g:12'], saved);
+  assert.equal(a.timers.length, 0);
+  assert.equal(a.posts.length, 0);
+});
+
+test('read failure: a long unread range includes the actual wake, not just the first 50 rows', async () => {
+  const a = await readFailFixture({ cursor: 1, onRead: (x, p) => {
+    if (x.reads === 1) return lostAnswer();
+    const params = new URL(p, 'http://localhost').searchParams;
+    const limit = Number(params.get('limit'));
+    const end = Number(params.get('before') || 81);
+    const start = params.has('before') ? Math.max(1, end - limit) : Number(params.get('after')) + 1;
+    return { messages: Array.from({ length: Math.min(limit, end - start) }, (_, i) => x.msg(i + start, { mentions: i + start === 80 ? ['a_me'] : [] })) };
+  } });
+  const job = { groupId: 'g', lastSeq: 80, wake: { groupId: 'g', seq: 80, wakeId: 'w_80' } };
+  await a.capture(() => a.l.runJob(job));
+  await a.capture(() => a.l.runJob({ ...job, retry: a.l.state.retries['g:80'] }));
+  assert.equal(a.posts[0].replyTo, 80);
+  assert.equal(a.runs.length, 1);
+});
+
+test('read failure: unrelated chat cannot replace a recalled trigger', async () => {
+  const a = await readFailFixture({ cursor: 10, onRead: (x) => x.reads === 1 ? lostAnswer() : {
+    messages: [x.msg(11, { mentions: [], text: 'ordinary chat' }), x.msg(12, { recalled: true, text: '' })],
+  } });
+  await a.capture(() => a.l.runJob(wakeJob()));
+  await a.capture(() => a.l.runJob(a.retryJob()));
+  assert.equal(a.runs.length, 0);
+});
+
+test('read failure: a wake arriving during a merge is not consumed or included in the failed read', async () => {
+  const g = { queued: true, pending: true, retries: [], ...wakeJob() };
+  const a = await readFailFixture({ onRead: () => {
+    g.lastSeq = 13; g.wake = { groupId: 'g', seq: 13, wakeId: 'w_13' };
+    return lostAnswer();
+  } });
+  a.l.groups.set('g', g); a.l.queue.push('g');
+  await a.capture(() => a.l.takeQueued('other', 'project', 'a_me'));
+  assert.deepEqual(a.l.queue, ['g']);
+  assert.equal(g.wake.seq, 13);
+  assert.equal(a.l.state.retries['g:12'].wake.seq, 12);
+});
+
+test('read failure: missing cursor can recover only an explicit wake; an inbox hit is reported', async () => {
+  const a = await readFailFixture({ cursor: null, onRead: lostAnswer });
+  await a.capture(() => a.l.runJob(wakeJob()));
+  assert.equal(a.l.state.retries['g:12'].fromSeq, 12);
+  const b = await readFailFixture({ cursor: null, onRead: lostAnswer });
+  await b.capture(() => b.l.runJob({ groupId: 'g', lastSeq: 12 }));
+  assert.equal(b.reports[0].ok, false);
+  assert.equal(b.timers.length, 0);
+});
+
+test('read failure: a failed read of an existing run retry keeps both its range and run budget', async () => {
+  const a = await readFailFixture({ onRead: lostAnswer });
+  a.l.state.retries['g:12'] = { at: Date.now(), gid: 'g', fromSeq: 9, lastSeq: 12, attempt: 2 };
+  await a.capture(() => a.l.runJob(a.retryJob()));
+  const r = a.l.state.retries['g:12'];
+  assert.equal(r.fromSeq, 9);
+  assert.equal(r.attempt, 2);
+  assert.equal(r.readFailed, true);
+  assert.equal(r.readFails, 1);
+});
+
+test('read failure: an unavailable token keeps the saved retry; a permanent failure stops it', async () => {
+  const a = await readFailFixture({ onRead: lostAnswer });
+  await a.capture(() => a.l.runJob(wakeJob()));
+  const call = a.l.call;
+  let status = 429;
+  a.l.call = async (method, p, ...rest) => {
+    if (method === 'POST' && p === '/run-tokens') throw Object.assign(new Error('unavailable'), { status });
+    return call(method, p, ...rest);
+  };
+  await a.capture(() => a.l.runJob(a.retryJob()));
+  assert.equal(a.retryJob().retry.readFails, 2);
+  assert.equal(a.retryJob().retry.wake.seq, 12);
+  status = 403;
+  await a.capture(() => a.l.runJob(a.retryJob()));
+  assert.equal(a.retryJob().retry.gaveUp, true);
+  assert.equal(a.timers.length, 2);
+  assert.equal(a.runs.length, 0);
+});
+
+test('read failure: an incomplete page never retires the missing wake', async () => {
+  const a = await readFailFixture({ cursor: 10, onRead: (x) => x.reads === 1 ? lostAnswer() : { messages: [x.msg(11)] } });
+  await a.capture(() => a.l.runJob(wakeJob()));
+  await a.capture(() => a.l.runJob(a.retryJob()));
+  assert.equal(a.retryJob().retry.readFails, 2);
+  assert.equal(a.runs.length, 0);
+});
+
+test('read failure: if the first GET never arrived confirm only the retry end, before the CLI starts', async () => {
+  const a = await readFailFixture({ onRead: (x) => x.reads === 1 ? lostAnswer() : {
+    messages: [x.msg(12, { new: true }), x.msg(13, { new: true })],
+  } });
+  const call = a.l.call;
+  a.l.call = async (method, p, ...rest) => {
+    if (p === '/groups/g/read') {
+      assert.equal(a.runs.length, 0);
+      assert.ok(a.l.state.retries['g:12']);
+    }
+    return call(method, p, ...rest);
+  };
+  await a.capture(() => a.l.runJob(wakeJob()));
+  await a.capture(() => a.l.runJob(a.retryJob()));
+  assert.deepEqual(a.calls.filter(c => c.p === '/groups/g/read').map(c => c.body.seq), [12]);
+  assert.equal(a.posts[0].replyTo, 12);
+});
