@@ -199,9 +199,14 @@ func (s *Server) evidenceChanges(tx *sql.Tx, after *[]func(), a *actor, t *taskR
 		}
 		add("reviewed_by", a.ID)
 	}
-	if p.Review == "reject" && required {
-		if p.changesEvidence() || reviewer != "" && reviewer != a.ID {
+	if p.Review == "reject" {
+		if required && (p.changesEvidence() || reviewer != "" && reviewer != a.ID) {
 			return nil, nil, independentRequired()
+		}
+		// Reject only the current delivery. Substituting an earlier message
+		// here would leave the rejected report eligible for resubmission.
+		if seq != t.DeliverySeq {
+			return nil, nil, errf(409, "conflict", "打回任务时不能同时更换交付消息")
 		}
 		if seq != 0 {
 			add("rejected_seq", seq)

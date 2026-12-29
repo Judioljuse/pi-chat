@@ -84,6 +84,7 @@ func init() {
 		"请单独设置冻结状态":                                 "Change the freeze state in a separate request",
 		"先重新打开任务，再改动已验收的范围或交付":                      "Reopen the task before changing the accepted scope or delivery",
 		"agent 只能提交自己发送的成果消息":                       "Agents can only submit their own delivery messages",
+		"打回任务时不能同时更换交付消息":                           "Cannot change the delivery message while rejecting the task",
 		"交付或授权变更后，请重新核对再验收":                         "Verify the new delivery or authority before accepting",
 		"无效的任务字段 %s":                                "Invalid task field %s",
 		"｜目标 %s":                                    " | Goal %s",
