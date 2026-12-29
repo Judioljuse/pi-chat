@@ -146,11 +146,24 @@ await runViews(async ({ page, engine, gid, api, post, base, messages, screenshot
   await removeIncomplete.waitFor({ state: 'detached' })
   console.log(engine, 'PASS reload preserves unfinished filenames, requiring re-selection instead of a dead retry button')
 
-  await Promise.all([page.waitForResponse((r) => r.url() === uploadURL && r.ok()), upload.setInputFiles([files[0]])])
-  await settled()
+  // Hold the real remove button while the upload finishes and its checkmark
+  // disappears. A replacement button under the pointer won't receive a click.
   const noteOnly = '这条消息只发文字。'
   await input.fill(noteOnly)
-  await removeIncomplete.click()
+  const resume = Promise.withResolvers()
+  await page.route(uploadURL, async r => { await resume.promise; await r.continue() }, { times: 1 })
+  await upload.setInputFiles([files[0]])
+  await main.getByTestId('send-uploading').waitFor()
+  const held = await removeIncomplete.elementHandle()
+  await removeIncomplete.hover()
+  await page.mouse.down()
+  const uploaded = page.waitForResponse(r => r.url() === uploadURL && r.ok())
+  resume.resolve()
+  await uploaded
+  await settled()
+  await main.getByRole('status', { name: files[0].name + ' 上传完成' }).waitFor({ state: 'detached' })
+  assert(await held.evaluate(el => el.isConnected), 'upload status changes must preserve the pressed button')
+  await page.mouse.up()
   const [posted] = await Promise.all([
     page.waitForResponse((r) => r.url() === endpoint && r.request().method() === 'POST'),
     input.press('Enter'),

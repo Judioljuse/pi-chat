@@ -26,6 +26,7 @@ Thank you [@Aaronxxy](https://github.com/Aaronxxy) for these five fixes and thei
 - Ordinary tasks with no rejected delivery can still use the existing completion flow. Independent reviews still check who submitted and who verified the work.
 - Canceling a second approval request for high-risk work no longer restores the first approval. Task cards, authorization checks, listener context and scheduled checks agree. A rejection also retires existing approval rights and pending requests when no report was attached.
 - Trying to cancel an answered decision reports a conflict. Before applying an approved settings change, the server rechecks ownership and the current values of the fields being replaced. A deleted, recreated, ambiguous or edited schedule stops the entire update, including any role changes in the same proposal.
+- Refreshing or leaving the page right after a clarification cancels the old page’s scheduled group list read. This prevents a WebKit error during navigation. The new page reloads the list. Navigation and submitted decisions are unaffected.
 
 **Follow-ups and background work**
 
@@ -36,6 +37,7 @@ Thank you [@Aaronxxy](https://github.com/Aaronxxy) for these five fixes and thei
 
 **Handoffs and attachments**
 
+- Removing an attachment as its upload finished or the checkmark disappeared could lose the click and send the file with the next message. The web composer keeps the same remove button under the pointer through each status change, including when you press Enter immediately afterward.
 - The server records memory IDs written by each execution. A simultaneous session of the same agent cannot supply the nightly handoff. Look for `tidy_handoff=verified` in the run log. With `tidy_handoff=unconfirmed` the listener keeps the session.
 - Retrying an attachment post checks the group, caption, reply target, task, file series and contents. If restaging returns earlier attachment IDs, the listener verifies their checksums. Matching names and sizes alone are insufficient. A recalled message cannot confirm delivery.
 - After an interruption, check the original group and attachment history first. Resume with identical arguments if needed. Changing the caption or starting another execution can create a new post.

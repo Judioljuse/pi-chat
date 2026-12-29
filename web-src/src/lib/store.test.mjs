@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, test } from 'node:test'
 import assert from 'node:assert/strict'
+import { getEventListeners } from 'node:events'
 import { setImmediate } from 'node:timers/promises'
 import { api, getAndKeep, lastGet, setUnauthorizedHandler } from './api.ts'
 import {
   applyDecisionEvent, applyTaskEvent, catchUp, chatOf, getState, loadAgents, loadDecisions, loadGroups, loadInfo, loadOlder, loadQuote, loadTasks, markRead, patchChat, prefetchChat,
-  receiveMessage, receiveRecall, resetState, setState,
+  receiveMessage, receiveRecall, refreshGroupsSoon, resetState, setState,
 } from './store.ts'
 
 const gid = 'g_one'
@@ -22,6 +23,39 @@ afterEach(() => {
   setUnauthorizedHandler(() => {})
   delete globalThis.__PICHAT_DEMO__
   delete globalThis.document
+})
+
+test('a pending group refresh stops on navigation, expires after use and never crosses accounts', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const page = new EventTarget()
+  globalThis.window = page
+  t.after(() => { delete globalThis.window })
+  const hooks = () => getEventListeners(page, 'beforeunload').length
+  const request = t.mock.method(globalThis, 'fetch', async () => Response.json({ groups: [{ id: gid }] }))
+
+  refreshGroupsSoon()
+  refreshGroupsSoon()
+  t.mock.timers.tick(299)
+  const scheduled = hooks()
+  assert.equal(page.dispatchEvent(new Event('beforeunload', { cancelable: true })), true)
+  t.mock.timers.tick(301)
+  assert.equal(request.mock.callCount(), 0)
+  assert.equal(scheduled, 1)
+  assert.equal(hooks(), 0)
+
+  refreshGroupsSoon()
+  refreshGroupsSoon()
+  t.mock.timers.tick(300)
+  await setImmediate()
+  assert.equal(request.mock.callCount(), 1)
+  assert.equal(getState().groups[0].id, gid)
+  assert.equal(hooks(), 0)
+
+  refreshGroupsSoon()
+  resetState()
+  t.mock.timers.tick(600)
+  assert.equal(request.mock.callCount(), 1)
+  assert.equal(hooks(), 0)
 })
 
 test('an old response cannot refill caches, replace account data or log out the next user', async t => {

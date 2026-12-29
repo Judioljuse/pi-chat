@@ -297,13 +297,12 @@ function RowAction({
     );
   }
 
-  const remove = (
-    <RemoveButton label={label} onClick={onRemove} reduce={reduce} t={t} />
-  );
-
-  if (state === "complete") {
-    return (
-      <>
+  // Keep the remove button mounted during upload, success, retry and idle.
+  // Replacing it between pointerdown and pointerup loses the click and can
+  // send a file the user thought they had removed.
+  return (
+    <>
+      {state === "complete" && (
         <Tooltip content={t("uploadComplete")} side="top" delay={100}>
           <motion.span
             role="status"
@@ -316,15 +315,9 @@ function RowAction({
             <Check className="size-4" />
           </motion.span>
         </Tooltip>
-        {remove}
-      </>
-    );
-  }
-
-  if (state === "failed") {
-    return (
-      <>
-        {onRetry ? (
+      )}
+      {state === "failed" &&
+        (onRetry ? (
           <Tooltip content={t("retryUpload")} side="top" delay={100}>
             <motion.button
               type="button"
@@ -347,13 +340,10 @@ function RowAction({
               <AlertCircle className="size-4" />
             </span>
           </Tooltip>
-        )}
-        {remove}
-      </>
-    );
-  }
-
-  return remove;
+        ))}
+      <RemoveButton label={label} onClick={onRemove} reduce={reduce} t={t} />
+    </>
+  );
 }
 
 function ImageThumbnail({

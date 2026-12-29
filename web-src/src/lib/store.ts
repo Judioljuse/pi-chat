@@ -104,7 +104,7 @@ export function resetState() {
   decisionFetch++
   if (state.me) tabStore.clearPrefix(draftKey(state.me.id))
   groupsRequest++
-  clearTimeout(groupsTimer)
+  cancelGroupRefresh()
   for (const p of pendingReads.values()) clearTimeout(p.timer)
   pendingReads.clear()
   chatLoads.clear()
@@ -406,9 +406,23 @@ export async function loadGroups() {
 }
 
 let groupsTimer: ReturnType<typeof setTimeout> | undefined
-export function refreshGroupsSoon() {
+function cancelGroupRefresh() {
   clearTimeout(groupsTimer)
-  groupsTimer = setTimeout(() => loadGroups().catch(() => {}), 300)
+  groupsTimer = undefined
+  if (typeof window !== 'undefined') window.removeEventListener('beforeunload', cancelGroupRefresh)
+}
+
+export function refreshGroupsSoon() {
+  // WebKit can reject a new fetch between beforeunload and pagehide. Listen
+  // only while this read is queued. Never delay navigation or cancel writes.
+  if (groupsTimer === undefined && typeof window !== 'undefined') {
+    window.addEventListener('beforeunload', cancelGroupRefresh)
+  }
+  clearTimeout(groupsTimer)
+  groupsTimer = setTimeout(() => {
+    cancelGroupRefresh()
+    loadGroups().catch(() => {})
+  }, 300)
 }
 
 export async function loadInfo(id: string): Promise<Group> {
