@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { promisify } from 'node:util';
+import { setTimeout as waitForRetry } from 'node:timers/promises';
 import { spawn, execFile, execFileSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import readline from 'node:readline';
@@ -435,6 +436,9 @@ async function mdWithUploadedImages(file, upload, text = fs.readFileSync(file, '
 // passes paths and file IDs, never the bytes. All HTTP calls to Pi-Chat use
 // the original run token and its group. No transport to arbitrary hosts.
 const MAX_TRANSFER = 256 * 1024 * 1024, BLOCK = 4 * 1024 * 1024;
+// Leave room for the last chunk and the message receipt before the MCP timeout.
+const FILE_MCP_SECONDS = 45 * 60, UPLOAD_BUDGET_MS = 40 * 60e3;
+const UPLOAD_FIRST = 512 * 1024, UPLOAD_FLOOR = 64 * 1024, UPLOAD_TARGET_MS = 45e3;
 const fileDigest = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
 const transferID = /^f_[a-z2-7]{16}$/;
 const blockedLeaf = /^(?:env|token|credentials(?:\..*)?|auth\.json|secret\.key|id_(?:rsa|ed25519|ecdsa)(?:\..*)?|.*\.(?:env|pem|pfx|p12|key|kdbx|keystore)|(?:con|prn|aux|nul|com\d|lpt\d)(?:\..*)?)$/i;
@@ -541,7 +545,8 @@ function projectTransfers(config) {
   return projectFileClient(config).execute;
 }
 
-function projectFileClient({ server, token, gid, root, executionId, signal, markWrite = () => {} }) {
+function projectFileClient({ server, token, gid, root, executionId, signal, markWrite = () => {},
+  uploadBudgetMs = UPLOAD_BUDGET_MS, uploadClock = Date.now }) {
   const group = '/groups/' + encodeURIComponent(gid);
   const base = server.replace(/\/+$/, '') + '/api/v1';
   async function request(method, endpoint, body, headers = {}, binary = false) {
@@ -549,7 +554,7 @@ function projectFileClient({ server, token, gid, root, executionId, signal, mark
     const ac = new AbortController();
     const stop = () => ac.abort();
     signal?.addEventListener('abort', stop, { once: true });
-    const timeout = setTimeout(stop, 60000);
+    const timeout = setTimeout(stop, method === 'PUT' ? 120000 : 60000);
     try {
       const bytes = Buffer.isBuffer(body);
       const opts = { method, redirect: 'error', signal: ac.signal, headers: { ...headers, Authorization: 'Bearer ' + token } };
@@ -560,7 +565,10 @@ function projectFileClient({ server, token, gid, root, executionId, signal, mark
       const res = await fetch(base + endpoint, opts);
       if (!res.ok) {
         const error = (await res.json().catch(() => ({})))?.error;
-        throw Error('Pi-Chat HTTP ' + res.status + ' ' + (error?.code || '') + ' ' + (error?.message || ''));
+        const err = Error('Pi-Chat HTTP ' + res.status + ' ' + (error?.code || '') + ' ' + (error?.message || ''));
+        err.retryable = res.status === 408 || res.status === 429 || res.status >= 500 ||
+          (res.status === 409 && error?.code === 'offset');
+        throw err;
       }
       if (!binary) return await res.json();
       if (res.status !== 206 || res.headers.get('content-range') !== binary || Number(res.headers.get('content-length')) > BLOCK) {
@@ -573,33 +581,68 @@ function projectFileClient({ server, token, gid, root, executionId, signal, mark
         chunks.push(chunk);
       }
       return Buffer.concat(chunks);
+    } catch (err) {
+      if (signal?.aborted) throw Error('Run ended');
+      // Transport failures and truncated JSON may follow a successful write.
+      // Only the idempotent upload operations below opt in to a retry.
+      if (err.name === 'AbortError' || err instanceof TypeError || err instanceof SyntaxError) err.retryable = true;
+      throw err;
     } finally {
       clearTimeout(timeout);
       signal?.removeEventListener('abort', stop);
     }
   }
 
-  async function uploadBlocks(name, size, sha256, read) {
-    let session = await request('POST', group + '/file-uploads', { name, size, sha256 });
-    const { uploadId, chunkBytes } = session;
-    if (!/^up_[a-z2-7]{16}$/.test(uploadId) || !Number.isSafeInteger(chunkBytes) || chunkBytes < 1 || chunkBytes > BLOCK) throw Error('Invalid upload session');
-    while (!session.fileId) {
-      const pos = session.offset;
-      if (!Number.isSafeInteger(pos) || pos < 0 || pos > size) throw Error('Invalid resume offset');
-      const data = await read(pos, Math.min(chunkBytes, size - pos));
-      session = await request('PUT', '/file-uploads/' + uploadId + '?offset=' + pos, data, { 'X-Pichat-Chunk': fileDigest(data) });
-      if (session.offset !== pos + data.length || (session.offset === size && !session.fileId)) throw Error('Upload not confirmed');
+  async function uploadBlocks(name, size, sha256, read, deadline = uploadClock() + uploadBudgetMs) {
+    let session, chunk = UPLOAD_FIRST, confirmed = 0, failures = 0;
+    function interrupted() {
+      return Error(`Upload interrupted after ${confirmed}/${size} confirmed bytes. Check receipts and use the same arguments to resume.`);
+    }
+    while (!session?.fileId) {
+      if (signal?.aborted) throw Error('Run ended');
+      if (uploadClock() >= deadline) throw interrupted();
+      try {
+        // Begin is also a status query. After a lost PUT response always
+        // resume at the server's offset, even if it already finalised.
+        if (!session) {
+          session = await request('POST', group + '/file-uploads', { name, size, sha256 });
+          if (!/^up_[a-z2-7]{16}$/.test(session?.uploadId) || !Number.isSafeInteger(session.chunkBytes) ||
+              session.chunkBytes < 1 || session.chunkBytes > BLOCK) throw Error('Invalid upload session');
+          if (!Number.isSafeInteger(session.offset) || session.offset < 0 || session.offset > size) throw Error('Invalid resume offset');
+          confirmed = session.offset;
+          if (session.fileId) break;
+        }
+        const { uploadId, chunkBytes } = session;
+        const data = await read(confirmed, Math.min(chunkBytes, chunk, size - confirmed));
+        if (uploadClock() >= deadline) throw interrupted();
+        const start = uploadClock();
+        const next = await request('PUT', '/file-uploads/' + uploadId + '?offset=' + confirmed, data,
+          { 'X-Pichat-Chunk': fileDigest(data) });
+        if (next?.offset !== confirmed + data.length || (next.offset === size && !next.fileId)) throw Error('Upload not confirmed');
+        confirmed = next.offset;
+        failures = 0;
+        if (next.fileId) { session = next; break; }
+        // Aim below common proxy timeouts. Grow at most twofold per chunk.
+        const target = Math.floor(data.length * UPLOAD_TARGET_MS / Math.max(1, uploadClock() - start));
+        chunk = Math.min(chunkBytes, chunk * 2, Math.max(UPLOAD_FLOOR, target));
+      } catch (err) {
+        if (!err.retryable || signal?.aborted) throw err;
+        if (++failures > 6) throw interrupted();
+        session = undefined;
+        chunk = Math.max(UPLOAD_FLOOR, Math.floor(chunk / 2));
+        await waitForRetry(Math.min(4000, 250 * 2 ** (failures - 1)), undefined, { signal });
+      }
     }
     if (!transferID.test(session.fileId) || session.offset !== size || session.sha256 !== sha256) throw Error('Upload checksum not confirmed');
     return { id: session.fileId, name, size, sha256 };
   }
 
-  async function upload(input, max = MAX_TRANSFER) {
+  async function upload(input, max = MAX_TRANSFER, deadline = uploadClock() + uploadBudgetMs) {
     const handle = await openProjectFile(root, input);
     try {
       const { size } = await handle.stat();
       if (size > max) throw Error('File exceeds size limit');
-      return await uploadBlocks(path.basename(input), size, await hashHandle(handle, size), (pos, n) => readBlock(handle, pos, n));
+      return await uploadBlocks(path.basename(input), size, await hashHandle(handle, size), (pos, n) => readBlock(handle, pos, n), deadline);
     } finally { await handle.close(); }
   }
 
@@ -609,15 +652,27 @@ function projectFileClient({ server, token, gid, root, executionId, signal, mark
     const real = paths.map(p => checkedLocal(root, p));
     if (new Set(real.map(p => path.basename(p))).size !== real.length) throw Error('Send same-name revisions in separate posts');
     const files = [];
+    const deadline = uploadClock() + uploadBudgetMs;
     for (const file of real) {
-      const item = await upload(file);
+      const item = await upload(file, MAX_TRANSFER, deadline);
       if (files.some(f => f.id === item.id)) throw Error('Duplicate file and name');
       files.push(item);
     }
     const key = fileDigest(JSON.stringify([executionId, gid, taskId, replyTo, series, files.map(f => [f.name, f.sha256])]));
-    const post = await request('POST', group + '/messages', {
-      text, files: files.map(f => f.id), fileTaskId: taskId, fileSeries: series, replyTo, opKey: 'files:' + key,
-    });
+    if (uploadClock() >= deadline) throw Error('Files staged. Check receipts before resuming with the same arguments.');
+    // Repeat only this exact post. Do not start new uploads if the final
+    // receipt was lost, or infer whether another execution already posted.
+    const body = { text, files: files.map(f => f.id), fileTaskId: taskId, fileSeries: series, replyTo, opKey: 'files:' + key };
+    let post;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        post = await request('POST', group + '/messages', body);
+        break;
+      } catch (err) {
+        if (!err.retryable || signal?.aborted || attempt >= 2) throw err;
+        await waitForRetry(250 * 2 ** attempt, undefined, { signal });
+      }
+    }
     const sent = post?.message;
     if (!sent?.seq || sent.recalled || sent.files?.length !== files.length) throw Error('Attachment post not confirmed. Check group history before retrying.');
     const receipt = files.map(f => {
@@ -779,12 +834,13 @@ async function prepareVisuals(text, config, lang = 'zh') {
 async function startFileBridge(config) {
   const { createServer } = await import('node:http');
   const abort = new AbortController();
-  const execute = projectTransfers({ ...config, signal: abort.signal });
+  let uploading = false;
   const key = crypto.randomBytes(32).toString('hex');
   const tools = fileTools(config);
   let busy = false;
   const service = createServer(async (req, res) => {
     const end = (status, body) => {
+      if (res.destroyed) return;
       res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
       res.end(body === undefined ? undefined : JSON.stringify(body));
     };
@@ -826,11 +882,21 @@ async function startFileBridge(config) {
     const reply = (text, isError = false) => result({ isError, content: [{ type: 'text', text }] });
     if (busy || abort.signal.aborted) return reply('Another transfer is in progress or the run ended. Retry after checking receipts.', true);
     busy = true;
+    uploading = tool.name === 'send_file';
+    const call = new AbortController();
+    const stop = () => call.abort();
+    abort.signal.addEventListener('abort', stop, { once: true });
+    res.once('close', stop);
     try {
+      const execute = projectTransfers({ ...config, signal: call.signal });
       reply(JSON.stringify(await execute(tool.name, args)));
     } catch (e) {
       reply(e?.code ? 'Project file operation failed: ' + e.code : String(e?.message || 'Transfer failed').slice(0, 500), true);
-    } finally { busy = false; }
+    } finally {
+      busy = uploading = false;
+      res.off('close', stop);
+      abort.signal.removeEventListener('abort', stop);
+    }
   });
   await new Promise((resolve, reject) => {
     service.once('error', reject);
@@ -838,6 +904,7 @@ async function startFileBridge(config) {
   });
   service.unref();
   return { url: 'http://127.0.0.1:' + service.address().port + '/mcp', key,
+    transferring: () => uploading,
     close() { abort.abort(); service.close(); service.closeAllConnections?.(); },
     note(lang) {
       return '\n' + tr(lang, '本轮文件工具 pichat_files 仅限当前群，项目根目录 ', 'pichat_files is scoped to this group. Project root ') + JSON.stringify(config.root)
@@ -3921,6 +3988,7 @@ class Listener {
           const root = transferRoot(isolated ? {} : this.config, gid, cwd);
           fileBridge = await startFileBridge({ server: this.config.server, token: runToken, gid, root,
             send: fileSend, read: fileRead, executionId, markWrite });
+          route.transferring = fileBridge.transferring;
           if (fileSend && promptArgs.inlineVisuals) {
             const dir = path.join(root, 'pichat-visuals', crypto.randomBytes(12).toString('hex'));
             visualOutput = { root, dir, gid, server: this.config.server, freshToken: () => freshToken(tier) };
@@ -4583,12 +4651,12 @@ class Listener {
     const id = crypto.randomBytes(6).toString('hex');
     if (cli === 'claude') {
       const file = path.join(dir, `run-${id}.json`);
-      writeSecure(file, JSON.stringify({ mcpServers: { pichat: { type: 'http', ...server }, ...(local && { pichat_files: { type: 'http', ...local } }) } }) + '\n');
+      writeSecure(file, JSON.stringify({ mcpServers: { pichat: { type: 'http', ...server }, ...(local && { pichat_files: { type: 'http', ...local, timeout: FILE_MCP_SECONDS * 1000 } }) } }) + '\n');
       return { file, files: !!files };
     }
     const file = path.join(dir, `run-${id}.mjs`);
     const conf = { ...server, exposure: 'direct', description: 'pichat 服务端的工具：看附件、读网页、搜索网页和群消息、群任务' };
-    const reg = `pi.registerMcpServer('pichat', ${JSON.stringify(conf)});` + (local ? `pi.registerMcpServer('pichat_files', ${JSON.stringify({ ...local, exposure: 'direct' })});` : '');
+    const reg = `pi.registerMcpServer('pichat', ${JSON.stringify(conf)});` + (local ? `pi.registerMcpServer('pichat_files', ${JSON.stringify({ ...local, exposure: 'direct', timeout: FILE_MCP_SECONDS })});` : '');
     if (tier === 'restricted') {
       // Restricted runs pass --no-mcp, so pi's built-in MCP (which would connect every server in
       // ~/.pi/agent/mcp.json and the trusted project's .pi/mcp.json, spawning stdio commands) is off.
@@ -4836,7 +4904,8 @@ export default function (pi) {
       };
       const cancel = () => kill('Swarm helper cancelled');
       abort?.addEventListener('abort', cancel, { once: true });
-      const busyTool = () => cli === 'codex' && parser.commandRunning === true;
+      // Pi may emit no events while send_file is still transferring.
+      const busyTool = () => route?.transferring?.() === true || (cli === 'codex' && parser.commandRunning === true);
       const resetIdle = () => {
         clearTimeout(idle);
         idle = setTimeout(() => {
@@ -5193,7 +5262,7 @@ const codexMcpArgs = (mcp) => (mcp?.url ? [
   ...(mcp.filesURL ? ['-c', 'mcp_servers.pichat_files.url=' + JSON.stringify(mcp.filesURL),
     '-c', 'mcp_servers.pichat_files.bearer_token_env_var="PICHAT_FILES_TOKEN"',
     '-c', 'mcp_servers.pichat_files.default_tools_approval_mode="approve"',
-    '-c', 'mcp_servers.pichat_files.tool_timeout_sec=600'] : []),
+    '-c', 'mcp_servers.pichat_files.tool_timeout_sec=' + FILE_MCP_SECONDS] : []),
 ] : []);
 
 // codex exec [resume <id>] --json ... - (prompt on stdin). `exec resume` has no -s/--sandbox
