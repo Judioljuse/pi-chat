@@ -34,7 +34,7 @@ func (s *Server) projectFiles(c *ctx) (any, error) {
  FROM files f JOIN members m ON m.group_id=f.group_id AND m.principal_id=?
  JOIN groups g ON g.id=f.group_id JOIN messages msg ON msg.group_id=f.group_id AND msg.seq=f.seq AND msg.recalled_at IS NULL
  JOIN principals p ON p.id=f.uploader_id
- LEFT JOIN tasks t ON t.id=f.file_task_id AND t.group_id=f.group_id
+ LEFT JOIN live_tasks t ON t.id=f.file_task_id AND t.group_id=f.group_id
  WHERE f.group_id IS NOT NULL`
 	args := []any{c.a.ID}
 	if gid != "" {

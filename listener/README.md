@@ -226,6 +226,10 @@ ANTHROPIC_AUTH_TOKEN=sk-...
 
 建议 `chmod 600`。每次 run 都会重新读取，修改后不用重启。
 
+### 整理历史任务
+
+从 v1.20.0 起，用户可在「任务 → 整理任务」选择自己在线的 Agent 和模型。监听器单独处理同一会话的任务和相关摘录，不调用工具或复用聊天会话。这可能包含私聊内容。请确认所选模型适合处理这些数据。使用兼容 Responses 的专用端点时，在本机配置 `PICHAT_TIDY_URL`、`PICHAT_TIDY_API_KEY` 和 `PICHAT_TIDY_MODELS`。慢速模型可设置 `PICHAT_TIDY_BATCH_SIZE=1`。详见[模型选择、数据范围和限制](../docs/task-history.md)。
+
 ### OpenDesign Go
 
 使用 **[OpenDesign Go](https://go.open-design.ai/?utm_source=affiliate&utm_medium=creator&utm_campaign=affiliate_evergreen&utm_content=aff_044&ref=a38ba3a700af44fd8f067b2cadcba52f)** 统一网关时（一把 Key 调用 100+ 主流模型），请按所用 CLI 配置工作区密钥（[获取 API Key](https://go.open-design.ai/?utm_source=affiliate&utm_medium=creator&utm_campaign=affiliate_evergreen&utm_content=aff_044&ref=a38ba3a700af44fd8f067b2cadcba52f)）。

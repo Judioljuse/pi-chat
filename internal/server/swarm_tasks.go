@@ -299,6 +299,9 @@ func (s *Server) swarmInvalidate(tx *sql.Tx, after *[]func(), r *swarmRun, v *sw
 				}
 			}
 		}
+		if _, err := tx.Exec(`DELETE FROM task_trash WHERE task_id IN (SELECT task_id FROM swarm_links WHERE run_id=?)`, r.ID); err != nil {
+			return err
+		}
 		r.State = "running"
 		if err := r.retire(tx, ""); err != nil {
 			return err

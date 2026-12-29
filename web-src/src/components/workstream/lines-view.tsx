@@ -1,3 +1,5 @@
+import { ClearLine } from '@/components/tasks/task-clear'
+import { BlockTime } from '@/components/tasks/block-time'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ChevronDown, GitBranch, LoaderCircle } from 'lucide-react'
 import { Empty } from '@/components/pichat/page'
@@ -8,7 +10,8 @@ import { api, errorText } from '@/lib/api'
 import { routeGraphEdges, type GraphRect, type GraphRoute } from '@/lib/graph-route'
 import { useSettled } from '@/lib/settled'
 import { useStore } from '@/lib/store'
-import { normalizeTasks, STATUS_LABEL, type Task, type TaskStatus } from '@/lib/tasks'
+import { displayStatus } from '@/lib/work-goals'
+import { normalizeTasks, quietHistory, type Task, type TaskStatus } from '@/lib/tasks'
 import { dayLabel, type TimelineEvent, type TimelinePerson } from '@/lib/timeline'
 import {
   buildWorkstreams,
@@ -30,7 +33,6 @@ import {
   itemOwners,
   lineFocus,
   itemStatus,
-  lineBlockers,
   stalledOf,
   alertOf,
   HEALTH_LABEL,
@@ -42,6 +44,7 @@ import {
   type TaskGroup,
   type WsJob,
   type WsWorking,
+  taskBlocker,
 } from '@/lib/workstream'
 import { cn } from '@/lib/utils'
 import { t, tp } from '@/lib/t'
@@ -58,7 +61,7 @@ const STATUS_DOT: Record<TaskStatus, string> = { doing: 'bg-brand', blocked: 'bg
 const hhmm = (ms: number) => new Date(ms).toTimeString().slice(0, 5)
 /** The one-line summary: at most 40 characters; the full text stays in the tooltip. */
 const shortText = (s: string) => (Array.from(s).length > 40 ? Array.from(s).slice(0, 40).join('') + '…' : s) // i18n-ignore: ellipsis
-const taskTitle = (task: Task) => parsePrefix(task.title)?.rest || task.title
+const taskTitle = (task: Task) => task.reading?.title || parsePrefix(task.title)?.rest || task.title
 
 function Dot({ health }: { health: Health }) {
   return <span className={cn('size-2 shrink-0 rounded-full', HEALTH_DOT[health])} title={t(HEALTH_LABEL[health])} aria-label={t(HEALTH_LABEL[health])} />
@@ -91,20 +94,23 @@ function Provenance({ kind, tasks }: { kind: 'line' | 'item'; tasks: Task[] }) {
 /** A plain task row, also used for 1-segment line tasks and items without steps. */
 function CompactTask({ task }: { task: Task }) {
   const progress = parseProgress(task.progress)
-  const blocker = task.status === 'blocked' || progress.health === 'blocked' ? task.blockedBy || progress.text : ''
+  const blocker =
+    !quietHistory(task.historyHint) && (task.status === 'blocked' || progress.health === 'blocked')
+      ? taskBlocker(task) || t('未记录受阻原因')
+      : ''
   return (
     <li className="flex min-w-0 flex-col gap-0.5 rounded-[6px] px-1.5 py-1 text-[12px] [content-visibility:auto]">
       <span className="flex min-w-0 items-baseline gap-2">
-        <span className={cn('size-1.5 shrink-0 rounded-full', STATUS_DOT[task.status])} aria-hidden="true" />
+        <span className={cn('size-1.5 shrink-0 rounded-full', STATUS_DOT[quietHistory(task.historyHint) ? 'todo' : task.status])} aria-hidden="true" />
         <span className="min-w-0 truncate text-foreground">{taskTitle(task)}</span>
         <span className="ml-auto shrink-0 text-[11px] text-muted-foreground">
-          {task.assignee?.name ?? t('未指派')} · {t(STATUS_LABEL[task.status])} · {dayLabel(task.updatedAt).date}
+          {task.assignee?.name ?? t('未指派')} · {displayStatus(task)} · {dayLabel(task.updatedAt).date}
         </span>
       </span>
       {blocker ? (
         <span className="pl-3.5 text-[11.5px] text-destructive">{t('卡点 · {text}', { text: blocker })}</span>
-      ) : progress.text ? (
-        <span className="pl-3.5 text-[11.5px] text-muted-foreground">{t('最近进展 · {text}', { text: progress.text })}</span>
+      ) : task.reading?.progress || progress.text ? (
+        <span className="pl-3.5 text-[11.5px] text-muted-foreground">{t('最近进展 · {text}', { text: task.reading?.progress || progress.text })}</span>
       ) : null}
     </li>
   )
@@ -231,10 +237,10 @@ function FlowItem({ line, item, inline, ctx, onOpen }: { line: Line; item: Item;
           <ul className="flex flex-wrap gap-1.5 text-[11.5px]">
             {item.steps.map((s) => (
               <li key={s.key} className="flex min-w-0 items-center gap-1 rounded-chip border border-border px-1.5 py-0.5">
-                <span className={cn('size-1.5 shrink-0 rounded-full', STATUS_DOT[s.current.status])} aria-hidden="true" />
+                <span className={cn('size-1.5 shrink-0 rounded-full', STATUS_DOT[quietHistory(s.current.historyHint) ? 'todo' : s.current.status])} aria-hidden="true" />
                 <span className="min-w-0 truncate">{s.name}</span>
                 <span className="shrink-0 text-muted-foreground">
-                  {s.current.assignee?.name ?? t('未指派')} · {t(STATUS_LABEL[s.current.status])}
+                  {s.current.assignee?.name ?? t('未指派')} · {displayStatus(s.current)}
                 </span>
               </li>
             ))}
@@ -256,6 +262,7 @@ function groupLabel(line: Line) {
 }
 
 function focusLabel(task: Task) {
+  if (task.reading?.title) return task.reading.title
   const prefix = parsePrefix(task.title)
   return prefix?.segs.slice(1).join(' · ') || shortText(taskTitle(task))
 }
@@ -273,13 +280,14 @@ function LineSection({
   people: Record<string, TimelinePerson>
 }) {
   const { completed, current, action } = lineFocus(line, byId)
-  const blocked = current?.freezeReason || (current?.status === 'blocked' && current.blockedBy) || lineBlockers(line)[0]
+  const retained = action === 'record'
+  const blocked = current?.freezeReason || (action === 'unblock' && current && (taskBlocker(current) || t('未记录受阻原因')))
   const active = line.items.filter((item) => itemStatus(item) !== 'done')
   const history = line.items.filter((item) => itemStatus(item) === 'done')
   const ownTasks = line.tasks.filter((x) => parsePrefix(x.title)?.segs.length === 1)
   const extraOwn = line.items.length ? ownTasks.filter((x) => x.id !== line.task?.id) : ownTasks
   const next = {
-    ready: t('开始任务'), check: t('核对前置'), waiting: t('等待前置完成'),
+    record: t('保留记录'), ready: t('开始任务'), check: t('核对前置'), waiting: t('等待前置完成'),
     frozen: t('已冻结'), review: t('独立审核'), unblock: t('解决卡点'),
     continue: t('继续推进'), done: t('已完成'),
   }[action]
@@ -295,12 +303,13 @@ function LineSection({
         className="flex w-full min-w-0 flex-col gap-2 rounded-card px-3 py-2.5 text-left hover:bg-accent/40">
         <span className="flex w-full min-w-0 items-center gap-2">
           <Dot health={line.health} />
-          <span className="min-w-0 truncate text-sm font-semibold text-foreground" title={line.name}>{line.name}</span>
+          <span className="min-w-0 truncate text-sm font-semibold text-foreground" title={line.name}>{line.task?.reading?.line || line.tasks.find((x) => x.reading?.line)?.reading?.line || current?.reading?.title || line.name}</span>
           <span className="min-w-0 truncate rounded-chip bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground" title={line.groupId}>{groupLabel(line)}</span>
-          <span className="ml-auto shrink-0 text-xs text-muted-foreground">{current ? t(HEALTH_LABEL[line.health]) : t('已完成')}</span>
+          <span className="ml-auto shrink-0 text-xs text-muted-foreground">{current ? (retained ? displayStatus(current) : t(HEALTH_LABEL[line.health])) : t('已完成')}</span>
           <ChevronDown className={cn('size-3.5 shrink-0 text-muted-foreground', collapsed && '-rotate-90')} />
         </span>
-        {line.goal && <span className="line-clamp-1 text-xs text-muted-foreground">{line.goal}</span>}
+        {line.goal && <span className="line-clamp-1 text-xs text-muted-foreground">{line.task?.reading?.description || line.goal}</span>}
+        {current?.status === 'blocked' && !retained && <BlockTime since={current.blockedAt} exact />}
         <span className="grid w-full min-w-0 gap-1 text-[13px] sm:grid-cols-3 sm:gap-3">
           <span className="flex min-w-0 gap-2 sm:flex-col sm:gap-0.5">
             <span className="w-16 shrink-0 text-xs text-muted-foreground sm:w-auto">{t('最近完成')}</span>
@@ -309,14 +318,14 @@ function LineSection({
           {current && (
             <>
               <span className="flex min-w-0 gap-2 sm:flex-col sm:gap-0.5">
-                <span className="w-16 shrink-0 text-xs text-muted-foreground sm:w-auto">{blocked ? t('卡点') : t(STATUS_LABEL[current.status])}</span>
+                <span className="w-16 shrink-0 text-xs text-muted-foreground sm:w-auto">{blocked ? t('卡点') : displayStatus(current)}</span>
                 <span className={cn('line-clamp-2 min-w-0 break-words', blocked ? 'text-destructive' : 'text-body')} title={blocked || current.title}>
                   {blocked ? `${focusLabel(current)} · ${blocked}` : focusLabel(current)}
                 </span>
               </span>
               <span className="flex min-w-0 gap-2 sm:flex-col sm:gap-0.5">
                 <span className="w-16 shrink-0 text-xs text-muted-foreground sm:w-auto">{t('下一步')}</span>
-                <span className="min-w-0 truncate font-medium text-foreground" title={current.title}>{next} · {who}</span>
+                <span className="min-w-0 truncate font-medium text-foreground" title={current.title}>{retained ? next : `${next} · ${who}`}</span>
               </span>
             </>
           )}
@@ -333,6 +342,7 @@ function LineSection({
       </button>
       {!collapsed && (
         <div className="flex min-w-0 flex-col gap-2 border-t border-border p-2">
+          <div className="flex justify-end"><ClearLine line={line.name} groupId={line.groupId} groupName={line.tasks[0]?.groupName}/></div>
           {active.map(renderItem)}
           {extraOwn.length > 0 && <ul>{extraOwn.map((task) => <CompactTask key={task.id} task={task} />)}</ul>}
           {history.length > 0 && (
@@ -472,20 +482,23 @@ function TaskCard({
   onJump: (gid: string, seq: number) => void
 }) {
   const progress = parseProgress(task.progress)
-  const blocker = task.status === 'blocked' || progress.health === 'blocked' ? task.blockedBy || progress.text : ''
+  const blocker =
+    !quietHistory(task.historyHint) && (task.status === 'blocked' || progress.health === 'blocked')
+      ? taskBlocker(task) || t('未记录受阻原因')
+      : ''
   const dispatch = dispatchOf(task)
   const sourceCount = task.sourceSeq ? counts.get(`${task.groupId}:${task.sourceSeq}`) ?? 0 : 0
   return (
     <div className="flex w-full min-w-0 flex-col gap-0.5 rounded-control border border-border/60 bg-card px-2 py-1.5 text-[12px] [content-visibility:auto]">
       <span className="flex min-w-0 items-baseline gap-1.5">
-        <span className={cn('size-1.5 shrink-0 rounded-full', STATUS_DOT[task.status])} aria-hidden="true" />
-        <span className="min-w-0 truncate text-[12.5px] font-medium text-foreground" title={task.title}>{task.title}</span>
+        <span className={cn('size-1.5 shrink-0 rounded-full', STATUS_DOT[quietHistory(task.historyHint) ? 'todo' : task.status])} aria-hidden="true" />
+        <span className="min-w-0 truncate text-[12.5px] font-medium text-foreground" title={task.title}>{task.reading?.title || task.title}</span>
         <span className="ml-auto shrink-0 text-[11px] text-muted-foreground">
           {task.assignee?.name ?? t('未指派')} · {dayLabel(task.updatedAt).date}
         </span>
       </span>
       <span className="flex min-w-0 flex-wrap gap-x-2 gap-y-0.5 pl-3 text-[11.5px] text-muted-foreground">
-        <span>{t(STATUS_LABEL[task.status])}</span>
+        <span>{displayStatus(task)}</span>
         {task.origin && <button type="button" onClick={() => onJump(task.origin!.groupId, task.origin!.seq)} className="text-brand hover:underline">
           {t('原始指令 #{seq}', { seq: task.origin.seq })}
         </button>}
@@ -503,8 +516,8 @@ function TaskCard({
       </span>
       {blocker ? (
         <span className="pl-3 text-[11.5px] text-destructive">{t('卡点 · {text}', { text: blocker })}</span>
-      ) : progress.text ? (
-        <span className="pl-3 text-[11.5px] text-muted-foreground">{t('最近进展 · {text}', { text: progress.text })}</span>
+      ) : task.reading?.progress || progress.text ? (
+        <span className="pl-3 text-[11.5px] text-muted-foreground">{t('最近进展 · {text}', { text: task.reading?.progress || progress.text })}</span>
       ) : null}
       <span className="pl-3 text-[11.5px] text-muted-foreground">
         {task.dependsOn === undefined ? t('尚未声明前置任务') : task.dependsOn.length

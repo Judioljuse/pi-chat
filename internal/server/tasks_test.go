@@ -374,7 +374,13 @@ func TestTaskMCPTools(t *testing.T) {
 
 	// task_update: note appended with a timestamp; replace:true overwrites; status done.
 	callTool(t, e, cmd.token, "task_update", map[string]any{"taskId": id, "note": "第一段"})
-	res = callTool(t, e, cmd.token, "task_update", map[string]any{"taskId": id, "note": "第二段", "status": "blocked"})
+	for _, cause := range []string{"", "t_1234567890123456", "pending-project-22", "常态值班（非阻塞）", "blocked", "#42"} {
+		r := callTool(t, e, cmd.token, "task_update", obj{"taskId": id, "status": "blocked", "blockedBy": cause, "note": "this must not be appended"})
+		if !isErr(r) || !strings.Contains(resultText(r), "blockedBy") {
+			t.Errorf("unhelpful block reason %q was accepted: %v", cause, r)
+		}
+	}
+	res = callTool(t, e, cmd.token, "task_update", map[string]any{"taskId": id, "note": "第二段", "status": "blocked", "blockedBy": "缺少销售明细"})
 	var note, status string
 	e.s.db.R.QueryRow(`SELECT note,status FROM tasks WHERE id=?`, id).Scan(&note, &status)
 	lines := strings.Split(note, "\n")

@@ -459,10 +459,10 @@ func (s *Server) checkup(id string, dayStart int64) obj {
 	var runs, silent int
 	s.db.R.QueryRow(`SELECT COUNT(*),COALESCE(SUM(`+silentRunSQL+`),0) FROM runs WHERE agent_id=? AND created_at>=?`, id, dayStart).Scan(&runs, &silent)
 	var delegated, done, open, rejected, blocked int
-	s.db.R.QueryRow(`SELECT COUNT(*) FROM tasks WHERE created_by=? AND assignee_id IS NOT NULL AND assignee_id<>? AND created_at>=?`, id, id, dayStart).Scan(&delegated)
-	s.db.R.QueryRow(`SELECT COUNT(*) FROM tasks WHERE assignee_id=? AND done_at>=?`, id, dayStart).Scan(&done)
-	s.db.R.QueryRow(`SELECT COUNT(*) FROM tasks WHERE assignee_id=? AND status IN ('todo','doing','blocked')`, id).Scan(&open)
-	s.db.R.QueryRow(`SELECT COALESCE(SUM(review_rounds),0) FROM tasks WHERE assignee_id=? AND updated_at>=?`, id, dayStart).Scan(&rejected)
+	s.db.R.QueryRow(`SELECT COUNT(*) FROM live_tasks WHERE created_by=? AND assignee_id IS NOT NULL AND assignee_id<>? AND created_at>=?`, id, id, dayStart).Scan(&delegated)
+	s.db.R.QueryRow(`SELECT COUNT(*) FROM live_tasks WHERE assignee_id=? AND done_at>=?`, id, dayStart).Scan(&done)
+	s.db.R.QueryRow(`SELECT COUNT(*) FROM live_tasks WHERE assignee_id=? AND status IN ('todo','doing','blocked')`, id).Scan(&open)
+	s.db.R.QueryRow(`SELECT COALESCE(SUM(review_rounds),0) FROM live_tasks WHERE assignee_id=? AND updated_at>=?`, id, dayStart).Scan(&rejected)
 	s.db.R.QueryRow(`SELECT COUNT(*) FROM agent_events WHERE agent_id=? AND kind='org_blocked' AND at>=?`, id, dayStart).Scan(&blocked)
 	reports := len(s.helpersOf(id))
 	warn := []string{}
@@ -470,7 +470,7 @@ func (s *Server) checkup(id string, dayStart int64) obj {
 	if reports > 0 {
 		// Measure unattended work, not whether the lead did the work personally.
 		var n int
-		err := s.db.R.QueryRow(`SELECT COUNT(*) FROM tasks t WHERE t.created_by=? AND t.assignee_id<>t.created_by
+		err := s.db.R.QueryRow(`SELECT COUNT(*) FROM live_tasks t WHERE t.created_by=? AND t.assignee_id<>t.created_by
 			AND (t.status='blocked' OR (t.status='todo' AND t.updated_at<?))
 			AND NOT EXISTS (SELECT 1 FROM alarms a WHERE a.task_id=t.id AND a.agent_id=t.created_by)
 			AND NOT EXISTS (SELECT 1 FROM decisions d WHERE d.task_id=t.id AND d.status='open')`, id, time.Now().Add(-30*time.Minute).UnixMilli()).Scan(&n)

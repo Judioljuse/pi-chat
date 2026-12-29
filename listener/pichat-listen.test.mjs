@@ -541,7 +541,10 @@ test('l10n: the bilingual prompt defaults to Chinese and matches the reviewed sn
   assert.match(zh, /任务、主线、协作的标题.*一句话/);
   assert.match(zh, /复查时间不能当交期/);
   assert.match(zh, /追问只解释/);
-  assert.equal(crypto.createHash('sha256').update(zh).digest('hex'), '2d907cebc3051a02dba3c7e2cf13a0ce93a7a8bf1da686d38cb57d9f1efb5002');
+  assert.match(zh, /风险和来源不作主线/);
+  assert.match(zh, /blockedBy 写缺什么或哪步失败/);
+  assert.match(zh, /值守、停做和移交在 progress/);
+  assert.equal(crypto.createHash('sha256').update(zh).digest('hex'), '75196ef13efaa9fce3e51d20f7e73554d1a1247903c2f4ce53d192bc5bbcd45e');
 });
 
 test('l10n: an English prompt has no Chinese except quoted user content', async () => {
@@ -1129,9 +1132,14 @@ test('fresh task, authority and helper facts survive a lean resume without forgi
   assert.doesNotMatch(full.split('    t_1')[1].split('\n')[0], /abcd|指挥者:abcd/);
   route.state = 'idle';
   task.progress = 'second';
+  task.historyHint = 'handoff';
+  task.inactiveSince = '2026-12-05T11:30:00+08:00';
+  task.blockedAt = '2026-12-01T11:30:00+08:00';
   const lean = render();
   assert.match(lean, /idle win32 restricted/);
   assert.match(lean, /second/);
+  assert.match(lean, /不自动重派/);
+  assert.match(lean, /historyHint=handoff.*lastUpdate=2026-12-05.*blockedSince=2026-12-01/);
   assert.match(lean, /dependsOn=\[t_dev\].*reviewOf=t_dev/);
   assert.doesNotMatch(lean, /first|主管对交付负责/);
   task.dependsOn = Array.from({ length: 32 }, (_, i) => `t_${i.toString().padStart(16, '0')}`);

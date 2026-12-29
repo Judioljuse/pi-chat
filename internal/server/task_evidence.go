@@ -317,6 +317,11 @@ func (s *Server) recallDelivery(tx *sql.Tx, after *[]func(), gid string, seq int
 		return err
 	}
 	for _, id := range ids {
+		// A recalled result must invalidate approvals and wake its dependents
+		// even if the owner already put the completed task in the bin.
+		if _, err := tx.Exec(`DELETE FROM task_trash WHERE task_id=?`, id); err != nil {
+			return err
+		}
 		t, err := s.loadTask(tx, id)
 		if err != nil {
 			return err
@@ -325,7 +330,7 @@ func (s *Server) recallDelivery(tx *sql.Tx, after *[]func(), gid string, seq int
 			return err
 		}
 		if _, err := tx.Exec(`UPDATE tasks SET delivery_seq=0,delivered_by=NULL,
-   status=CASE WHEN status='done' THEN 'blocked' ELSE status END,done_at=NULL,updated_at=?,updated_by=? WHERE id=?`, now(), actor, id); err != nil {
+   blocked_by=CASE WHEN status='done' THEN ? ELSE blocked_by END, status=CASE WHEN status='done' THEN 'blocked' ELSE status END,done_at=NULL,updated_at=?,updated_by=? WHERE id=?`, s.t("交付消息已撤回，需要重新提交"), now(), actor, id); err != nil {
 			return err
 		}
 		t, err = s.loadTask(tx, id)
@@ -346,7 +351,7 @@ func (s *Server) recallDelivery(tx *sql.Tx, after *[]func(), gid string, seq int
 }
 
 func (s *Server) transferTaskControl(tx *sql.Tx, after *[]func(), gid, from, to, actor string) error {
-	ids, err := scanStrings(tx.Query(`SELECT id FROM tasks t WHERE group_id=? AND status<>'done' AND NOT EXISTS(SELECT 1 FROM swarm_links WHERE task_id=t.id) AND (lead_id=? OR (lead_id IS NULL AND created_by=?))`, gid, from, from))
+	ids, err := scanStrings(tx.Query(`SELECT id FROM live_tasks t WHERE group_id=? AND status<>'done' AND NOT EXISTS(SELECT 1 FROM swarm_links WHERE task_id=t.id) AND (lead_id=? OR (lead_id IS NULL AND created_by=?))`, gid, from, from))
 	if err != nil {
 		return err
 	}

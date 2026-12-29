@@ -240,3 +240,58 @@ func checkTaskMigration(t *testing.T, version int) {
 		t.Fatalf("migration: %v, %v", ok, err)
 	}
 }
+
+// A later edit (or another rejected review while still blocked) should not
+// change when this interruption began. Pre-event cards have no reliable date.
+func TestMigrateTaskBlockClockFromV55(t *testing.T) {
+	dir := t.TempDir()
+	old, err := sql.Open("sqlite", dsn(filepath.Join(dir, "pichat.db")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer old.Close()
+	for _, migration := range migrations[:55] {
+		if _, err := old.Exec(migration); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, err = old.Exec(`
+PRAGMA user_version=55;
+INSERT INTO principals(id,kind,name,display_name,created_at) VALUES('u','human','me','Me',1);
+INSERT INTO groups(id,kind,name,owner_id,created_at) VALUES('g','group','test','u',1);
+INSERT INTO tasks(id,group_id,title,status,created_by,created_at,updated_by,updated_at) VALUES
+ ('old','g','old','blocked','u',1,'u',96),
+ ('unknown','g','unknown','blocked','u',1,'u',96),
+ ('new','g','new','blocked','u',1,'u',96),
+ ('again','g','again','blocked','u',1,'u',96),
+ ('back','g','back','doing','u',1,'u',96);
+INSERT INTO task_events(task_id,group_id,actor_id,at,kind,status) VALUES
+ ('unknown','g','u',10,'progress','blocked'),
+ ('new','g','u',1,'created','blocked'),
+ ('new','g','u',80,'progress','blocked'),
+ ('again','g','u',2,'status','blocked'),
+ ('again','g','u',11,'status','doing'),
+ ('again','g','u',15,'rejected','blocked'),
+ ('again','g','u',20,'progress','blocked'),
+ ('again','g','u',21,'note',''),
+ ('again','g','u',32,'rejected','blocked'),
+ ('back','g','u',9,'status','blocked'),
+ ('back','g','u',96,'status','doing');`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = old.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for id, expected := range map[string]int64{"old": 0, "unknown": 0, "new": 1, "again": 15, "back": 0} {
+		var since, updated int64
+		if err := db.R.QueryRow("SELECT blocked_at,updated_at FROM live_tasks WHERE id=?", id).Scan(&since, &updated); err != nil || since != expected || updated != 96 {
+			t.Errorf("%s: got start %d (wanted %d), updated %d, err %v", id, since, expected, updated, err)
+		}
+	}
+}

@@ -1,14 +1,25 @@
 import { decisionBrief } from './decision-brief.ts'
 import { t, tk, tp } from './t.ts'
-import type { Task } from './tasks.ts'
+import { idleForWeek, quietHistory, STATUS_LABEL, type Task } from './tasks.ts'
 import type { Decision } from './types.ts'
 import type { SwarmRun, SwarmStep } from './swarm.ts'
-import { parsePrefix, parseProgress } from './workstream.ts'
+import { parsePrefix, parseProgress, taskBlocker } from './workstream.ts'
 import { reason as stepReason } from './swarm-reason.ts'
 
 export type WorkPlan = Pick<
   SwarmRun,
-  'id' | 'groupId' | 'goal' | 'lead' | 'state' | 'parent' | 'steps' | 'heldByParent' | 'updatedAt' | 'origin' | 'sourceSeq'
+  | 'id'
+  | 'groupId'
+  | 'goal'
+  | 'lead'
+  | 'state'
+  | 'parent'
+  | 'steps'
+  | 'heldByParent'
+  | 'createdAt'
+  | 'updatedAt'
+  | 'origin'
+  | 'sourceSeq'
 > & { names: Record<string, string>; execution?: Partial<Record<'running' | 'stopping' | 'unknown' | 'ended', number>> }
 export interface WorkSnapshot {
   plans: WorkPlan[]
@@ -19,6 +30,15 @@ export interface WorkSnapshot {
 
 export const phaseLabels = {
   decision: tk('等你决定'),
+  historical: tk('旧卡留档'),
+  closedRecord: tk('已关闭'),
+  watch: tk('例行值守'),
+  handoff: tk('已移交'),
+  deferred: tk('暂缓'),
+  prior: tk('等上游'),
+  access: tk('等权限'),
+  evidence: tk('待补证据'),
+  verify: tk('待核实'),
   blocked: tk('受阻'),
   stale: tk('待重新核对'),
   paused: tk('已暂停'),
@@ -40,8 +60,13 @@ export const phaseLabels = {
   skipped: tk('已跳过'),
 }
 export type Phase = keyof typeof phaseLabels
-export const attention = (p: Phase) => p === 'blocked' || p === 'stale' || p === 'held'
-export const closed = (p: Phase) => p === 'done' || p === 'cancelled' || p === 'skipped'
+export const quiet = (p: Phase) => quietHistory(p)
+export function displayStatus(task: Task) {
+  const hint = task.historyHint || task.reading?.category
+  return hint ? t(phaseLabels[hint]) : t(STATUS_LABEL[task.status])
+}
+export const attention = (p: Phase) => ['blocked', 'stale', 'held', 'access', 'evidence', 'verify'].includes(p)
+export const closed = (p: Phase) => p === 'done' || p === 'closedRecord' || p === 'cancelled' || p === 'skipped'
 export type WorkPart = {
   key: string
   title: string
@@ -54,6 +79,7 @@ export type WorkPart = {
   phase: Phase
   progress: string
   depends: string[]
+  resolvedPrior?: string
   depth: number
   check: number
 }
@@ -61,6 +87,8 @@ export type WorkGoal = {
   id: string
   title: string
   line?: string
+  /** Optional personal label. Never used as an identifier or to clear tasks. */
+  lineCaption?: string
   lead: string
   roots: WorkPlan[]
   plans: WorkPlan[]
@@ -70,6 +98,9 @@ export type WorkGoal = {
   summary: string
   check: number
   updated: number
+  created: number
+  inactive?: boolean
+  interruption?: { since: number; count: number; item: string }
   decisions: Decision[]
   groupIds: string[]
   kind: 'line' | 'team' | 'task'
@@ -84,9 +115,12 @@ function phaseOf(task?: Task, plan?: WorkPlan, step?: SwarmStep, child?: WorkPla
   if (step?.state === 'cancelled') return 'cancelled'
   if (step?.state === 'skipped') return 'skipped'
   if (task?.freezeReason || step?.state === 'frozen' || step?.state === 'stale') return 'stale'
+  if (!step && task?.status === 'done' && task.historyHint === 'closedRecord') return 'closedRecord'
   if (step?.state === 'done' || (!step && task?.status === 'done')) return 'done'
   if (plan?.state === 'cancelled') return 'cancelled'
   if (plan?.state === 'paused' || plan?.heldByParent) return 'paused'
+  if (!step && task?.historyHint) return task.historyHint
+  if (!step && task?.status === 'blocked' && task.reading?.category) return task.reading.category
   if (step?.state === 'blocked' || task?.status === 'blocked') return 'blocked'
   if (step?.reason?.startsWith('approval')) return ['approval', 'approval_pending'].includes(step.reason) ? 'approval' : 'blocked'
   if (['quota', 'authority', 'turns', 'unavailable'].includes(step?.reason || '')) return 'blocked'
@@ -115,6 +149,9 @@ function phaseOf(task?: Task, plan?: WorkPlan, step?: SwarmStep, child?: WorkPla
 
 const priority: Phase[] = [
   'blocked',
+  'access',
+  'evidence',
+  'verify',
   'held',
   'stale',
   'rework',
@@ -127,20 +164,55 @@ const priority: Phase[] = [
   'pending',
   'paused',
   'delegated',
+  'prior',
   'waiting',
   'scheduled',
   'todo',
+  'deferred',
+  'handoff',
+  'watch',
+  'historical',
   'done',
   'skipped',
   'cancelled',
 ]
 
-function workSummary(g: WorkGoal) {
+export function partBlocker(p: WorkPart) {
+  const cause = stepReason(p.step?.reason)
+  // A legacy blockedBy may point to another card. Never display the id as a reason.
+  const related = !p.step && p.task?.reading?.related
+  if (related && related.kind === 'conflict') return related.summary || t('两处记录不一致')
+  if (related && related.kind === 'checkReceipt') {
+    return p.task?.reading?.blocker || t('「{item}」已标记完成，请确认是否收到了需要的结果。', { item: related.title })
+  }
+  if (p.resolvedPrior) return t('前置任务「{item}」已结束，请核实当前还缺什么。', { item: p.resolvedPrior })
+  if (p.task?.reading?.blocker && !p.step) return p.task.reading.blocker
+  const prerequisite = p.phase === 'prior' && p.depends[0]
+  if (prerequisite) return t('等「{item}」的结果', { item: prerequisite })
+  if (p.phase === 'verify' && p.task?.reading?.category === 'verify')
+    return p.task.reading.next || p.task.reading.progress || t('现有记录无法确定原因，请核对最近的进展。')
+  if (p.phase === 'verify' && p.task?.historyHint === 'verify')
+    return p.task?.reading?.next || t('旧记录提到等待批准，未找到仍待答复的关联决定。请核对后续结果。')
+  return (
+    (cause && cause !== p.step?.reason ? cause : '') ||
+    (p.child?.state === 'cancelled' ? t('下属的协作已取消，需重新安排') : '') ||
+    (p.task && readableProgress(taskBlocker(p.step?.state === 'blocked' ? { ...p.task, status: 'blocked' } : p.task))) ||
+    (p.phase === 'access' && t('当前没有所需的访问权限')) ||
+    (p.phase === 'prior' && t('前置结果需要核实')) ||
+    (p.task?.reviewRounds && p.phase === 'rework' && t('审核未通过，需核对退回意见')) ||
+    (p.progress && t('未写明原因。最近记录为“{progress}”', { progress: p.progress })) ||
+    t('未记录受阻原因')
+  )
+}
+
+function workSummary(g: WorkGoal, now: number) {
   const open = g.parts.filter((p) => !closed(p.phase) && p.phase !== 'delegated')
+  const rank = (p: WorkPart) => (quiet(p.phase) ? 2 : !p.plan && p.check <= now && idleForWeek(p.task?.updatedAt, now) ? 1 : 0)
   const focus = [...open].sort(
     (a, b) =>
+      rank(a) - rank(b) ||
       priority.indexOf(a.phase) - priority.indexOf(b.phase) ||
-      (b.task?.progressAt || b.step?.progressAt || 0) - (a.task?.progressAt || a.step?.progressAt || 0),
+      (b.task?.updatedAt || b.step?.progressAt || 0) - (a.task?.updatedAt || a.step?.progressAt || 0),
   )[0]
   if (g.decisions.length) {
     const d = g.decisions[0]
@@ -152,7 +224,35 @@ function workSummary(g: WorkGoal) {
       return { phase: 'cancelled' as const, summary: t('已取消后续派工') }
     if (g.roots.some((r) => r.state === 'running')) return { phase: 'returned' as const, summary: t('等主管汇总并验收') }
     if (g.roots.some((r) => r.state === 'paused')) return { phase: 'paused' as const, summary: t('已暂停派工和验收') }
-    return { phase: 'done' as const, summary: g.tasks.some((x) => x.deliverySeq) ? t('已完成，可查看交付原文') : t('已标记完成') }
+    const only = g.tasks.length === 1 && g.tasks[0]
+    if (only && g.line && !g.plans.length && only.reading?.title && !only.reading.line) g.title = only.reading.title
+    if (g.parts.length && g.parts.every((p) => p.phase === 'closedRecord'))
+      return {
+        phase: 'closedRecord' as const,
+        summary: (g.tasks.length === 1 && g.tasks[0].reading?.progress) || t('原任务已关闭，未找到关联交付。'),
+      }
+    if (g.tasks.length > 1 && !g.plans.length && g.tasks.every((x) => x.status === 'done')) {
+      const linked = g.tasks.filter((x) => x.deliverySeq).length
+      return {
+        phase: 'done' as const,
+        summary: linked
+          ? tp('共 {n} 项已结束，其中 {linked} 项有关联交付', g.tasks.length, { linked })
+          : tp('共 {n} 项已结束，未找到关联交付', g.tasks.length),
+      }
+    }
+    return {
+      phase: 'done' as const,
+      summary:
+        (only &&
+          only.reading &&
+          (only.reading.delivery || only.reading.progress || (!only.deliverySeq && t('已标记完成，缺少可核实的结果。')))) ||
+        (g.tasks.some((x) => x.deliverySeq) ? t('已完成，可查看交付原文') : t('已标记完成')),
+    }
+  }
+  // Use the actual subject even when a legacy line is named after
+  // a tool, an old message, a risk level or an instruction.
+  if (g.line && !g.plans.length && focus.task?.reading && (g.tasks.length > 1 || !focus.task.reading.line)) {
+    g.title = focus.title
   }
   const phase = focus.phase
   const same = open.filter((x) => x.phase === phase)
@@ -168,12 +268,23 @@ function workSummary(g: WorkGoal) {
         return focus.task?.freezeReason || t('交付依据有变化，等 {who} 重新核对', { who })
       case 'held':
         return t('未能通知 {who}，还没有接单确认', { who })
+      case 'watch':
+        return focus.task?.reading?.progress || t('按计划巡检，最近一次记录不代表当前状态')
+      case 'deferred':
+        return focus.task?.reading?.next || t('记录要求暂缓，等待重新安排')
+      case 'handoff':
+        return focus.task?.reading?.progress || t('工作已转交，结果以接手方的记录为准')
+      case 'historical':
+        return focus.task?.reading?.progress || t('原安排已停止，记录保留备查')
+      case 'access':
+      case 'evidence':
+      case 'verify':
+      case 'prior':
       case 'blocked': {
-        const reason =
-          readableProgress(focus.task?.blockedBy || '') ||
-          cause ||
-          (focus.child?.state === 'cancelled' ? t('下属的协作已取消，需重新安排') : focus.progress)
-        return reason ? t('{who} 受阻，{reason}', { who, reason }) : t('「{what}」受阻，等 {who} 处理', { what, who })
+        const reason = partBlocker(focus)
+        const subject = [focus.person, what !== g.title && what].filter(Boolean).join(' · ')
+        const detail = subject ? t('{item}，{reason}', { item: subject, reason }) : reason
+        return same.length > 1 ? tp('{n} 项受阻。{detail}', same.length, { detail }) : detail
       }
       case 'doing': {
         const status = focus.progress
@@ -193,6 +304,7 @@ function workSummary(g: WorkGoal) {
         if (!owners.length || owners.length > 3) return t('已派出 {n} 项，执行人尚未确认接单', { n: same.length })
         return t('已派给{names}，等待接单', { names: owners.join(t('、')) })
       case 'review':
+        if (!focus.step && focus.task?.reading?.next) return focus.task.reading.next
         return focus.person ? t('已提交「{what}」，等 {who} 审核', { what, who }) : t('已提交，等独立审核')
       case 'approval':
         return t('「{what}」还在等批准', { what })
@@ -201,6 +313,7 @@ function workSummary(g: WorkGoal) {
       case 'returned':
         return t('下属已交付，等 {who} 汇总', { who })
       case 'rework':
+        if (focus.task?.status === 'blocked') return partBlocker(focus)
         return t('「{what}」被退回，等 {who} 修改', { what, who })
       case 'paused':
         return t('已暂停派工和验收')
@@ -211,10 +324,21 @@ function workSummary(g: WorkGoal) {
       case 'scheduled':
         return cause ? t('「{what}」还没派出，{cause}', { what, cause }) : t('「{what}」还没派出', { what })
       default:
-        return focus.progress || (focus.person ? t('{who} 负责，尚未开始', { who }) : t('还没有负责人'))
+        return (
+          focus.progress ||
+          focus.task?.reading?.description ||
+          (focus.person ? t('{who} 负责，尚未开始', { who }) : t('还没有负责人'))
+        )
     }
   }
-  return { phase, summary: sentence() }
+  return {
+    phase,
+    summary: sentence(),
+    interruption:
+      phase === 'blocked' || (focus.task?.status === 'blocked' && !quiet(phase))
+        ? { since: focus.task?.blockedAt || 0, count: same.length, item: what }
+        : undefined,
+  }
 }
 
 // Never remove a qualifier such as “未通过” or a time like 12:30. Old
@@ -253,10 +377,19 @@ export function buildGoals(data: WorkSnapshot, decisions: Decision[] = [], now =
     if (left !== right) parents.set(left, right)
   }
   const lines = new Map<string, string>()
+  // A standalone [tag] without a child in this group is not a workstream.
+  const parentsWithChildren = new Set<string>()
   for (const x of tasks.values()) {
-    const line = parsePrefix(x.title)?.segs[0]
-    if (line) {
-      lines.set(x.id, line)
+    const segments = parsePrefix(x.title)?.segs
+    if (!segments) continue
+    lines.set(x.id, segments[0])
+    if (segments.length > 1) parentsWithChildren.add(JSON.stringify([x.groupId, segments[0]]))
+  }
+  for (const x of tasks.values()) {
+    const line = lines.get(x.id)
+    if (line && x.title.startsWith('[') && !parentsWithChildren.has(JSON.stringify([x.groupId, line]))) {
+      lines.delete(x.id)
+    } else if (line) {
       // Two commands about the same workstream can have different outcomes.
       // Only explicit plan links carry progress across commands in chat.
       if (!forMessages) link(x.id, JSON.stringify([x.groupId, line]))
@@ -300,6 +433,7 @@ export function buildGoals(data: WorkSnapshot, decisions: Decision[] = [], now =
         decisions: [],
         check: 0,
         updated: 0,
+        created: 0,
       }
       groups.set(key, g)
     }
@@ -320,21 +454,38 @@ export function buildGoals(data: WorkSnapshot, decisions: Decision[] = [], now =
       if (task && seen.has(task.id)) return
       if (task) seen.add(task.id)
       const child = step?.child && childIDs.has(step.child) ? plans.get(step.child) : undefined
-      const phase = phaseOf(task, plan, step, child, data.dispatch[step?.taskId || task?.id || ''])
+      let phase = phaseOf(task, plan, step, child, data.dispatch[step?.taskId || task?.id || ''])
       const reviewing = phase === 'review'
       const personId = reviewing ? step?.reviewer || task?.reviewerId || '' : step?.worker || task?.assignee?.id || ''
       const person = plan?.names[personId] || (!reviewing && task?.assignee?.name) || ''
       const depends = step
         ? (step.needs || []).flatMap((key) => {
             const prior = plan?.steps.find((x) => x.key === key)
-            return prior && prior.state !== 'done' && prior.state !== 'skipped' ? [workTitle(prior.title)] : []
+            return prior && prior.state !== 'done' && prior.state !== 'skipped'
+              ? [tasks.get(prior.taskId || '')?.reading?.title || workTitle(prior.title)]
+              : []
           })
         : (task?.dependsOn || []).flatMap((id) => {
             const prior = tasks.get(id)
-            return prior && prior.status !== 'done' && prior.groupId === task?.groupId ? [workTitle(prior.title)] : []
+            return prior && prior.status !== 'done' && prior.groupId === task?.groupId
+              ? [prior.reading?.title || workTitle(prior.title)]
+              : []
           })
+      let resolvedPrior: string | undefined
+      if (!step && phase === 'prior' && task?.blockedBy) {
+        const parent = tasks.get(task.blockedBy)
+        const name =
+          parent?.groupId === task.groupId && parent.status !== 'done' ? parent.reading?.title || workTitle(parent.title) : ''
+        if (name && !depends.includes(name)) depends.unshift(name)
+        if (parent?.groupId === task.groupId && parent.status === 'done' && !depends.length) {
+          phase = 'verify'
+          resolvedPrior = parent.reading?.title || workTitle(parent.title)
+        }
+      }
       const progress = readableProgress(
-        step?.progress && (step.progressAt || 0) >= (task?.progressAt || 0) ? step.progress : task?.progress || '',
+        step?.progress && (step.progressAt || 0) >= (task?.progressAt || 0) && step.progress !== task?.progress
+          ? step.progress
+          : task?.reading?.progress || task?.progress || '',
       )
       const check = step?.due || task?.nextCheckAt || 0
       if (!closed(phase) && phase !== 'paused' && phase !== 'delegated' && check > now && (!g.check || check < g.check))
@@ -347,10 +498,11 @@ export function buildGoals(data: WorkSnapshot, decisions: Decision[] = [], now =
         plan,
         child,
         phase: phase === 'todo' && depends.length ? 'waiting' : phase,
-        title: workTitle(task?.title || step!.title),
+        title: task?.reading?.title || workTitle(task?.title || step!.title),
         person,
         personId,
         depends,
+        resolvedPrior,
         progress,
         check,
       })
@@ -375,8 +527,16 @@ export function buildGoals(data: WorkSnapshot, decisions: Decision[] = [], now =
     g.line = byAge.map((x) => lines.get(x.id)).find(Boolean)
     g.id = g.line && first ? first.id : primary?.id || first?.id || g.id
     g.kind = g.line ? 'line' : primary ? 'team' : 'task'
+    const lineTitle = g.line && byAge.find((x) => lines.get(x.id) === g.line && x.reading?.line)?.reading?.line
+    g.lineCaption = g.line && (lineTitle || (g.tasks.length === 1 && first?.reading?.topic) || g.line)
     g.title =
-      (forMessages && !primary && first ? workTitle(first.title) : undefined) || g.line || primary?.goal || first?.title || ''
+      (forMessages && !primary && first ? first.reading?.title || workTitle(first.title) : undefined) ||
+      lineTitle ||
+      g.line ||
+      primary?.goal ||
+      first?.reading?.title ||
+      first?.title ||
+      ''
     const samePerson = first?.assignee && g.tasks.every((x) => x.assignee?.id === first.assignee?.id)
     g.lead =
       primary && g.roots.every((x) => x.lead === primary.lead)
@@ -384,11 +544,32 @@ export function buildGoals(data: WorkSnapshot, decisions: Decision[] = [], now =
         : samePerson
           ? first.assignee?.name || ''
           : ''
+    const starts = [...g.tasks.map((x) => x.createdAt), ...g.plans.map((p) => p.createdAt)].filter((x) => x > 0)
+    g.created = starts.length ? Math.min(...starts) : 0
     g.updated = Math.max(0, ...g.tasks.map((x) => x.updatedAt), ...g.plans.map((x) => x.updatedAt))
     g.groupIds = [
       ...new Set([...g.tasks.map((x) => x.groupId), ...g.plans.flatMap((p) => (p.origin ? [p.groupId, p.origin] : [p.groupId]))]),
     ]
-    Object.assign(g, workSummary(g))
+    // A comment on a closed or reassigned sibling does not make an
+    // unrelated, long-idle blocker recent. The detail retains every time.
+    if (!g.plans.length && !g.decisions.length) {
+      const open = g.parts.filter((p) => !quiet(p.phase) && !closed(p.phase))
+      if (open.length) g.updated = Math.max(...open.map((p) => p.task?.updatedAt || 0))
+      if (g.parts.length > 1) {
+        const rank = (p: WorkPart) =>
+          closed(p.phase) ? 3 : quiet(p.phase) ? 2 : p.check <= now && idleForWeek(p.task?.updatedAt, now) ? 1 : 0
+        g.parts.sort((a, b) => rank(a) - rank(b))
+      }
+    }
+    Object.assign(g, workSummary(g, now))
+    // Age changes display order only. An outstanding decision or a running job stays prominent.
+    g.inactive = !!(
+      idleForWeek(g.updated, now) &&
+      !g.decisions.length &&
+      !closed(g.phase) &&
+      !g.check &&
+      !g.plans.some((p) => p.execution?.running || p.execution?.stopping || p.execution?.unknown)
+    )
   }
   return [...groups.values()].sort((a, b) => goalRank(a) - goalRank(b) || b.updated - a.updated || a.id.localeCompare(b.id))
 }
@@ -411,7 +592,19 @@ export function executionSummary(plans: WorkPlan[]) {
 }
 
 export function goalRank(g: WorkGoal) {
-  return g.phase === 'decision' ? 0 : attention(g.phase) ? 1 : closed(g.phase) ? 4 : g.kind === 'task' ? 3 : 2
+  return g.phase === 'decision'
+    ? 0
+    : quiet(g.phase)
+      ? 5
+      : g.inactive
+        ? 4
+        : attention(g.phase)
+          ? 1
+          : closed(g.phase)
+            ? 6
+            : g.kind === 'task'
+              ? 3
+              : 2
 }
 
 export function anchored(g: WorkGoal, id: string) {

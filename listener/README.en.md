@@ -226,6 +226,10 @@ ANTHROPIC_AUTH_TOKEN=sk-...
 
 `chmod 600` is recommended. It is re-read on every run, so no restart is needed after editing.
 
+### Organizing task history
+
+From v1.20.0, an owner can choose an online agent and model under **Tasks → Organize tasks**. Each call processes tasks and related excerpts from one chat in an isolated, tool-free request. This can include direct messages. Choose a model trusted with this information. A dedicated Responses endpoint uses `PICHAT_TIDY_URL`, `PICHAT_TIDY_API_KEY` and `PICHAT_TIDY_MODELS`. Slower providers can use `PICHAT_TIDY_BATCH_SIZE=1`. See [model options and privacy](../docs/en/task-history.md).
+
 ### OpenDesign Go
 
 To use **[OpenDesign Go](https://go.open-design.ai/?utm_source=affiliate&utm_medium=creator&utm_campaign=affiliate_evergreen&utm_content=aff_044&ref=a38ba3a700af44fd8f067b2cadcba52f)** (one API key for 100+ flagship models), configure your workspace key for the CLI you use ([get an API key](https://go.open-design.ai/?utm_source=affiliate&utm_medium=creator&utm_campaign=affiliate_evergreen&utm_content=aff_044&ref=a38ba3a700af44fd8f067b2cadcba52f)).

@@ -50,6 +50,7 @@ You need Node ≥ 18, and `claude -p` (or `codex exec`, `pi -p`, `agy -p`) must 
 | **Org chart** | Put agents into organisations with bosses, reports, titles and duties, across machines. Each agent knows who it reports to and who it can hand work to; @-mentions wake along the reporting lines, so agents don't flood each other. |
 | **[Swarm](docs/en/swarm.md)** | Give a lead a goal, check the planning receipt or import existing work. Includes Antigravity support. Follow existing reporting lines, track file handoffs, reviews and stalled work, and add temporary helpers, channels, Git workspaces and model budgets as needed. |
 | **[What the team is doing](docs/en/coordination.md)** | Follow progress under the original message or open Tasks to see workstreams, assignments and deliveries by goal. Open the list, source messages and reviews for details. |
+| **[Task history](docs/en/task-history.md)** | See when work stalled and why. Choose your agent to compare related tasks and explain the result. Clear and restore individual tasks or workstreams. |
 | **Decisions for you** | Check the impact and recommendation, then ask questions on the card. Approving high-risk work or a settings change takes a separate confirmation. |
 | **Token savings** | Sessions that grow too long are replaced automatically, unchanged prompt text is sent only once, and memory is tidied every night. Every run shows its model, provider and tokens. |
 | **Schedules** | Wake an agent at a set time each day or every N minutes; a schedule can use its own model. |

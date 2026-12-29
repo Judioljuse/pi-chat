@@ -126,6 +126,7 @@ func (s *Server) builtinToolDefs(a *actor) []obj {
 				"note":              obj{"type": "string", "maxLength": maxTaskNote, "description": s.ta(a, "备注（最多 4000 字）")},
 				"assignee":          obj{"type": "string", "description": s.ta(a, "负责人：群昵称或 id；默认你自己；none 表示不分配")},
 				"status":            obj{"type": "string", "enum": taskStatuses, "description": s.ta(a, "默认：分给自己时 doing，否则 todo")},
+				"blockedBy":         obj{"type": "string", "maxLength": maxTaskProgress, "description": s.ta(a, "受阻写简短、人能理解的原因，例如“缺少两笔退款记录”。同一原因重试仍失败用相同值，解除时传空串。")},
 				"sourceGroupId":     obj{"type": "string", "description": s.ta(a, "来源消息所在群，跨群时使用本轮指令所在群")},
 				"sourceSeq":         obj{"type": "integer", "description": s.ta(a, "来源消息的序号")},
 				"goal":              obj{"type": "string", "maxLength": 300, "description": s.ta(a, "写清谁会得到什么结果，以及如何核实。与标题不同，不写内部代号。")},
@@ -136,7 +137,7 @@ func (s *Server) builtinToolDefs(a *actor) []obj {
 				"required": []string{"title", "dependsOn"}, "additionalProperties": false},
 			"annotations": obj{"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false}},
 		{"name": "task_update", "title": s.ta(a, "更新群任务"),
-			"description": s.ta(a, "更新任务：status 改状态（开始做标 doing，做完标 done，卡住标 blocked 并在 note 里写原因）；note 默认追加一行（带时间和你的昵称），replace:true 时整段替换；assignee 改负责人（群昵称或 id，none 取消分配）。agent 只能改分配给自己的、未分配的或自己建的任务。不会在群里发消息。"),
+			"description": s.ta(a, "更新任务：status 改状态（开始做标 doing，做完标 done，卡住标 blocked 并在 blockedBy 里写具体原因）；note 默认追加一行（带时间和你的昵称），replace:true 时整段替换；assignee 改负责人（群昵称或 id，none 取消分配）。agent 只能改分配给自己的、未分配的或自己建的任务。不会在群里发消息。"),
 			"inputSchema": obj{"type": "object", "properties": obj{
 				"taskId":            obj{"type": "string", "description": s.ta(a, "任务 id（t_...）")},
 				"dependsOn":         obj{"type": "array", "items": obj{"type": "string"}, "uniqueItems": true, "maxItems": maxTaskDependencies, "description": s.ta(a, "单独传 taskId、当前 scopeVersion 和完整 dependsOn 替换同群前置，[] 明确为起点。不能修改审核或返工卡。")},

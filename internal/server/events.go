@@ -143,6 +143,9 @@ func (s *Server) inbox(c *ctx) (any, error) {
 		if s.db.R.QueryRow("SELECT EXISTS(SELECT 1 FROM swarm_helpers WHERE agent_id=? AND state='queued')", c.a.ID).Scan(&available) == nil && available {
 			out["swarmQueue"] = true
 		}
+		if s.db.R.QueryRow(`SELECT EXISTS(SELECT 1 FROM task_tidy WHERE agent=? AND state='running')`, c.a.ID).Scan(&available) == nil && available {
+			out["tidyQueue"] = true
+		}
 	}
 	s.notePoll(c.a)
 	return out, nil

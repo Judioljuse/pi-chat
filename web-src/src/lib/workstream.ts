@@ -7,7 +7,7 @@
  *
  * Pure functions only, so the grouping is unit-testable without a DOM.
  */
-import type { Task } from './tasks.ts'
+import { idleForWeek, quietHistory, type Task } from './tasks.ts'
 import { isDone, type TimelineEvent, type TimelinePerson } from './timeline.ts'
 import { t, tk } from './t.ts'
 
@@ -82,6 +82,8 @@ export function parsePrefix(title: string): Prefix | null {
     .filter(Boolean)
   if (!segs.length || segs.length > MAX_SEGS) return null
   if (segs.some((s) => Array.from(s).length > MAX_SEG)) return null
+  // i18n-ignore: metadata from task titles, see taskLabel in workstream.go
+  if (/^(?:[高中低]{1,2}风险|加急|紧急|重要|最高优先级?|下一件|立即开工|(?:紧急)?只读(?:排查|核对|评估|盘点)?|已获.{0,24}授权(?:执行)?|重派|来源|背景|派活|待办|已完成|受阻|有风险|正常|卡住|(?:(?:今日|今天|明日|明天|今晚|[0-9]{1,2}-[0-9]{1,2})\s*)?[0-9]{1,2}:[0-9]{2}(?:\s*前)?|(?:low|medium|high)[ -]risk|urgent|priority|read[ -]only|source|background|on track|at risk|blocked)$/i.test(segs[0])) return null
   return { segs, rest: r.slice(end + 1).join('').trim() }
 }
 
@@ -518,6 +520,7 @@ export interface Workstreams {
 }
 
 const taskHealth = (t: Task): Health => {
+  if (quietHistory(t.historyHint)) return 'ok'
   if (t.status === 'blocked') return 'blocked'
   return parseProgress(t.progress).health ?? 'ok'
 }
@@ -622,9 +625,12 @@ export function buildWorkstreams(tasks: Task[], events: TimelineEvent[], now = D
   // A single square-bracket tag is often just an issue label, e.g. [WIP]. Treat it as a
   // parent only when another title actually refers to it. Its tasks stay as ordinary tasks.
   for (const [name, line] of [...lines]) {
-    if (!line.items.size && line.task?.title.startsWith('[')) {
-      unclassified.push(...line.tasks)
-      lines.delete(name)
+    if (!line.items.size) {
+      const standalone = (task: Task) => task.title.startsWith('[')
+      unclassified.push(...line.tasks.filter(standalone))
+      line.tasks = line.tasks.filter((task) => !standalone(task))
+      line.task = line.tasks.reduce<Task | undefined>((last, task) => newer(last, task), undefined)
+      if (!line.tasks.length) lines.delete(name)
     }
   }
 
@@ -665,6 +671,7 @@ export function buildWorkstreams(tasks: Task[], events: TimelineEvent[], now = D
       if (e.status === current.status) since = e.at
     }
     if (prev && prev !== current.status) since = Math.max(since, current.updatedAt || 0)
+    if (current.status === 'blocked' && current.blockedAt) since = current.blockedAt
     // Time blocked, over every round: each blocked stretch runs to the next status change.
     let blockedMs = 0
     for (const [index, r] of rounds.entries()) {
@@ -679,11 +686,14 @@ export function buildWorkstreams(tasks: Task[], events: TimelineEvent[], now = D
         } else if (!from && e.status === 'blocked') from = e.at
       }
       if (from || r.status === 'blocked') {
-        const sinceBlocked = from || (r === current ? since : r.updatedAt)
-        blockedMs += Math.max(0, until - sinceBlocked)
+        // A legacy row can have no transition event. Do not treat its creation
+        // time or an unrelated edit as the start of the block.
+        const sinceBlocked = r.blockedAt || from
+        if (sinceBlocked) blockedMs += Math.max(0, until - sinceBlocked)
       }
     }
-    const eta = parseEta(current.progress, now) ?? undefined
+    const quiet = quietHistory(current.historyHint)
+    const eta = quiet ? undefined : parseEta(current.progress, now) ?? undefined
     return {
       name,
       key,
@@ -698,7 +708,7 @@ export function buildWorkstreams(tasks: Task[], events: TimelineEvent[], now = D
       ...(Number.isFinite(firstDone) ? { firstDone } : {}),
       since,
       lastActivity: last,
-      stalledHours: busy?.has(`${current.groupId}/${current.assignee?.id ?? ''}`) ? 0 : stalledHours(last, current.status === 'doing', now),
+      stalledHours: quiet || busy?.has(`${current.groupId}/${current.assignee?.id ?? ''}`) ? 0 : stalledHours(last, current.status === 'doing', now),
       ...(eta ? { eta } : {}),
       overdueHours: overdueHours(eta, current.status !== 'done', now),
       blockedMs: Math.max(0, blockedMs),
@@ -802,6 +812,7 @@ export function buildWorkstreams(tasks: Task[], events: TimelineEvent[], now = D
   const alertsOf = (item: Item, waitingSteps: Set<Step>, waitingItem: boolean) => {
     const byKey = new Map(item.steps.map((x) => [x.key, x]))
     for (const s of item.steps) {
+      if (quietHistory(s.current.historyHint)) continue
       const st = s.current.status
       if (st === 'blocked') {
         const h = Math.floor(s.blockedMs / 3_600_000)
@@ -847,7 +858,7 @@ export function buildWorkstreams(tasks: Task[], events: TimelineEvent[], now = D
     }
     const total = steps.length || 1
     if (!steps.length && d.task?.status === 'done') done = 1
-    const eta = d.task ? (parseEta(d.task.progress, now) ?? undefined) : undefined
+    const eta = d.task && !quietHistory(d.task.historyHint) ? (parseEta(d.task.progress, now) ?? undefined) : undefined
     const past = overdueHours(eta, done < total, now)
     if (past) health = worst(health, 'risk')
     const all = [...(d.task ? [d.task] : []), ...steps.flatMap((s) => s.rounds)].sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id))
@@ -948,12 +959,12 @@ export function buildWorkstreams(tasks: Task[], events: TimelineEvent[], now = D
       if (state !== 'done') health = worst(health, it.health)
     }
     // The line task's own progress may promise a time too.
-    const lineEta = d.task ? (parseEta(d.task.progress, now) ?? undefined) : undefined
+    const lineEta = d.task && !quietHistory(d.task.historyHint) ? (parseEta(d.task.progress, now) ?? undefined) : undefined
     const linePast = lineEta && d.task ? overdueHours(lineEta, d.task.status !== 'done', now) : 0
     if (linePast) health = worst(health, 'risk')
     const notes = d.task ? parseNoteSections(d.task.note) : null
     const own = d.task ? parseProgress(d.task.progress) : null
-    let summary = own?.text || (notes ? firstSentence(notes.summary) : '')
+    let summary = d.task?.reading?.progress || own?.text || (notes ? firstSentence(notes.summary) : '')
     // A line without its own task gets its progress line from its newest item progress.
     if (!summary && !d.task) {
       summary = items
@@ -1225,12 +1236,32 @@ export function lineOwners(line: Pick<Line, 'task' | 'items'>): string[] {
   return out
 }
 
+/** Never present an ordinary progress report as the reason work stopped. */
+export function taskBlocker(task:Task) {
+  if (task.status === 'done' || quietHistory(task.historyHint)) return ''
+  const reason=task.reading?.blocker || task.blockedBy || ''
+  // An old routing note or a maintenance log can contradict "blocked".
+  // Keep the status and the original available, but do not pass the note
+  // off as the current cause when we have an easier update to read.
+  if (task.status === 'blocked' && !task.swarmId && !task.freezeReason && !task.reading?.blocker && task.reading?.progress &&
+      (/非阻塞|^作废[（(:：]|^已取消[，,]|^routine watch \(not blocked\)/i.test(reason) || // i18n-ignore: historical source text
+       /(?:\b(?:t|run|job|file|sw)_[\w-]{8,}|#\d+.{1,100}#\d+)/i.test(reason))) {
+    return t('受阻原因待核实。{progress}', { progress: task.reading.progress })
+  }
+  // Machine tags and opaque task IDs belong in the original details only.
+  if (task.status==='blocked' && reason && !/^(?:https?:\/\/\S+|\/\S+|[a-z]:\\\S+|[a-z0-9]+(?:[-_][a-z0-9]+)+|(?:#|item\s*)?\d+)$/i.test(reason)) return reason
+  const p=parseProgress(task.progress)
+  if(task.blockedAt && task.progressAt && task.progressAt + 1000 < task.blockedAt) return ''
+  if (p.health==='blocked' || p.action==='blocked') return p.text
+  return /^(?:阻塞原因|受阻原因|卡点|blocked by)\s*[:：]\s*(.+)$/i.exec(task.progress || '')?.[1] || '' // i18n-ignore: matched input
+}
+
 /** Unfinished blockers of a line, from its own task and its items (unique, in item order). */
 export function lineBlockers(line: Pick<Line, 'task' | 'items'>): string[] {
   const out: string[] = []
   const task = line.task
   if (task && task.status !== 'done' && (task.status === 'blocked' || taskHealth(task) === 'blocked')) {
-    const text = task.blockedBy || parseProgress(task.progress).text
+    const text = taskBlocker(task)
     if (text) out.push(text)
   }
   for (const item of line.items) {
@@ -1241,7 +1272,7 @@ export function lineBlockers(line: Pick<Line, 'task' | 'items'>): string[] {
 }
 
 /** Summarise current rounds only. A missing input is not evidence that work can start. */
-export function lineFocus(line: Line, byId: ReadonlyMap<string, Task>) {
+export function lineFocus(line: Line, byId: ReadonlyMap<string, Task>, now = Date.now()) {
   const tasks = line.items.flatMap((item) => [
     ...item.steps.map((step) => step.current),
     ...(item.task ? [item.task] : []),
@@ -1249,16 +1280,20 @@ export function lineFocus(line: Line, byId: ReadonlyMap<string, Task>) {
   tasks.push(...line.tasks.filter((task) => parsePrefix(task.title)?.segs.length === 1))
   const completed = tasks.filter((task) => task.status === 'done')
     .sort((a, b) => (b.doneAt ?? b.updatedAt) - (a.doneAt ?? a.updatedAt))[0]
-  const open = tasks.filter((task) => task.status !== 'done')
+  const pending = tasks.filter((task) => task.status !== 'done')
+  const working = pending.filter((task) => !quietHistory(task.historyHint))
+  const recent = working.filter((task) => task.freezeReason || task.swarmId || (task.nextCheckAt || 0) > now || !idleForWeek(task.updatedAt, now))
+  const open = recent.length ? recent : working
   const waiting = (task: Task) => {
     const relaxed = deliveryLinkedSources(task, byId)
     return task.dependsOn?.some((id) => !relaxed.has(id) && byId.get(id)?.status !== 'done')
   }
   const current = open.find((task) => task.freezeReason || taskHealth(task) === 'blocked')
     ?? open.find((task) => task.status === 'doing')
-    ?? open.find((task) => task.dependsOn && !waiting(task)) ?? open[0]
+    ?? open.find((task) => task.dependsOn && !waiting(task)) ?? open[0] ?? pending[0]
   if (!current) return { completed, action: 'done' as const }
   const action = current.freezeReason ? 'frozen'
+    : quietHistory(current.historyHint) ? 'record'
     : current.deliverySeq && current.independentReview && !current.reviewedBy ? 'review'
     : taskHealth(current) === 'blocked' ? 'unblock'
     : current.status === 'doing' ? 'continue'
@@ -1324,13 +1359,13 @@ export function itemStatus(item: Item): ItemState {
 export function itemBlocker(item: Item): string {
   if (itemStatus(item) !== 'blocked') return ''
   if (item.task && item.task.status !== 'done' && (item.task.status === 'blocked' || taskHealth(item.task) === 'blocked')) {
-    const text = item.task.blockedBy || parseProgress(item.task.progress).text
+    const text = taskBlocker(item.task)
     if (text) return text
   }
   return item.steps
     .filter(({ current }) => current.status !== 'done' && (current.status === 'blocked' || taskHealth(current) === 'blocked'))
     .sort((a, b) => b.current.progressAt - a.current.progressAt)
-    .map(({ current }) => current.blockedBy || parseProgress(current.progress).text)
+    .map(({ current }) => taskBlocker(current))
     .find(Boolean) ?? ''
 }
 
@@ -1338,7 +1373,7 @@ export function itemBlocker(item: Item): string {
 export function itemProgress(item: Item): { text: string; at?: number; step?: string } {
   let latest: { text: string; at: number; step?: string } | undefined
   const take = (task: Task, step?: string) => {
-    const text = parseProgress(task.progress).text
+    const text = task.reading?.progress || parseProgress(task.progress).text
     const at = task.progressAt || task.updatedAt
     if (text && (!latest || at > latest.at)) latest = step ? { text, at, step } : { text, at }
   }

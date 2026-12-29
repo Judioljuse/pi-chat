@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useMemo, useState } from 'react'
 import { ChevronLeft, Ellipsis, LoaderCircle } from 'lucide-react'
-import { useConfirm } from '@/components/pichat/confirm'
+import { TaskTidy } from '@/components/tasks/task-tidy'
+import { TaskTrash, useClearTask } from '@/components/tasks/task-clear'
 import { Empty, Page } from '@/components/pichat/page'
 import { canDeleteTask } from '@/components/tasks/task-panel'
 import { TaskDialog, type TaskDraft } from '@/components/tasks/task-dialog'
@@ -11,7 +12,7 @@ import { GoalBrowser, initialFilters } from '@/components/tasks/goal-browser'
 import { useWork } from '@/components/tasks/use-work'
 import { goalPath } from '@/lib/work-goals'
 import { navigate } from '@/lib/router'
-import { deleteTask, fail, loadInfo, setState, useStore } from '@/lib/store'
+import { loadInfo, setState, useStore } from '@/lib/store'
 import type { Task } from '@/lib/tasks'
 import { t } from '@/lib/t'
 
@@ -33,13 +34,14 @@ export function Tasks() {
   const route = useStore((s) => s.route)
   const { goal, swarm, tool } = route.name === 'tasks' ? route : {}
   const advanced = !__PICHAT_DEMO__ && swarm !== undefined ? 'swarm' : tool
+  const [trash, setTrash] = useState(false)
   const [list, setList] = useState(false)
   const [filters, setFilters] = useState(initialFilters)
   const { snapshot, goals, error, reload } = useWork(advanced ? '' : '/work-overview')
   const tasks = snapshot?.tasks
   const phases = useMemo(() => new Map(goals.flatMap((g) => g.parts.map((p) => [p.key, p.phase] as const))), [goals])
   const [draft, setDraft] = useState<TaskDraft | null>(null)
-  const { ask, dialog } = useConfirm()
+  const { remove, dialog } = useClearTask()
   const ensureInfo = (t: Task) => {
     if (!info[t.groupId]) loadInfo(t.groupId).catch(() => {})
   }
@@ -51,21 +53,9 @@ export function Tasks() {
   const jump = (t: Task) => {
     if (t.sourceSeq) jumpTo(t.groupId, t.sourceSeq)
   }
-  const remove = async (task: Task) => {
-    if (
-      !(await ask({
-        title: t('删除这个任务？'),
-        description: t('「{title}」会从任务列表里删除，不能恢复。', { title: task.title }),
-        confirmText: t('删除'),
-        destructive: true,
-      }))
-    )
-      return
-    deleteTask(task).catch(fail)
-  }
-  const edit = (t: Task) => {
+  const edit = (t: Task, block?: boolean) => {
     ensureInfo(t)
-    setDraft({ mode: 'edit', task: t })
+    setDraft({ mode: 'edit', task: t, block })
   }
   const draftGid = draft?.mode === 'edit' ? draft.task.groupId : draft?.gid
   useEffect(() => {
@@ -94,26 +84,30 @@ export function Tasks() {
 
   const tools = { timeline: t('时间线'), lines: t('主线分析'), files: t('项目文件'), swarm: t('协作管理') }
   const actions = (
-    <DropdownMenu>
-      <DropdownMenuTrigger>
-        <button
-          type="button"
-          className="grid size-9 place-items-center rounded-control hover:bg-accent"
-          aria-label={t('更多任务视图')}
-        >
-          <Ellipsis className="size-5" />
-        </button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end">
-        {Object.entries(tools)
-          .filter(([key]) => !__PICHAT_DEMO__ || key === 'timeline' || key === 'lines')
-          .map(([key, label]) => (
-            <DropdownMenuItem key={key} onSelect={() => navigate('#/tasks/' + key)}>
-              {label}
-            </DropdownMenuItem>
-          ))}
-      </DropdownMenuContent>
-    </DropdownMenu>
+    <>
+      <DropdownMenu>
+        <DropdownMenuTrigger>
+          <button
+            type="button"
+            className="grid size-9 place-items-center rounded-control hover:bg-accent"
+            aria-label={t('更多任务视图')}
+          >
+            <Ellipsis className="size-5" />
+          </button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end">
+          {Object.entries(tools)
+            .filter(([key]) => !__PICHAT_DEMO__ || key === 'timeline' || key === 'lines')
+            .map(([key, label]) => (
+              <DropdownMenuItem key={key} onSelect={() => navigate('#/tasks/' + key)}>
+                {label}
+              </DropdownMenuItem>
+            ))}
+          {!__PICHAT_DEMO__ && <DropdownMenuItem onSelect={() => setTrash(true)}>{t('任务回收站')}</DropdownMenuItem>}
+        </DropdownMenuContent>
+      </DropdownMenu>
+      {trash && <TaskTrash key={meId + membership} close={() => setTrash(false)} />}
+    </>
   )
   const spinner = (
     <LoaderCircle className="mx-auto my-8 size-5 animate-spin self-center text-muted-foreground" aria-label={t('加载中')} />
@@ -161,6 +155,7 @@ export function Tasks() {
           <ChevronLeft className="size-4" />
         </a>
         <h1 className="min-w-0 flex-1 truncate text-[15px] font-medium">{t('任务')}</h1>
+        {!__PICHAT_DEMO__ && membership !== null && <TaskTidy key={meId + membership} openTrash={() => setTrash(true)} />}
         {actions}
       </header>
       {error && (

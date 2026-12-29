@@ -5,7 +5,8 @@ import { Empty } from '@/components/pichat/page'
 import { Segmented } from '@/components/pichat/segmented'
 import { Popover, PopoverTrigger, PopoverContent } from '@/components/ui/popover'
 import { api } from '@/lib/api'
-import { fmtTime } from '@/lib/format'
+import { BlockTime } from './block-time'
+import { fmtDateTime, fmtTime } from '@/lib/format'
 import { navigate } from '@/lib/router'
 import { useStore } from '@/lib/store'
 import { locale, t, tp } from '@/lib/t'
@@ -17,7 +18,7 @@ import type { TaskRenderer } from './task-row'
 import { GoalDetail, kindLabel, PhaseTag } from './goal-detail'
 
 type Chart = { orgs: { id: string; name: string }[]; chart: ChartAgent[] }
-const empty = { group: '', owner: '', status: 'all', org: '', q: '', byOrg: false }
+const empty = { topic: '', group: '', owner: '', status: 'all', org: '', q: '', byOrg: false }
 export type Filters = typeof empty
 
 function matches(g: WorkGoal, f: Filters, chart: Chart, task?: Task) {
@@ -25,8 +26,10 @@ function matches(g: WorkGoal, f: Filters, chart: Chart, task?: Task) {
   const phase = task ? parts[0]?.phase || g.phase : g.phase
   if ((f.status === 'open' && closed(phase)) || (f.status === 'done' && !closed(phase))) return false
   if (f.status === 'decision' && !g.decisions.some((x) => !task || x.taskId === task.id)) return false
-  if (f.status === 'blocked' && !attention(phase) && (task || !parts.some((x) => attention(x.phase)))) return false
+  if (f.status === 'blocked' && !attention(phase) && !parts.some((x) => x.task?.status === 'blocked' || attention(x.phase)))
+    return false
   if (f.group && !(task ? task.groupId === f.group : g.groupIds.includes(f.group))) return false
+  if (f.topic && !parts.some((x) => x.task?.reading?.topic === f.topic)) return false
   const people = parts.flatMap((x) => [x.personId, x.task?.assignee?.id || ''])
   if (!task) people.push(...g.plans.flatMap((p) => [p.lead, ...p.steps.map((x) => x.reviewer || '')]))
   if (f.owner && !people.includes(f.owner)) return false
@@ -36,7 +39,17 @@ function matches(g: WorkGoal, f: Filters, chart: Chart, task?: Task) {
   return [
     g.title,
     ...(!task ? [g.lead, g.summary, ...g.plans.flatMap((p) => [p.goal, ...Object.values(p.names)])] : []),
-    ...parts.flatMap((p) => [p.title, p.person, p.progress, p.task?.title, p.task?.groupName, p.task?.goal]),
+    ...parts.flatMap((p) => [
+      p.title,
+      p.person,
+      p.progress,
+      p.task?.title,
+      p.task?.groupName,
+      p.task?.goal,
+      p.task?.blockedBy,
+      p.task?.note,
+      ...Object.values(p.task?.reading ?? {}),
+    ]),
   ].some((x) => x?.toLowerCase().includes(q))
 }
 
@@ -96,12 +109,32 @@ export function GoalBrowser({ selected, goals, list, onList, render, filters, se
     }
     return [...all].filter(([id]) => id !== me).sort((a, b) => a[1].localeCompare(b[1], locale()))
   }, [goals, me])
+  const topics = useMemo(() => {
+    const names = new Set<string>()
+    for (const g of goals) for (const task of g.tasks) if (task.reading?.topic) names.add(task.reading.topic)
+    return [...names].sort((a, b) => a.localeCompare(b, locale()))
+  }, [goals])
   const used = useMemo(() => new Set(goals.flatMap((g) => g.groupIds)), [goals])
   const active = selected ? goals.find((g) => anchored(g, selected)) : filtered[0]
   const total = list && !selected ? cards.length : filtered.length
-  const flags = !!(filters.group || filters.owner || filters.status !== 'all' || filters.org)
+  const flags = !!(filters.topic || filters.group || filters.owner || filters.status !== 'all' || filters.org)
   const fields = 'h-9 min-w-0 rounded-control border border-border bg-card px-2 text-sm'
-  const headings = [t('等你决定'), t('遇到困难'), t('主线与协作'), t('独立任务'), t('已结束')]
+  const headings = [
+    t('等你决定'),
+    t('遇到困难'),
+    t('主线与协作'),
+    t('独立任务'),
+    t('至少 7 天未更新'),
+    t('暂缓、值守与旧记录'),
+    t('已结束'),
+  ]
+  const sizes = useMemo(() => {
+    const counts = Array<number>(7).fill(0)
+    for (const goal of filtered) counts[goalRank(goal)]++
+    return counts
+  }, [filtered])
+  const currentCount = sizes[0] + sizes[1] + sizes[2] + sizes[3]
+  const historical = sizes[4] + sizes[5] + sizes[6]
   const page = filtered.slice(0, limit)
   const detail = !!selected
   const showList = list && !detail
@@ -141,7 +174,10 @@ export function GoalBrowser({ selected, goals, list, onList, render, filters, se
             {flags ? t('已筛选') : t('筛选')}
           </button>
         </PopoverTrigger>
-        <PopoverContent align="end" className="grid w-[min(18rem,88vw)] gap-3 rounded-card p-4 text-[13px]">
+        <PopoverContent
+          align="end"
+          className="grid max-h-[min(80dvh,var(--radix-popover-content-available-height,80dvh))] w-[min(18rem,88vw)] gap-3 overflow-y-auto rounded-card p-4 text-[13px]"
+        >
           <label className="grid gap-1">
             {t('状态')}
             <select className={fields} value={filters.status} onChange={(e) => update({ status: e.target.value })}>
@@ -152,6 +188,20 @@ export function GoalBrowser({ selected, goals, list, onList, render, filters, se
               <option value="done">{t('已结束')}</option>
             </select>
           </label>
+          {(topics.length > 0 || filters.topic) && (
+            <label className="grid gap-1">
+              {t('主题')}
+              <select className={fields} value={filters.topic} onChange={(e) => update({ topic: e.target.value })}>
+                <option value="">{t('全部')}</option>
+                {filters.topic && !topics.includes(filters.topic) && <option value={filters.topic}>{filters.topic}</option>}
+                {topics.map((name) => (
+                  <option key={name} value={name}>
+                    {name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
           <label className="grid gap-1">
             {t('负责人')}
             <select className={fields} value={filters.owner} onChange={(e) => update({ owner: e.target.value })}>
@@ -250,7 +300,11 @@ export function GoalBrowser({ selected, goals, list, onList, render, filters, se
             />
             {total > 0 && (
               <span className="text-[12px] text-muted-foreground tabular-nums">
-                {showList ? tp('{n} 个任务', total) : tp('{n} 个目标', total)}
+                {showList
+                  ? tp('{n} 个任务', total)
+                  : !flags && !current.q && historical >= 10 && currentCount > 0
+                    ? tp('先看 {n} 项', currentCount)
+                    : tp('{n} 个目标', total)}
               </span>
             )}
           </div>
@@ -289,7 +343,10 @@ export function GoalBrowser({ selected, goals, list, onList, render, filters, se
                 if (!rows.length) return null
                 return (
                   <section key={i} className="space-y-1">
-                    <h2 className="px-2 pt-3 pb-1 text-[12px] font-medium text-muted-foreground">{title}</h2>
+                    <h2 className="flex items-baseline gap-2 px-2 pt-3 pb-1 text-[12px] font-medium text-muted-foreground">
+                      <span>{title}</span>
+                      {sizes[i] > 1 && <span className="tabular-nums">{sizes[i]}</span>}
+                    </h2>
                     {rows.map((g) => (
                       <a
                         key={g.id}
@@ -306,6 +363,11 @@ export function GoalBrowser({ selected, goals, list, onList, render, filters, se
                           <PhaseTag phase={g.phase} />
                         </div>
                         <p className="line-clamp-2 leading-[1.55] text-body">{g.summary}</p>
+                        {g.interruption && (
+                          <div className="flex items-center gap-1.5">
+                            <BlockTime since={g.interruption.since} exact />
+                          </div>
+                        )}
                         <div className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
                           {g.kind === 'team' ? (
                             <Users className="size-3.5 shrink-0" />
@@ -313,9 +375,23 @@ export function GoalBrowser({ selected, goals, list, onList, render, filters, se
                             <FolderOpen className="size-3.5 shrink-0" />
                           )}
                           <span>{kindLabel(g)}</span>
-                          <span className="min-w-0 flex-1 truncate">{g.lead || g.tasks[0]?.groupName}</span>
-                          {!!g.check && <span className="shrink-0">{t('下次检查 {time}', { time: fmtTime(g.check) })}</span>}
+                          <span className="min-w-0 flex-1 truncate">
+                            {[g.lineCaption && g.lineCaption !== g.title && g.lineCaption, g.tasks[0]?.groupName || g.lead]
+                              .filter(Boolean)
+                              .join(' · ')}
+                          </span>
+                          {!!g.updated && (
+                            <span className="shrink-0 tabular-nums">{t('{time} 更新', { time: fmtDateTime(g.updated) })}</span>
+                          )}
                         </div>
+                        {(!!g.check || (!g.interruption && !!g.created && g.created !== g.updated)) && (
+                          <div className="flex flex-wrap gap-x-2 text-xs text-muted-foreground tabular-nums">
+                            {!g.interruption && !!g.created && g.created !== g.updated && (
+                              <span>{t('{time} 创建', { time: fmtDateTime(g.created) })}</span>
+                            )}
+                            {!!g.check && <span>{t('下次检查 {time}', { time: fmtTime(g.check) })}</span>}
+                          </div>
+                        )}
                       </a>
                     ))}
                   </section>

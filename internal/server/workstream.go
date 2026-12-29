@@ -16,6 +16,7 @@ package server
 import (
 	"database/sql"
 	"fmt"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -39,6 +40,10 @@ const (
 )
 
 // Match parsePrefix in the web view, including its trimming of empty segments.
+// Labels describe a card, not its parent. Keep in sync with parsePrefix in workstream.ts.
+// i18n-ignore: metadata from task titles
+var taskLabel = regexp.MustCompile(`(?i)^(?:[高中低]{1,2}风险|加急|紧急|重要|最高优先级?|下一件|立即开工|(?:紧急)?只读(?:排查|核对|评估|盘点)?|已获.{0,24}授权(?:执行)?|重派|来源|背景|派活|待办|已完成|受阻|有风险|正常|卡住|(?:(?:今日|今天|明日|明天|今晚|[0-9]{1,2}-[0-9]{1,2})\s*)?[0-9]{1,2}:[0-9]{2}(?:\s*前)?|(?:low|medium|high)[ -]risk|urgent|priority|read[ -]only|source|background|on track|at risk|blocked)$`)
+
 func workstreamPrefix(title string) (line string, depth int) {
 	close := "】"
 	if strings.HasPrefix(title, "[") {
@@ -60,6 +65,9 @@ func workstreamPrefix(title string) (line string, depth int) {
 			return "", 0
 		}
 		if depth == 0 {
+			if taskLabel.MatchString(part) {
+				return "", 0
+			}
 			line = part
 		}
 		depth++
@@ -70,7 +78,7 @@ func workstreamPrefix(title string) (line string, depth int) {
 // A single square tag is a parent only if the caller can see a child. Never use a
 // private group (or another group under a run token) to classify an ordinary tag.
 func workstreamParents(tx *sql.Tx, a *actor) (map[string]bool, error) {
-	query := `SELECT t.title FROM tasks t WHERE t.group_id IN (` + workstreamGroups + `) AND ` + prefixedTitleCond + ` AND t.title GLOB '*[·・|｜/／]*'`
+	query := `SELECT t.title FROM live_tasks t WHERE t.group_id IN (` + workstreamGroups + `) AND ` + prefixedTitleCond + ` AND t.title GLOB '*[·・|｜/／]*'`
 	args := []any{a.ID}
 	if a.TokenKind == "run" {
 		query += ` AND t.group_id=?`
@@ -124,7 +132,7 @@ func (s *Server) listWorkstreamTasks(c *ctx, conds []string, args []any) (any, e
 	if err != nil {
 		return nil, err
 	}
-	rows, err := tx.Query(`SELECT t.id,t.title FROM tasks t WHERE `+strings.Join(conds, " AND ")+` AND `+prefixedTitleCond+taskOrder, args...)
+	rows, err := tx.Query(`SELECT t.id,t.title FROM live_tasks t WHERE `+strings.Join(conds, " AND ")+` AND `+prefixedTitleCond+taskOrder, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -250,8 +258,8 @@ func (s *Server) readWorkstream(c *ctx, listWorking func(string) []obj) (any, er
 		}
 		// Task events of prefixed tasks, newest first.
 		rows, err := tx.Query(`SELECT e.id,e.task_id,e.group_id,e.at,e.actor_id,e.kind,e.status,e.assignee_id,e.title,e.detail,COALESCE(t.source_seq,0)
-			FROM task_events e LEFT JOIN tasks t ON t.id=e.task_id
-			WHERE e.group_id IN `+in+` AND `+prefixedEventTitleCond+`
+			FROM task_events e LEFT JOIN live_tasks t ON t.id=e.task_id
+			WHERE e.group_id IN `+in+` AND NOT EXISTS(SELECT 1 FROM task_trash b WHERE b.task_id=e.task_id) AND `+prefixedEventTitleCond+`
 			ORDER BY e.at DESC, e.id DESC LIMIT ?`, args(limit)...)
 		if err != nil {
 			return nil, err
@@ -279,7 +287,7 @@ func (s *Server) readWorkstream(c *ctx, listWorking func(string) []obj) (any, er
 		// the question and the chosen answer are copied, never the options or the settings a
 		// decision may carry.
 		rows, err = tx.Query(`SELECT d.id,d.group_id,d.seq,d.agent_id,d.question,COALESCE(d.answer,''),COALESCE(d.answered_by,''),COALESCE(d.answer_seq,0),d.created_at,COALESCE(d.answered_at,0),d.task_id
-			FROM decisions d JOIN tasks t ON t.id=d.task_id AND t.group_id=d.group_id
+			FROM decisions d JOIN live_tasks t ON t.id=d.task_id AND t.group_id=d.group_id
 			WHERE d.group_id IN `+in+` AND `+prefixedTitleCond+`
 			AND (d.status='answered' OR (d.status='open' AND d.ask_to=?))
 			ORDER BY MAX(d.created_at,COALESCE(d.answered_at,0)) DESC, d.id DESC LIMIT ?`, args(c.a.ID, limit)...)

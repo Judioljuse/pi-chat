@@ -110,6 +110,9 @@ export function resetState() {
   chatLoads.clear()
   catchUps.clear()
   groupVersions.clear()
+  taskLoads.clear()
+  clearTimeout(taskRefresh)
+  taskRefresh = undefined
   resetApiSession()
   setState(initial())
 }
@@ -669,11 +672,34 @@ export function fullSync() {
 
 // ---- tasks ----
 
+const taskLoads = new Map<string, number>()
+/** Invalidate stale reads and coalesce group-wide cleanup notifications. */
+let taskRefresh: ReturnType<typeof setTimeout> | undefined
+export function refreshTaskViews(groupId?: string) {
+  const changed = groupId ? [groupId] : [...new Set([...Object.keys(state.tasks), ...taskLoads.keys()])]
+  const tasks = { ...state.tasks }
+  for (const gid of changed) {
+    taskLoads.set(gid, (taskLoads.get(gid) ?? 0) + 1)
+    delete tasks[gid]
+  }
+  setState((s) => ({ tasks, taskTick: s.taskTick + 1, lastTaskEvent: null }))
+  if (!taskRefresh) {
+    taskRefresh = setTimeout(() => {
+      taskRefresh = undefined
+      const gid = routeGid()
+      if (gid) loadTasks(gid).catch(() => {})
+      refreshGroupsSoon()
+    }, 100)
+  }
+}
+
 /** GET /groups/{id}/tasks (all statuses) into the store. */
 export async function loadTasks(gid: string): Promise<Task[]> {
+  const revision = (taskLoads.get(gid) ?? 0) + 1
+  taskLoads.set(gid, revision)
   const version = groupVersions.get(gid)
   const r = await api<{ tasks?: unknown[] }>('GET', `/groups/${encodeURIComponent(gid)}/tasks`)
-  if (version !== groupVersions.get(gid)) return []
+  if (version !== groupVersions.get(gid) || taskLoads.get(gid) !== revision) return []
   const list = normalizeTasks(r.tasks)
   setState((s) => ({ tasks: { ...s.tasks, [gid]: list } }))
   return list
@@ -709,7 +735,8 @@ export function applyTaskEvent(e: { refresh?: boolean; groupId?: string; task?: 
   const id = t?.id || e.taskId || e.id || ''
   if (!gid || !id || outsideGroups(gid)) return
   const deleted = !!e.deleted || !t || (e.task as { deleted?: boolean } | undefined)?.deleted === true
-  if (e.refresh && !deleted) refreshTaskOrigins()
+  // A change to a different task can invalidate a private comparison.
+  if ((e.refresh && !deleted) || state.tasks[gid]?.some((x) => x.reading?.related)) refreshTaskOrigins()
   if (deleted) dropTask(gid, id)
   else applyTask({ ...t!, groupId: gid })
   setState((s) => ({ taskTick: s.taskTick + 1, lastTaskEvent: { groupId: gid, task: deleted ? null : { ...t!, groupId: gid }, taskId: id } }))
@@ -721,7 +748,7 @@ const taskOf = (r: { task?: unknown }) => normalizeTask(r.task ?? r)
 export async function createTask(
   gid: string,
   body: { title: string; note?: string; assigneeId?: string | null; status?: string; sourceSeq?: number | null; dependsOn: string[] }
-    & Pick<Task, 'goal' | 'independentReview' | 'reviewerId' | 'leadId'> & { risk?: Task['risk'] },
+    & Pick<Task, 'blockedBy' | 'goal' | 'independentReview' | 'reviewerId' | 'leadId'> & { risk?: Task['risk'] },
 ): Promise<Task | null> {
   const r = await api<{ task?: unknown }>('POST', `/groups/${encodeURIComponent(gid)}/tasks`, body)
   const t = taskOf(r)
@@ -732,17 +759,12 @@ export async function createTask(
 export async function updateTask(
   t: Pick<Task, 'id' | 'groupId' | 'scopeVersion'>,
   patch: { title?: string; note?: string; assigneeId?: string | null; status?: string; risk?: Task['risk']; review?: 'pass' | 'reject' }
-    & Pick<Task, 'goal' | 'independentReview' | 'reviewerId' | 'leadId' | 'deliverySeq' | 'freezeReason' | 'dependsOn'>,
+    & Pick<Task, 'blockedBy' | 'goal' | 'independentReview' | 'reviewerId' | 'leadId' | 'deliverySeq' | 'freezeReason' | 'dependsOn'>,
 ): Promise<Task | null> {
   const r = await api<{ task?: unknown }>('PATCH', `/tasks/${encodeURIComponent(t.id)}`, { ...patch, scopeVersion: t.scopeVersion || undefined })
   const next = taskOf(r)
   if (next) applyTaskEvent({ groupId: next.groupId || t.groupId, task: next })
   return next
-}
-
-export async function deleteTask(t: Pick<Task, 'id' | 'groupId'>) {
-  await api('DELETE', `/tasks/${encodeURIComponent(t.id)}`)
-  applyTaskEvent({ groupId: t.groupId, taskId: t.id, deleted: true })
 }
 
 // ---- decisions (v0.4.0) ----

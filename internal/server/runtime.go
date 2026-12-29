@@ -273,12 +273,13 @@ func (s *Server) dirsJSON(d *runtimeDirs) any {
 
 // listenerReport is the listener script version a listener reports (sha256 prefix, server version it came from).
 type listenerReport struct {
-	OS         string `json:"os,omitempty"`
-	MaxTier    string `json:"maxTier,omitempty"`
-	Sha256     string `json:"sha256"`
-	Version    string `json:"version"`
-	AutoUpdate bool   `json:"autoUpdate"`
-	Skip       string `json:"skip,omitempty"` // why the listener won't update itself: git (work tree) | readonly
+	TidyModels []string `json:"tidyModels,omitempty"`
+	OS         string   `json:"os,omitempty"`
+	MaxTier    string   `json:"maxTier,omitempty"`
+	Sha256     string   `json:"sha256"`
+	Version    string   `json:"version"`
+	AutoUpdate bool     `json:"autoUpdate"`
+	Skip       string   `json:"skip,omitempty"` // why the listener won't update itself: git (work tree) | readonly
 	// Forward: the listener hands wakes to an external bot (v0.8.0 forward mode); "orca" when the
 	// command is Orca's, "other" otherwise (v0.8.8, shown as a tag).
 	Forward string `json:"forward,omitempty"`
@@ -315,7 +316,7 @@ func (l *listenerReport) clean() *listenerReport {
 	if tierRank(tier) < 0 || fwd != "" {
 		tier = ""
 	}
-	return &listenerReport{OS: platform, MaxTier: tier, Sha256: sha, Version: ver, AutoUpdate: l.AutoUpdate, Skip: skip, Forward: fwd, Provider: cleanLabel(l.Provider, 32)}
+	return &listenerReport{TidyModels: cleanModels(l.TidyModels), OS: platform, MaxTier: tier, Sha256: sha, Version: ver, AutoUpdate: l.AutoUpdate, Skip: skip, Forward: fwd, Provider: cleanLabel(l.Provider, 32)}
 }
 
 func (s *Server) loadRuntime(id string) runtimeInfo {

@@ -4,6 +4,7 @@ import {
   applyAgentEvent,
   applyDecisionEvent,
   applyTaskEvent,
+  refreshTaskViews,
   fullSync,
   getState,
   loadInfo,
@@ -63,6 +64,10 @@ export function connectEvents() {
   })
   on<{ groupId: string; seq: number }>('recall', ({ groupId, seq }) => {
     receiveRecall(groupId, seq)
+    // An excerpt may have supported another task's explanation.
+    const state = getState()
+    if (state.route.name === 'tasks' || state.tasks[groupId]) refreshTaskViews(groupId)
+    if (state.route.name === 'tasks') window.dispatchEvent(new Event('pichat:tidy'))
     refreshGroupsSoon()
   })
   on<{ groupId: string; memberId: string; seq: number; at?: number }>('read', ({ groupId, memberId, seq, at }) => {
@@ -88,6 +93,8 @@ export function connectEvents() {
   on<AgentEvent>('agent', (e) => {
     if (e.agentId && e.state) applyAgentEvent(e)
   })
+  on<{ groupId?: string }>('task_reset', (e) => refreshTaskViews(e.groupId))
+  on('task_tidy_progress', () => window.dispatchEvent(new Event('pichat:tidy')))
   on<{ groupId?: string; task?: unknown; taskId?: string; deleted?: boolean }>('task', (e) => applyTaskEvent(e))
   on<{ groupId?: string; decision?: import('./types').Decision }>('decision', (e) => applyDecisionEvent(e))
   on<{ groupId: string; seq: number; requests: Message['requests'] }>('request_state', (e) =>

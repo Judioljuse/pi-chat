@@ -358,7 +358,7 @@ func (s *Server) fireAlarms() {
 				}
 				// Never interpolate editable task text into a commander wake.
 				var status string
-				err = tx.QueryRow(`SELECT t.status FROM tasks t JOIN members m ON m.group_id=t.group_id
+				err = tx.QueryRow(`SELECT t.status FROM live_tasks t JOIN members m ON m.group_id=t.group_id
 					JOIN principals p ON p.id=m.principal_id WHERE t.id=? AND t.group_id=? AND t.status<>'done'
 					AND m.principal_id=? AND p.disabled=0 AND p.deleted_at IS NULL AND p.id IN (t.created_by,t.assignee_id)`,
 					d.taskID, d.gid, d.agent).Scan(&status)
@@ -838,7 +838,7 @@ func (s *Server) createDecision(a *actor, r decisionReq) (obj, error) {
 			}
 		}
 		if taskID != "" {
-			if n, err := countInt(tx, `SELECT COUNT(*) FROM tasks WHERE id=? AND group_id=?`, taskID, gid); err != nil {
+			if n, err := countInt(tx, `SELECT COUNT(*) FROM live_tasks WHERE id=? AND group_id=?`, taskID, gid); err != nil {
 				return err
 			} else if n == 0 {
 				return badRequest("这个群里没有任务 %s", taskID)

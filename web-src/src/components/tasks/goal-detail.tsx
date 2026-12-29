@@ -11,7 +11,9 @@ import {
   TriangleAlert,
 } from 'lucide-react'
 import { api, errorText } from '@/lib/api'
-import { fmtTime } from '@/lib/format'
+import { ClearLine } from './task-clear'
+import { BlockTime } from './block-time'
+import { fmtDateTime, fmtTime } from '@/lib/format'
 import { t } from '@/lib/t'
 import { cn } from '@/lib/utils'
 import type { TaskRenderer } from './task-row'
@@ -20,8 +22,10 @@ import { eventLabel, eventText, parsePrefix } from '@/lib/workstream'
 import {
   attention,
   closed,
+  quiet,
   executionSummary,
   phaseLabels,
+  partBlocker,
   planPath,
   sourcePath,
   workTitle,
@@ -62,14 +66,14 @@ function Part({ part, goal, render }: { part: WorkPart; goal: string; render: Ta
   const cause = step?.reason && reason(step.reason)
   const text =
     task?.freezeReason ||
-    (task?.status === 'blocked' && task.blockedBy) ||
+    ((phase === 'blocked' || (task?.status === 'blocked' && !quiet(phase))) && partBlocker(part)) ||
     (depends.length ? t('等待 {items}', { items: depends.join(t('、')) }) : '') ||
     (cause && cause !== step?.reason && cause !== t(phaseLabels[phase]) ? cause : '') ||
     (['delegated', 'queued', 'pending', 'held', 'paused', 'cancelled', 'skipped'].includes(phase) ? '' : part.progress)
   const subtitle = [person || (step ? t('成员信息不可用') : t('未分配')), text && text !== part.title ? text : '']
     .filter(Boolean)
     .join(' · ')
-  const prefix = task && parsePrefix(task.title)?.segs.slice(1).join(' · ')
+  const prefix = task && !task.reading && parsePrefix(task.title)?.segs.slice(1).join(' · ')
   const Icon = child ? GitFork : attention(phase) ? TriangleAlert : phase === 'done' ? Check : phase === 'waiting' ? Clock3 : null
   return (
     <div className="relative" style={{ marginInlineStart: depth ? `min(${Math.min(depth, 3) * 18}px,10%)` : 0 }}>
@@ -87,6 +91,9 @@ function Part({ part, goal, render }: { part: WorkPart; goal: string; render: Ta
               {part.title}
             </span>
             <span className={cn('mt-0.5 block group-not-open/part:line-clamp-2', muted)}>{subtitle}</span>
+            {(phase === 'blocked' || (task?.status === 'blocked' && !quiet(phase))) && (
+              <BlockTime since={task?.blockedAt} exact />
+            )}
           </span>
           <PhaseTag phase={phase} />
           <ChevronDown className="size-3.5 shrink-0 text-muted-foreground group-open/part:rotate-180" />
@@ -180,7 +187,8 @@ function Deliveries({ goal }: { goal: WorkGoal }) {
         <div className="flex flex-wrap items-center gap-3 py-3 text-[13px]" key={task.id}>
           <FileCheck2 className="size-4 text-brand" />
           <div className="min-w-32 flex-1">
-            <p className="font-medium">{workTitle(task.title)}</p>
+            <p className="font-medium">{task.reading?.title || workTitle(task.title)}</p>
+            {!!task.reading?.delivery && <p className="text-body">{task.reading.delivery}</p>}
             <p className={muted}>
               {[
                 task.deliveredName,
@@ -210,7 +218,11 @@ export function GoalDetail({ goal: g, render }: { goal: WorkGoal; render: TaskRe
   const [tab, select] = useState('parts')
   const primary = g.roots[0]
   const jobs = executionSummary(g.plans)
-  const single = g.parts.length === 1 && g.kind === 'task'
+  const lineTask = g.line && g.tasks.find((x) => parsePrefix(x.title)?.segs[0] === g.line)
+  const single = g.parts.length === 1 && !g.plans.length
+  // A one-task line can still have two different names, e.g. "Weekly
+  // report" and "Check last week's expenses". Keep the action visible.
+  const inline = single && (!g.line || g.title === g.parts[0].title)
   const Icon = attention(g.phase) || g.phase === 'decision' ? TriangleAlert : g.phase === 'done' ? Check : Clock3
   const source =
     primary?.origin && primary.sourceSeq
@@ -227,13 +239,20 @@ export function GoalDetail({ goal: g, render }: { goal: WorkGoal; render: TaskRe
     >
       <div>
         <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-          <span className={muted}>{kindLabel(g)}</span>
-          <PhaseTag phase={g.phase} />
+          <span className={cn(muted, 'min-w-0 flex-1 truncate')}>
+            {kindLabel(g)}
+            {g.lineCaption && g.lineCaption !== g.title && <> · {g.lineCaption}</>}
+          </span>
+          <div className="flex items-center gap-2">
+            {g.line && lineTask && <ClearLine line={g.line} groupId={lineTask.groupId} groupName={lineTask.groupName} />}
+            <PhaseTag phase={g.phase} />
+          </div>
         </div>
         <h2 className="text-[21px] leading-snug font-semibold tracking-tight @min-[460px]:text-[24px]">{g.title}</h2>
         <div className={cn(muted, 'mt-3 flex flex-wrap items-center gap-x-3 gap-y-1')}>
           {g.lead && <span>{t('{name} 负责', { name: g.lead })}</span>}
-          <span>{t('更新于 {time}', { time: fmtTime(g.updated) })}</span>
+          {!!g.created && <span>{t('{time} 创建', { time: fmtDateTime(g.created) })}</span>}
+          {!!g.updated && <span>{t('{time} 更新', { time: fmtDateTime(g.updated) })}</span>}
           {source && (
             <a className={link} href={source}>
               {t('原始指令')}
@@ -251,6 +270,11 @@ export function GoalDetail({ goal: g, render }: { goal: WorkGoal; render: TaskRe
         <Icon className={cn('mt-0.5 size-4.5 shrink-0', attention(g.phase) ? 'text-mention-me' : 'text-brand')} />
         <div className="min-w-0 space-y-1">
           <p className="text-sm leading-[1.55] font-medium">{g.summary}</p>
+          {g.interruption && (
+            <div>
+              <BlockTime since={g.interruption.since} exact />
+            </div>
+          )}
           {!!g.check && !closed(g.phase) && <p className={muted}>{t('下次检查 {time}', { time: fmtTime(g.check) })}</p>}
           {(g.phase === 'paused' || g.phase === 'cancelled') && (
             <p className={muted}>{jobs || t('已开始的外部作业可能仍在运行。')}</p>
@@ -290,7 +314,7 @@ export function GoalDetail({ goal: g, render }: { goal: WorkGoal; render: TaskRe
                 </a>
               ) : null,
             )}
-          {single ? (
+          {inline ? (
             <ul>{render(g.tasks[0], { text: g.summary, personId: g.tasks[0].assignee?.id, goal: g.title })}</ul>
           ) : (
             g.parts.map((part) => <Part key={part.key} part={part} goal={g.title} render={render} />)

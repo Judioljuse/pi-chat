@@ -15,13 +15,16 @@ import {
 } from '@/components/motion/dropdown-menu'
 import { PrincipalAvatar } from '@/components/pichat/avatar'
 import { memberName } from '@/components/chat/util'
-import { fmtShort, fmtTime } from '@/lib/format'
+import { taskBlocker } from '@/lib/workstream'
+import { BlockTime } from './block-time'
+import { ReadingDetails } from './task-reading'
+import { fmtShort, fmtDateTime, fmtTime } from '@/lib/format'
 import { fail, updateTask } from '@/lib/store'
 import { RISK_LABEL, STATUS_LABEL, TASK_STATUSES, type Task, type TaskStatus } from '@/lib/tasks'
 import type { Member } from '@/lib/types'
 import { cn } from '@/lib/utils'
 import { t } from '@/lib/t'
-import { goalPath, planPath, phaseLabels, readableProgress, type Phase } from '@/lib/work-goals'
+import { goalPath, planPath, phaseLabels, quiet, readableProgress, type Phase } from '@/lib/work-goals'
 
 const CHIP: Record<TaskStatus, string> = {
   doing: 'bg-brand-light text-brand',
@@ -38,12 +41,15 @@ const DOT: Record<TaskStatus, string> = {
 }
 
 /** Status chip that opens a status menu. */
-function StatusMenu({ task, disabled, phase }: { task: Task; disabled?: boolean; phase?: Phase }) {
+function StatusMenu({ task, disabled, phase, onBlock }: { task: Task; disabled?: boolean; phase?: Phase; onBlock: () => void }) {
   const set = (v: string) => {
     if (v === task.status) return
+    if (v === 'blocked') return onBlock()
     updateTask(task, { status: v }).catch(fail)
   }
-  const label = disabled && phase ? t(phaseLabels[phase]) : t(STATUS_LABEL[task.status])
+  const display = (disabled && phase) || task.historyHint || task.reading?.category
+  const label = display ? t(phaseLabels[display]) : t(STATUS_LABEL[task.status])
+  const quietCard = !!display && quiet(display)
   const chip = (
     <button
       type="button"
@@ -51,10 +57,10 @@ function StatusMenu({ task, disabled, phase }: { task: Task; disabled?: boolean;
       aria-label={disabled ? label : t('状态：{status}，点击修改', { status: t(STATUS_LABEL[task.status]) })}
       className={cn(
         'inline-flex h-5 shrink-0 items-center gap-1 rounded-chip px-1.5 text-[11.5px] leading-none font-medium whitespace-nowrap transition-opacity hover:opacity-80 disabled:cursor-default disabled:hover:opacity-100',
-        CHIP[task.status],
+        quietCard ? CHIP.todo : CHIP[task.status],
       )}
     >
-      <span className={cn('size-1.5 rounded-full', DOT[task.status])} />
+      <span className={cn('size-1.5 rounded-full', quietCard ? DOT.todo : DOT[task.status])} />
       {label}
     </button>
   )
@@ -96,7 +102,7 @@ export interface TaskRowProps {
   header?: TaskHeader
   phase?: Phase
   onJump: (task: Task) => void
-  onEdit: (task: Task) => void
+  onEdit: (task: Task, block?: boolean) => void
   onDelete: (task: Task) => void
   onGroup?: (task: Task) => void
   /** Called when the actions menu opens (the board loads the group's members then). */
@@ -127,18 +133,33 @@ export function TaskRow({
     updateTask(task, { assigneeId: next }).catch(fail)
   }
   const who = task.updatedBy?.name
-  const progress = readableProgress(task.progress || '')
+  const reading = task.reading
+  const quietCard = task.historyHint && quiet(task.historyHint)
+  const blocker = task.status === 'blocked' && !quietCard ? taskBlocker(task) || t('未记录受阻原因') : ''
+  const progress = reading?.progress || readableProgress(task.progress || '')
+  const brief =
+    reading &&
+    !open &&
+    !header &&
+    !blocker &&
+    (reading.delivery ||
+      reading.progress ||
+      (task.status === 'done'
+        ? task.deliverySeq
+          ? t('已完成，可查看交付原文')
+          : t('已标记完成，缺少可核实的结果。')
+        : reading.next || reading.description))
   const readOnlyStatus = !!task.freezeReason || !!task.swarmId
-  const shown = (text: string) => !!text && (header?.text === text || header?.text.endsWith(' · ' + text))
+  const shown = (text: string) => !!text && (header?.text === text || header?.text.endsWith(text))
   const extraProgress = task.progress !== progress || (!shown(progress) && (progress.length > 48 || task.status === 'done'))
-  const hasDetails = !!(task.note || (task.progress && extraProgress))
-  const visibleProgress = open && extraProgress ? task.progress : shown(progress) ? '' : progress
+  const hasDetails = !!(reading || task.historyHint || task.note || (task.progress && extraProgress))
+  const visibleProgress = reading ? '' : open && extraProgress ? task.progress : shown(progress) || quietCard ? '' : progress
   return (
     <li className="group/task rounded-control px-2 py-1.5 hover:bg-accent/60">
       <div className="flex min-w-0 items-start gap-2">
         {(!header || !readOnlyStatus) && (
           <span className="pt-px">
-            <StatusMenu task={task} phase={phase} disabled={readOnlyStatus} />
+            <StatusMenu task={task} phase={phase} disabled={readOnlyStatus} onBlock={() => onEdit(task, true)} />
           </span>
         )}
         <div className="min-w-0 flex-1">
@@ -157,7 +178,7 @@ export function TaskRow({
               {header ? (
                 hasDetails && <span className="text-xs text-brand">{t('原始说明')}</span>
               ) : (
-                <span className="min-w-0 flex-1">{task.title}</span>
+                <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{reading?.title || task.title}</span>
               )}
               {task.risk && (
                 <span
@@ -189,21 +210,39 @@ export function TaskRow({
                 ))}
             </button>
           )}
-          {task.goal && task.goal !== header?.goal && (
+          {brief && <p className="mt-1 line-clamp-2 text-[12.5px] leading-5 text-body [overflow-wrap:anywhere]">{brief}</p>}
+          {reading && (header || open) && (
+            <ReadingDetails
+              reading={reading}
+              submitted={task.status !== 'done'}
+              omit={[
+                ...(!header ? [blocker] : []),
+                ...[reading.progress, reading.description, reading.delivery, reading.blocker, reading.next].filter(
+                  (x): x is string => !!x && !!shown(x),
+                ),
+              ]}
+            />
+          )}
+          {!reading && task.goal && task.goal !== header?.goal && (
             <p className="mt-1 text-[12.5px] break-words text-body">{t('目标 · {goal}', { goal: task.goal })}</p>
           )}
           {task.freezeReason && !shown(task.freezeReason) && (
             <p className="mt-1 text-xs break-words text-destructive">{t('已冻结 · {reason}', { reason: task.freezeReason })}</p>
           )}
-          {task.independentReview && (
-            <p className="mt-1 text-xs text-muted-foreground">
-              {task.reviewedBy ? t('已独立审核') : task.deliverySeq ? t('待独立审核') : t('待关联交付')}
-            </p>
+          {task.independentReview &&
+            !!(task.reviewedBy || task.deliverySeq || (!quietCard && task.status !== 'done' && task.status !== 'blocked')) && (
+              <p className="mt-1 text-xs text-muted-foreground">
+                {task.reviewedBy ? t('已独立审核') : task.deliverySeq ? t('待独立审核') : t('待关联交付')}
+              </p>
+            )}
+          {blocker && !header && (
+            <div className="mt-1 space-y-0.5 text-[12.5px] leading-5 [overflow-wrap:anywhere]">
+              <BlockTime since={task.blockedAt} exact />
+              <p className="text-body">{blocker}</p>
+            </div>
           )}
-          {task.status === 'blocked' && task.blockedBy && (!shown(task.blockedBy) || (task.blockCount || 1) > 1) && (
-            <p className="mt-0.5 text-[12.5px] leading-5 break-words text-body">
-              {t('受阻 {n} 次 · {reason}', { n: task.blockCount || 1, reason: task.blockedBy })}
-            </p>
+          {!quietCard && (task.blockCount || 0) > 1 && task.status === 'blocked' && (
+            <p className="text-xs text-mention-me">{t('同一原因已反馈 {n} 次', { n: task.blockCount || 0 })}</p>
           )}
           {!!task.nextCheckAt && task.nextCheckAt > Date.now() && task.status !== 'done' && (
             <p className="mt-0.5 text-[12px] text-muted-foreground tabular-nums">
@@ -251,7 +290,7 @@ export function TaskRow({
                   : t('更新于 {time}', { time: fmtTime(task.updatedAt) })
               }
             >
-              {fmtShort(task.updatedAt)}
+              {t('{time} 更新', { time: fmtDateTime(task.updatedAt) })}
             </span>
             {!header && (
               <a className="font-medium text-brand hover:underline" href={goalPath(task.id)}>
@@ -292,13 +331,35 @@ export function TaskRow({
               </button>
             )}
           </div>
-          {open && task.note && (
+          {open && task.historyHint && (
+            <p className="text-xs text-muted-foreground">{t('原始状态为{status}', { status: t(STATUS_LABEL[task.status]) })}</p>
+          )}
+          {open && quietCard && task.status === 'blocked' && <BlockTime since={task.blockedAt} exact />}
+          {open && !reading && !!task.blockedBy && task.blockedBy !== blocker && task.status === 'blocked' && (
+            <p className="text-xs text-muted-foreground [overflow-wrap:anywhere]">{task.blockedBy}</p>
+          )}
+          {open && reading && (
+            <details
+              open={header ? true : undefined}
+              className="mt-1.5 space-y-1 rounded-control bg-accent/70 px-2.5 py-2 text-[12.5px] leading-relaxed text-body [overflow-wrap:anywhere]"
+            >
+              <summary className={cn('cursor-pointer text-xs text-muted-foreground', header && 'hidden')}>
+                {t('原始说明')}
+              </summary>
+              <p className="font-medium">{task.title}</p>
+              {task.goal && <p>{task.goal}</p>}
+              {task.note && <p className="whitespace-pre-wrap">{task.note}</p>}
+              {task.progress && <p>{task.progress}</p>}
+              {task.status === 'blocked' && task.blockedBy && <p>{task.blockedBy}</p>}
+            </details>
+          )}
+          {open && !reading && task.note && (
             <p className="mt-1.5 rounded-control bg-accent/70 px-2.5 py-2 text-[12.5px] leading-relaxed break-words whitespace-pre-wrap text-body">
               {task.note}
             </p>
           )}
         </div>
-        {!task.swarmId && (
+        {(!task.swarmId || (!__PICHAT_DEMO__ && (canDelete || onMenu))) && (
           <DropdownMenu onOpenChange={(o) => o && onMenu?.(task)}>
             <DropdownMenuTrigger>
               <button
@@ -310,42 +371,49 @@ export function TaskRow({
               </button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="min-w-44">
-              <DropdownMenuItem onSelect={() => onEdit(task)}>
-                <Pencil />
-                {t('编辑')}
-              </DropdownMenuItem>
-              <DropdownMenuSub>
-                <DropdownMenuSubTrigger>
-                  <UserRound />
-                  {t('重新指派')}
-                </DropdownMenuSubTrigger>
-                <DropdownMenuSubContent className="max-h-72 min-w-44 overflow-y-auto">
-                  {members ? (
-                    <DropdownMenuRadioGroup value={a?.id ?? ''} onValueChange={reassign}>
-                      {members.map((m) => (
-                        <DropdownMenuRadioItem key={m.id} value={m.id} closeOnSelect textValue={memberName(m)}>
-                          <PrincipalAvatar id={m.id} name={memberName(m)} kind={m.kind} platform={m.platform} size="xs" />
-                          <span className="min-w-0 truncate">
-                            {memberName(m)}
-                            {m.id === meId ? t('（我）') : ''}
-                          </span>
-                        </DropdownMenuRadioItem>
-                      ))}
-                      <DropdownMenuRadioItem value="" closeOnSelect>
-                        {t('不指派')}
-                      </DropdownMenuRadioItem>
-                    </DropdownMenuRadioGroup>
-                  ) : (
-                    <DropdownMenuLabel>{t('加载成员中…')}</DropdownMenuLabel>
-                  )}
-                </DropdownMenuSubContent>
-              </DropdownMenuSub>
-              {canDelete && !task.freezeReason && (
+              {!task.swarmId && (
                 <>
-                  <DropdownMenuSeparator />
+                  <DropdownMenuItem onSelect={() => onEdit(task)}>
+                    <Pencil />
+                    {t('编辑')}
+                  </DropdownMenuItem>
+                  <DropdownMenuSub>
+                    <DropdownMenuSubTrigger>
+                      <UserRound />
+                      {t('重新指派')}
+                    </DropdownMenuSubTrigger>
+                    <DropdownMenuSubContent className="max-h-72 min-w-44 overflow-y-auto">
+                      {members ? (
+                        <DropdownMenuRadioGroup value={a?.id ?? ''} onValueChange={reassign}>
+                          {members.map((m) => (
+                            <DropdownMenuRadioItem key={m.id} value={m.id} closeOnSelect textValue={memberName(m)}>
+                              <PrincipalAvatar id={m.id} name={memberName(m)} kind={m.kind} platform={m.platform} size="xs" />
+                              <span className="min-w-0 truncate">
+                                {memberName(m)}
+                                {m.id === meId ? t('（我）') : ''}
+                              </span>
+                            </DropdownMenuRadioItem>
+                          ))}
+                          <DropdownMenuRadioItem value="" closeOnSelect>
+                            {t('不指派')}
+                          </DropdownMenuRadioItem>
+                        </DropdownMenuRadioGroup>
+                      ) : (
+                        <DropdownMenuLabel>{t('加载成员中…')}</DropdownMenuLabel>
+                      )}
+                    </DropdownMenuSubContent>
+                  </DropdownMenuSub>
+                </>
+              )}
+              {task.swarmId && !canDelete && (
+                <DropdownMenuLabel>{members ? t('仅管理员或创建者可清除') : t('加载成员中…')}</DropdownMenuLabel>
+              )}
+              {canDelete && !__PICHAT_DEMO__ && (
+                <>
+                  {!task.swarmId && <DropdownMenuSeparator />}
                   <DropdownMenuItem tone="destructive" onSelect={() => onDelete(task)}>
                     <Trash2 />
-                    {t('删除')}
+                    {t('清除任务')}
                   </DropdownMenuItem>
                 </>
               )}

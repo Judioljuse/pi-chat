@@ -18,6 +18,7 @@ type workPlan struct {
 	Origin    string            `json:"origin,omitempty"`
 	Source    int64             `json:"sourceSeq,omitempty"`
 	State     string            `json:"state"`
+	Created   int64             `json:"createdAt"`
 	Updated   int64             `json:"updatedAt"`
 	Goal      string            `json:"goal"`
 	Steps     []*swarmStep      `json:"steps"`
@@ -67,7 +68,7 @@ func (s *Server) getWorkOverview(c *ctx) (any, error) {
 		from = `WITH RECURSIVE source(seq) AS (
    SELECT seq FROM messages WHERE group_id=?2 AND seq IN (SELECT value FROM json_each(?3)) AND recalled_at IS NULL
   ), bound(id) AS (
-   SELECT id FROM tasks WHERE group_id=?2 AND source_seq IN source
+   SELECT id FROM live_tasks WHERE group_id=?2 AND source_seq IN source
    UNION SELECT task_id FROM task_origins WHERE group_id=?2 AND seq IN source
   ), linked(id) AS (
    SELECT id FROM swarm_runs WHERE origin=?2 AND source_seq>0 AND source_seq IN source
@@ -84,7 +85,11 @@ func (s *Server) getWorkOverview(c *ctx) (any, error) {
 	rows, err := tx.Query(from+`SELECT r.plan, EXISTS(SELECT 1 FROM messages m JOIN members v ON v.group_id=m.group_id
    WHERE m.group_id=r.origin AND m.seq=r.source_seq AND v.principal_id=?1 AND m.recalled_at IS NULL)
    FROM swarm_runs r JOIN members u ON u.group_id=r.group_id AND u.principal_id=?1
-   WHERE json_extract(r.plan,'$.owner')=?1`+planFilter+`
+   WHERE json_extract(r.plan,'$.owner')=?1
+   AND NOT (r.state IN ('completed','cancelled')
+     AND EXISTS(SELECT 1 FROM swarm_links l JOIN task_trash b ON b.task_id=l.task_id WHERE l.run_id=r.id)
+     AND NOT EXISTS(SELECT 1 FROM swarm_links l JOIN live_tasks t ON t.id=l.task_id WHERE l.run_id=r.id AND l.archived=0))
+   `+planFilter+`
    ORDER BY r.state IN ('running','paused') DESC,r.updated_at DESC,r.id LIMIT `+strconv.Itoa(workPlanLimit+1), args...)
 	if err != nil {
 		return nil, err
@@ -155,6 +160,21 @@ func (s *Server) getWorkOverview(c *ctx) (any, error) {
 }
 
 func fillWorkPlans(tx *sql.Tx, plans map[string]*workPlan, ids []string, dispatch map[string]string, user string) error {
+	// Retain the underlying plan and receipts in the Swarm audit. A removed
+	// task must not reappear as a step with no card in the human overview.
+	removed, err := scanStrings(tx.Query(`SELECT b.task_id FROM task_trash b JOIN swarm_links l ON l.task_id=b.task_id WHERE l.run_id IN (SELECT value FROM json_each(?))`, mustJSON(ids)))
+	if err != nil {
+		return err
+	}
+	if len(removed) > 0 {
+		set := map[string]bool{}
+		for _, id := range removed {
+			set[id] = true
+		}
+		for _, p := range plans {
+			p.Steps = slices.DeleteFunc(p.Steps, func(v *swarmStep) bool { return set[v.Task] })
+		}
+	}
 	// Trim the projection, including parent and child pointers across a revoked
 	// workspace. A retired child is history, not the current assignment.
 	for _, p := range plans {

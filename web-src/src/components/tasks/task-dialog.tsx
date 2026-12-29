@@ -31,7 +31,7 @@ import type { Member } from '@/lib/types'
 import { t } from '@/lib/t'
 
 /** What the dialog edits: a new task (optionally prefilled from a message) or an existing one. */
-export type TaskDraft = { mode: 'new'; gid: string; title?: string; sourceSeq?: number | null } | { mode: 'edit'; task: Task }
+export type TaskDraft = { mode: 'new'; gid: string; title?: string; sourceSeq?: number | null } | { mode: 'edit'; task: Task; block?:boolean }
 
 const NONE = '__none'
 const ProjectFiles = lazy(() => import('./project-files').then(m => ({ default: m.ProjectFiles })))
@@ -54,6 +54,7 @@ export function TaskDialog({
   const [title, setTitle] = useState('')
   const [note, setNote] = useState('')
   const [assignee, setAssignee] = useState(NONE)
+  const [blockedBy,setBlockedBy]=useState('')
   const [status, setStatus] = useState<TaskStatus>('todo')
   const [busy, setBusy] = useState(false)
   const [goal, setGoal] = useState('')
@@ -89,13 +90,15 @@ export function TaskDialog({
       setTitle(draft.title ?? '')
       setNote('')
       setAssignee(meId || NONE)
+      setBlockedBy('')
       setStatus('todo')
     } else {
       const t = draft.task
       setTitle(t.title)
       setNote(t.note)
       setAssignee(t.assignee?.id ?? NONE)
-      setStatus(t.status)
+      setBlockedBy(t.status==='blocked'?t.blockedBy || '':'')
+      setStatus(draft.block?'blocked':t.status)
     }
     setBusy(false)
   }, [draft, meId, task])
@@ -107,7 +110,7 @@ export function TaskDialog({
 
   const clean = title.replace(/\s+/g, ' ').trim()
   const dirty = task && (clean !== task.title || goal.trim() !== (task.goal ?? '') || risk !== task.risk ||
-    note.trim() !== task.note.trim() || status !== task.status || (assignee === NONE ? null : assignee) !== (task.assignee?.id ?? null) ||
+    note.trim() !== task.note.trim() || status !== task.status || (status==='blocked' && blockedBy.trim()!==(task.blockedBy||'')) || (assignee === NONE ? null : assignee) !== (task.assignee?.id ?? null) ||
     (Number(delivery) || 0) !== (task.deliverySeq || 0) || review !== !!task.independentReview ||
     (review ? reviewer : '') !== (task.reviewerId || '') || lead !== (task.leadId || ''))
   // Compare the draft, not the enforced review policy: older cards may predate that policy.
@@ -174,6 +177,7 @@ export function TaskDialog({
           note: note.trim() || undefined,
           assigneeId: assigneeId ?? undefined,
           status,
+          blockedBy:status==='blocked'?blockedBy.trim():undefined,
           sourceSeq: draft.sourceSeq || undefined,
           dependsOn: depValue,
         })
@@ -190,6 +194,7 @@ export function TaskDialog({
         if (note.trim() !== t.note.trim()) patch.note = note.trim()
         if (assigneeId !== (t.assignee?.id ?? null)) patch.assigneeId = assigneeId
         if (status !== t.status) patch.status = status
+        if(status==='blocked' && blockedBy.trim()!==(t.status==='blocked'?t.blockedBy || '':''))patch.blockedBy=blockedBy.trim()
         if (Object.keys(patch).length) await updateTask(t, patch)
       }
       onClose()
@@ -256,6 +261,10 @@ export function TaskDialog({
                   </Select>
                 </div>
               </div>
+              {status==='blocked' && <div className="grid gap-1.5">
+                <Label htmlFor="task-reason">{t('受阻原因')}</Label>
+                <Input id="task-reason" required={task?.status!=='blocked'} maxLength={200} value={blockedBy} onChange={e=>setBlockedBy(e.target.value)} placeholder={t('缺什么，谁能补上？例如，等财务补发十二月账单。')}/>
+              </div>}
             </>}
             {(draft?.mode === 'new' || editingDeps) && (
               <div className="grid gap-1.5">
@@ -385,7 +394,7 @@ export function TaskDialog({
             <Button type="button" variant="ghost" disabled={busy} onClick={onClose}>
               {t('取消')}
             </Button>
-            <Button type="submit" disabled={(!editingDeps && !clean) || busy || !depsReady}>
+            <Button type="submit" disabled={(!editingDeps && (!clean || (status==='blocked' && task?.status!=='blocked' && !blockedBy.trim()))) || busy || !depsReady}>
               {draft?.mode === 'edit' ? t('保存') : t('创建')}
             </Button>
           </DialogFooter>

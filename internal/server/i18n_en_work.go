@@ -5,6 +5,12 @@ import "pichat/internal/i18n"
 // English versions of server text (work area), keyed by the Chinese format string.
 func init() {
 	i18n.Add(map[string]string{
+		"请选择与当前账号匹配的 PiChat 整理稿": "Choose a PiChat task draft for this account.",
+		"请用 blockedBy 写明缺什么或哪一步失败，不能只写编号或代号。例行值守、取消和移交请记入进度。": "Explain the missing input or failed step in blockedBy. An ID or code alone is insufficient. Record routine monitoring, cancellations and handoffs in progress.",
+		"交付消息已撤回，需要重新提交":                     "The delivery message was withdrawn. A new submission is needed.",
+		"任务或权限有变化，请重新核对清单":                   "Tasks or permissions changed. Review the list again.",
+		"请先恢复这些任务依赖的前置任务":                    "Restore these tasks’ prerequisites first.",
+		"请选择自己在线且支持整理的 Agent 和模型":            "Choose one of your online agents and a model that supports task cleanup.",
 		"必须提供 dependsOn；无前置任务请传 []":          "Provide dependsOn; use [] for a task with no predecessors",
 		"前置任务最多 %d 个":                        "At most %d predecessors are allowed",
 		"reviewOf 和 reworkOf 不能同时设置":         "Cannot set both reviewOf and reworkOf",

@@ -5,7 +5,9 @@ import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sh
 import { activityText } from '@/lib/activity'
 import { copy } from '@/lib/format'
 import { dayLabel, type TimelineEvent, type TimelinePerson } from '@/lib/timeline'
-import { STATUS_LABEL, type TaskStatus } from '@/lib/tasks'
+import { displayStatus } from '@/lib/work-goals'
+import { ReadingDetails } from '@/components/tasks/task-reading'
+import { quietHistory, STATUS_LABEL, type TaskStatus } from '@/lib/tasks'
 import {
   currentStep,
   dispatchOf,
@@ -186,12 +188,12 @@ export function StepNode({ step, selected, onSelect, ctx }: { step: Step; select
         </span>
       )}
       <span className="flex min-w-0 items-center gap-1.5">
-        <span className={cn('size-1.5 shrink-0 rounded-full', DOT[status])} aria-hidden="true" />
-        <span className="min-w-0 truncate text-[12.5px] font-medium text-foreground">{step.name}</span>
+        <span className={cn('size-1.5 shrink-0 rounded-full', DOT[quietHistory(step.current.historyHint) ? 'todo' : status])} aria-hidden="true" />
+        <span className="min-w-0 truncate text-[12.5px] font-medium text-foreground">{step.current.reading?.title || step.name}</span>
       </span>
       <span className="flex min-w-0 flex-wrap gap-x-1.5 text-[11.5px] text-muted-foreground">
         <span className="truncate">{step.current.assignee?.name ?? t('未指派')}</span>
-        <span>· {t(STATUS_LABEL[status])}</span>
+        <span>· {displayStatus(step.current)}</span>
         <span className="tabular-nums">· {(({ key, d }) => t(key, { d }))(stepAge(step))}</span>
       </span>
       <span className="flex min-w-0 flex-col gap-0.5">
@@ -219,7 +221,7 @@ function StepDetail({
   onJump: (gid: string, seq: number) => void
 }) {
   const cur = step.current
-  const rest = parsePrefix(cur.title)?.rest ?? cur.title
+  const rest = cur.reading?.title || parsePrefix(cur.title)?.rest || cur.title
   const progress = parseProgress(cur.progress)
   const notes = parseNoteSections(cur.note)
   const dispatch = dispatchOf(cur)
@@ -240,7 +242,7 @@ function StepDetail({
         <span className="text-[13px] font-medium break-words text-foreground">{rest}</span>
         <span className="flex flex-wrap gap-x-2 text-[11.5px] text-muted-foreground">
           <span>{cur.assignee?.name ?? t('未指派')}</span>
-          <span>· {t(STATUS_LABEL[cur.status])}</span>
+          <span>· {displayStatus(cur)}</span>
           {step.round > 1 && <span>· {t('第 {n} 轮', { n: step.round })}</span>}
           {step.rejects > 0 && <span>· {t('打回 {n}', { n: step.rejects })}</span>}
           <span className="tabular-nums">
@@ -262,25 +264,30 @@ function StepDetail({
       {!!cur.deliverySeq && <button type="button" className="text-left text-xs text-brand hover:underline" onClick={() => onJump(cur.groupId, cur.deliverySeq!)}>
         {t('交付 #{n} · {name}', { n: cur.deliverySeq, name: cur.deliveredName || cur.deliveredBy || '' })}
       </button>}
-      <p className="text-[12.5px] whitespace-pre-wrap text-body">
-        {progress.health && <span className="mr-1 text-muted-foreground">{t(HEALTH_LABEL[progress.health])}</span>}
-        {progress.text || t('没有写进展')}
-      </p>
-      {sections.map(([label, body, mono]) =>
-        body ? (
-          <div key={label} className="flex flex-col gap-0.5 border-t border-border pt-1.5">
-            <span className="flex items-center gap-1 text-[11.5px] font-medium text-muted-foreground">
-              {label}
-              {mono && (
-                <button type="button" onClick={() => copy(body)} className="text-brand hover:underline" aria-label={t('复制')}>
-                  <Copy className="size-3" />
-                </button>
-              )}
-            </span>
-            <span className={cn('text-[12.5px] break-words whitespace-pre-wrap text-body', mono && 'font-mono text-[12px]')}>{body}</span>
-          </div>
-        ) : null,
-      )}
+      {cur.reading && <ReadingDetails reading={cur.reading} submitted={cur.status !== 'done'} />}
+      <details open={cur.reading ? undefined : true}>
+        <summary className={cn('cursor-pointer text-xs text-muted-foreground', !cur.reading && 'hidden')}>{t('原始说明')}</summary>
+        {cur.reading && <p className="text-xs text-muted-foreground [overflow-wrap:anywhere]">{cur.title}</p>}
+        <p className="text-[12.5px] whitespace-pre-wrap text-body">
+          {progress.health && <span className="mr-1 text-muted-foreground">{t(HEALTH_LABEL[progress.health])}</span>}
+          {progress.text || t('没有写进展')}
+        </p>
+        {sections.map(([label, body, mono]) =>
+          body ? (
+            <div key={label} className="flex flex-col gap-0.5 border-t border-border pt-1.5">
+              <span className="flex items-center gap-1 text-[11.5px] font-medium text-muted-foreground">
+                {label}
+                {mono && (
+                  <button type="button" onClick={() => copy(body)} className="text-brand hover:underline" aria-label={t('复制')}>
+                    <Copy className="size-3" />
+                  </button>
+                )}
+              </span>
+              <span className={cn('text-[12.5px] break-words whitespace-pre-wrap text-body', mono && 'font-mono text-[12px]')}>{body}</span>
+            </div>
+          ) : null,
+        )}
+      </details>
       {notes.records && (
         <Collapsible open={records} onOpenChange={setRecords}>
           <CollapsibleTrigger className="flex items-center gap-1 text-[11.5px] font-medium text-muted-foreground hover:text-foreground">

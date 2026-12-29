@@ -72,7 +72,7 @@ func (s *Server) getTimeline(c *ctx) (any, error) {
 		}
 		// Every cursor is read to the end and closed before the next query (read-pool deadlock, v1.0.3).
 		rows, err := s.db.R.Query(`SELECT e.task_id,e.group_id,e.at,e.actor_id,e.kind,e.status,e.assignee_id,e.title,e.detail,COALESCE(t.source_seq,0)
-			FROM task_events e LEFT JOIN tasks t ON t.id=e.task_id WHERE e.group_id IN `+in+` AND e.at>=? ORDER BY e.at LIMIT `+strconv.Itoa(maxTimelineEvents), args(from)...)
+			FROM task_events e LEFT JOIN live_tasks t ON t.id=e.task_id WHERE e.group_id IN `+in+` AND NOT EXISTS(SELECT 1 FROM task_trash b WHERE b.task_id=e.task_id) AND e.at>=? ORDER BY e.at LIMIT `+strconv.Itoa(maxTimelineEvents), args(from)...)
 		if err != nil {
 			return nil, err
 		}
@@ -92,7 +92,7 @@ func (s *Server) getTimeline(c *ctx) (any, error) {
 		rows.Close()
 		// Tasks from before v1.1.0 have no events: their creation and completion times only.
 		rows, err = s.db.R.Query(`SELECT t.id,t.group_id,t.created_at,t.created_by,t.updated_by,t.status,COALESCE(t.assignee_id,''),t.title,COALESCE(t.done_at,0),COALESCE(t.source_seq,0)
-			FROM tasks t WHERE t.group_id IN `+in+` AND (t.created_at>=? OR t.done_at>=?) AND NOT EXISTS (SELECT 1 FROM task_events e WHERE e.task_id=t.id)`, args(from, from)...)
+			FROM live_tasks t WHERE t.group_id IN `+in+` AND (t.created_at>=? OR t.done_at>=?) AND NOT EXISTS (SELECT 1 FROM task_events e WHERE e.task_id=t.id)`, args(from, from)...)
 		if err != nil {
 			return nil, err
 		}
@@ -231,7 +231,7 @@ const maxTimelineTasks = 800
 func (s *Server) taskSpans(in string, args func(...any) []any, from int64, evs []tlEvent) ([]tlSpan, error) {
 	var out []tlSpan
 	rows, err := s.db.R.Query(`SELECT t.id,t.group_id,t.title,t.status,COALESCE(t.assignee_id,''),t.risk,t.created_at,COALESCE(t.done_at,0),COALESCE(t.source_seq,0),t.review_rounds
-		FROM tasks t WHERE t.group_id IN `+in+` AND (t.done_at IS NULL OR t.done_at>=?) ORDER BY t.created_at DESC LIMIT `+strconv.Itoa(maxTimelineTasks), args(from)...)
+		FROM live_tasks t WHERE t.group_id IN `+in+` AND (t.done_at IS NULL OR t.done_at>=?) ORDER BY t.created_at DESC LIMIT `+strconv.Itoa(maxTimelineTasks), args(from)...)
 	if err != nil {
 		return nil, err
 	}

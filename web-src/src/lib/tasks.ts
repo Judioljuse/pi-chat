@@ -9,7 +9,42 @@ export interface TaskPerson {
   kind?: 'human' | 'agent'
 }
 
+/** Presentation for the current viewer only. Never submit this instead of raw fields. */
+const comparisonKinds = ['checkReceipt', 'dependency', 'review', 'handoff', 'duplicate', 'superseded', 'conflict', 'followup'] as const
+export type TaskComparison = {
+  kind: (typeof comparisonKinds)[number]
+  title: string
+  summary?: string
+  quote?: string
+  verifiedLink?: boolean
+}
+export interface TaskReading {
+  related?: TaskComparison
+  topic?: string
+  next?: string
+  category?: HistoryHint
+  title: string
+  line?: string
+  background?: string
+  description?: string
+  progress?: string
+  blocker?: string
+  delivery?: string
+}
+
+const historyHints = [
+  'closedRecord', 'watch', 'historical', 'handoff', 'deferred', 'rework', 'review', 'prior', 'access', 'evidence', 'verify',
+] as const
+export type HistoryHint = (typeof historyHints)[number]
+const hintOf = (x: unknown) => historyHints.find((h) => h === x)
+export const quietHistory = (phase?: string) =>
+  phase === 'watch' || phase === 'historical' || phase === 'handoff' || phase === 'deferred'
+export const idleForWeek = (at: number | undefined, now: number) => !!at && now - at >= 7 * 86400000
+
 export interface Task {
+  historyHint?: HistoryHint
+  reading?: TaskReading
+  blockedAt?: number
   id: string
   swarmId?: string
   swarmStep?: string
@@ -95,6 +130,15 @@ function dependsOn(raw: unknown): string[] | undefined {
   return out
 }
 
+function comparison(v: unknown): TaskComparison | undefined {
+  if (!v || typeof v !== 'object') return
+  const raw = v as Record<string, unknown>
+  const kind = comparisonKinds.find((x) => raw.kind === x)
+  const title = str(raw.title)
+  if (!kind || !title) return
+  return { kind, title, summary: str(raw.summary), quote: str(raw.quote), verifiedLink: raw.verifiedLink === true }
+}
+
 /** Normalizes a task from the API or an SSE event; null when it has no id. */
 export function normalizeTask(raw: unknown): Task | null {
   if (!raw || typeof raw !== 'object') return null
@@ -103,6 +147,7 @@ export function normalizeTask(raw: unknown): Task | null {
   if (!id) return null
   const status = (TASK_STATUSES as string[]).includes(str(r.status)) ? (r.status as TaskStatus) : 'todo'
   const seq = num(r.sourceSeq)
+  const reading = r.reading as Record<string, unknown> | undefined
   const origin = r.origin as Record<string, unknown> | undefined
   const originGroup = str(origin?.groupId), originSeq = num(origin?.seq)
   return {
@@ -125,6 +170,25 @@ export function normalizeTask(raw: unknown): Task | null {
     reviewRounds: num(r.reviewRounds),
     progress: str(r.progress),
     progressAt: num(r.progressAt),
+    blockedAt: status === 'blocked' ? num(r.blockedAt) : 0,
+    ...(reading && str(reading.title)
+      ? {
+          reading: {
+            topic: str(reading.topic),
+            ...(reading.related ? { related: comparison(reading.related) } : {}),
+            next: str(reading.next),
+            category: hintOf(reading.category),
+            title: str(reading.title),
+            line: str(reading.line),
+            background: str(reading.background),
+            description: str(reading.description),
+            progress: str(reading.progress),
+            blocker: status === 'blocked' ? str(reading.blocker) : '',
+            delivery: status === 'done' || num(r.deliverySeq) > 0 ? str(reading.delivery) : '',
+          },
+        }
+      : {}),
+    historyHint: hintOf(r.historyHint),
     blockedBy: str(r.blockedBy),
     blockCount: num(r.blockCount),
     nextCheckAt: num(r.nextCheckAt),
@@ -150,9 +214,18 @@ export function normalizeTasks(list: unknown): Task[] {
   return list.map(normalizeTask).filter((t): t is Task => !!t)
 }
 
-/** doing, blocked, todo, done; newest change first within a status. */
-export function sortTasks(list: Task[]): Task[] {
-  return [...list].sort((a, b) => STATUS_RANK[a.status] - STATUS_RANK[b.status] || b.updatedAt - a.updatedAt || a.id.localeCompare(b.id))
+/** Keep quiet history below actionable work, including in a blocked-only list. */
+export function sortTasks(list: Task[], now = Date.now()): Task[] {
+  const rank = (task: Task) => {
+    if (task.status === 'done') return 3
+    if (task.freezeReason || task.swarmId) return 0
+    if (quietHistory(task.historyHint)) return 2
+    return (task.nextCheckAt || 0) <= now && idleForWeek(task.updatedAt, now) ? 1 : 0
+  }
+  return [...list].sort(
+    (a, b) =>
+      rank(a) - rank(b) || STATUS_RANK[a.status] - STATUS_RANK[b.status] || b.updatedAt - a.updatedAt || a.id.localeCompare(b.id),
+  )
 }
 
 /** Insert or replace by id. */

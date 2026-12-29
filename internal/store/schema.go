@@ -900,4 +900,105 @@ CREATE INDEX ix_task_source ON tasks(group_id,source_seq) WHERE source_seq IS NO
 CREATE INDEX ix_origin_source ON task_origins(group_id,seq);
 CREATE INDEX ix_swarm_request ON swarm_runs(origin,source_seq) WHERE source_seq>0;
 CREATE INDEX ix_message_reply ON messages(group_id,reply_to,seq) WHERE reply_to IS NOT NULL;
+`,
+	// 56: Clock for the current interruption, reversible group cleanup and
+	// private, source-bound task summaries. Keep approval/evidence links intact.
+	`
+ALTER TABLE tasks ADD COLUMN blocked_at INTEGER NOT NULL DEFAULT 0;
+UPDATE tasks SET blocked_at=COALESCE((
+ SELECT e.at FROM task_events e
+ WHERE e.task_id=tasks.id AND e.status='blocked'
+ AND e.kind IN ('created','status','rejected','withdrawn')
+ AND e.id>COALESCE((SELECT max(p.id) FROM task_events p WHERE p.task_id=tasks.id AND p.status<>'' AND p.status<>'blocked'),0)
+ ORDER BY e.id LIMIT 1
+),0) WHERE status='blocked';
+CREATE TRIGGER task_block_start AFTER INSERT ON tasks WHEN NEW.status='blocked'
+BEGIN
+ UPDATE tasks SET blocked_at=NEW.created_at WHERE id=NEW.id;
+END;
+CREATE TRIGGER task_block_clock AFTER UPDATE OF status ON tasks WHEN OLD.status<>NEW.status
+BEGIN
+ UPDATE tasks SET blocked_at=CASE WHEN NEW.status='blocked' THEN NEW.updated_at ELSE 0 END WHERE id=NEW.id;
+END;
+
+CREATE TABLE task_trash (
+ task_id TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+ actor TEXT NOT NULL REFERENCES principals(id), batch TEXT NOT NULL,
+ label TEXT NOT NULL, removed_at INTEGER NOT NULL
+) STRICT;
+CREATE INDEX ix_task_trash_batch ON task_trash(actor,batch);
+CREATE VIEW live_tasks AS SELECT * FROM tasks t
+ WHERE NOT EXISTS(SELECT 1 FROM task_trash b WHERE b.task_id=t.id);
+
+CREATE TABLE task_readings (
+ user_id TEXT NOT NULL REFERENCES principals(id) ON DELETE CASCADE,
+ task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+ digest TEXT NOT NULL, content TEXT NOT NULL, job_id TEXT NOT NULL,
+ PRIMARY KEY(user_id,task_id)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX ix_task_readings_task ON task_readings(task_id);
+
+CREATE TABLE task_tidy (
+ id TEXT PRIMARY KEY, owner TEXT UNIQUE NOT NULL REFERENCES principals(id) ON DELETE CASCADE,
+ agent TEXT REFERENCES principals(id), epoch INTEGER NOT NULL, model TEXT NOT NULL,
+ instruction TEXT NOT NULL, lang TEXT NOT NULL, state TEXT NOT NULL,
+ created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, total INTEGER NOT NULL,
+ lease TEXT NOT NULL DEFAULT '', expires INTEGER NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT '',
+ applied INTEGER NOT NULL DEFAULT 0, removed INTEGER NOT NULL DEFAULT 0
+) STRICT;
+CREATE INDEX ix_task_tidy_agent ON task_tidy(agent,state);
+CREATE TABLE task_tidy_items (
+ job_id TEXT NOT NULL REFERENCES task_tidy(id) ON DELETE CASCADE,
+ pos INTEGER NOT NULL, task_id TEXT NOT NULL, digest TEXT NOT NULL,
+ state TEXT NOT NULL DEFAULT 'queued', content TEXT NOT NULL DEFAULT '',
+ reason TEXT NOT NULL DEFAULT '', attempts INTEGER NOT NULL DEFAULT 0,
+ PRIMARY KEY(job_id,pos), UNIQUE(job_id,task_id)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX ix_task_tidy_pick ON task_tidy_items(job_id,state,pos);
+CREATE INDEX ix_task_tidy_task ON task_tidy_items(task_id);
+-- Stop distributing a viewer's private backlog immediately on a handoff.
+-- Clearing the lease also prevents an earlier listener from submitting later.
+CREATE TRIGGER task_tidy_access AFTER UPDATE OF disabled,deleted_at,owner_id,successor_id,handoff_note_seq ON principals
+ WHEN NEW.disabled<>0 OR NEW.deleted_at IS NOT NULL OR NEW.successor_id IS NOT NULL OR
+  NEW.owner_id IS NOT OLD.owner_id OR NEW.handoff_note_seq IS NOT OLD.handoff_note_seq BEGIN
+ UPDATE task_tidy_items SET state='queued' WHERE state='active' AND job_id IN
+  (SELECT id FROM task_tidy WHERE (agent=OLD.id OR owner=OLD.id) AND state='running');
+ UPDATE task_tidy SET state='paused',error='unavailable',lease='',expires=0
+  WHERE (agent=OLD.id OR owner=OLD.id) AND state='running';
+END;
+-- Revoke personal summaries as well as outstanding previews on loss of access.
+CREATE TRIGGER task_reading_leave AFTER DELETE ON members BEGIN
+ DELETE FROM task_readings WHERE user_id=OLD.principal_id AND task_id IN
+  (SELECT id FROM tasks WHERE group_id=OLD.group_id);
+ UPDATE task_tidy_items SET state='skipped',content='',reason='' WHERE job_id IN
+  (SELECT id FROM task_tidy WHERE owner=OLD.principal_id) AND task_id IN
+  (SELECT id FROM tasks WHERE group_id=OLD.group_id);
+END;
+CREATE TRIGGER task_reading_recall AFTER UPDATE OF recalled_at ON messages
+ WHEN NEW.recalled_at IS NOT NULL AND OLD.recalled_at IS NULL BEGIN
+ DELETE FROM task_readings WHERE task_id IN
+  (SELECT id FROM tasks WHERE group_id=NEW.group_id AND (source_seq=NEW.seq OR delivery_seq=NEW.seq));
+ UPDATE task_tidy_items SET state='skipped',content='',reason='' WHERE task_id IN
+  (SELECT id FROM tasks WHERE group_id=NEW.group_id AND (source_seq=NEW.seq OR delivery_seq=NEW.seq));
+END;
+CREATE TRIGGER task_reading_delete AFTER DELETE ON tasks BEGIN
+ UPDATE task_tidy_items SET state='skipped',content='',reason='' WHERE task_id=OLD.id;
+END;
+`,
+	// 57: Same-room retrieval for the personal editor. Retain identifiers,
+	// not copied messages. A recall invalidates every summary that saw an
+	// excerpt, even when its own task was not the one linked to the message.
+	`
+ALTER TABLE task_tidy_items ADD COLUMN candidates TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE task_tidy_items ADD COLUMN sources TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE task_readings ADD COLUMN sources TEXT NOT NULL DEFAULT '[]';
+CREATE TRIGGER task_context_recall AFTER UPDATE OF recalled_at ON messages
+ WHEN NEW.recalled_at IS NOT NULL AND OLD.recalled_at IS NULL BEGIN
+ DELETE FROM task_readings WHERE sources<>'[]' AND EXISTS(
+  SELECT 1 FROM json_each(sources) s JOIN tasks t ON t.id=s.value
+  WHERE t.group_id=NEW.group_id AND (t.source_seq=NEW.seq OR t.delivery_seq=NEW.seq));
+ UPDATE task_tidy_items SET state='skipped',content='',reason='',sources='[]' WHERE sources<>'[]' AND EXISTS(
+  SELECT 1 FROM json_each(sources) s JOIN tasks t ON t.id=s.value
+  WHERE t.group_id=NEW.group_id AND (t.source_seq=NEW.seq OR t.delivery_seq=NEW.seq));
+END;
 `}

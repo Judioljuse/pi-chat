@@ -69,7 +69,7 @@ func validateDependencyEdit(tx *sql.Tx, t *taskRow, ids []string) error {
 	err := tx.QueryRow(`WITH RECURSIVE upstream(id) AS (
 		SELECT value FROM json_each(?)
 		UNION
-		SELECT edge.value FROM upstream u JOIN tasks parent ON parent.id=u.id
+		SELECT edge.value FROM upstream u JOIN live_tasks parent ON parent.id=u.id
 		JOIN json_each(parent.depends_on) edge WHERE parent.group_id=?
 	) SELECT EXISTS(SELECT 1 FROM upstream WHERE id=?)`, mustJSON(ids), t.GroupID, t.ID).Scan(&cycle)
 	if err != nil {
@@ -114,7 +114,7 @@ func (d *taskDependencies) resolve(tx *sql.Tx, gid string) error {
 		}
 		var original, frozen string
 		var seq int64
-		err := tx.QueryRow(`SELECT review_of, delivery_seq, freeze_reason FROM tasks WHERE id=? AND group_id=?`, id, gid).Scan(&original, &seq, &frozen)
+		err := tx.QueryRow(`SELECT review_of, delivery_seq, freeze_reason FROM live_tasks WHERE id=? AND group_id=?`, id, gid).Scan(&original, &seq, &frozen)
 		if errors.Is(err, sql.ErrNoRows) {
 			return badRequest("前置任务必须是本群已有任务")
 		}
@@ -157,7 +157,7 @@ func (d *taskDependencies) resolve(tx *sql.Tx, gid string) error {
 	}
 	if len(ids) != 0 {
 		var n int
-		if err := tx.QueryRow(`SELECT count(*) FROM tasks WHERE group_id=? AND id IN (SELECT value FROM json_each(?))`, gid, mustJSON(ids)).Scan(&n); err != nil {
+		if err := tx.QueryRow(`SELECT count(*) FROM live_tasks WHERE group_id=? AND id IN (SELECT value FROM json_each(?))`, gid, mustJSON(ids)).Scan(&n); err != nil {
 			return err
 		}
 		if n != len(ids) {

@@ -4,13 +4,13 @@ import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { LoaderGrid } from '@/components/beautiful/loading-state'
 import { memberName } from '@/components/chat/util'
 import { PrincipalAvatar } from '@/components/pichat/avatar'
-import { useConfirm } from '@/components/pichat/confirm'
+import { useClearTask } from '@/components/tasks/task-clear'
 import { Button } from '@/components/ui/button'
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import { errorText } from '@/lib/api'
 import { navigate } from '@/lib/router'
 import { EASE_OUT } from '@/lib/ease'
-import { deleteTask, fail, loadTasks, setState, useStore } from '@/lib/store'
+import { loadTasks, setState, useStore } from '@/lib/store'
 import { openCount, sectionTasks, type Task, type TaskSection } from '@/lib/tasks'
 import type { Group } from '@/lib/types'
 import { cn } from '@/lib/utils'
@@ -54,7 +54,7 @@ function Section({
   meId: string
   working: boolean
   onJump: (t: Task) => void
-  onEdit: (t: Task) => void
+  onEdit: (t: Task, block?:boolean) => void
   onDelete: (t: Task) => void
 }) {
   const [showDone, setShowDone] = useState(false)
@@ -118,7 +118,7 @@ function TasksBody({ info, meId, onPicked, onNew }: { info: Group; meId: string;
   const working = useStore((s) => s.working[gid])
   const [draft, setDraft] = useState<TaskDraft | null>(null)
   const [view, setView] = useState<'list' | 'timeline'>('list')
-  const { ask, dialog } = useConfirm()
+  const {remove,dialog} = useClearTask()
 
   const nameOf = useMemo(() => {
     const by = new Map(info.members.map((m) => [m.id, memberName(m)]))
@@ -132,11 +132,6 @@ function TasksBody({ info, meId, onPicked, onNew }: { info: Group; meId: string;
     onPicked?.()
     if (t.groupId !== gid) navigate(`#/g/${encodeURIComponent(t.groupId)}`)
   }
-  const remove = async (task: Task) => {
-    if (!(await ask({ title: t('删除这个任务？'), description: t('「{title}」会从任务列表里删除，不能恢复。', { title: task.title }), confirmText: t('删除'), destructive: true }))) return
-    deleteTask(task).catch(fail)
-  }
-
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex shrink-0 items-center gap-2 px-3 pt-3 pb-1">
@@ -192,7 +187,7 @@ function TasksBody({ info, meId, onPicked, onNew }: { info: Group; meId: string;
                 meId={meId}
                 working={!!s.key && !!working?.[s.key]}
                 onJump={jump}
-                onEdit={(t) => setDraft({ mode: 'edit', task: t })}
+                onEdit={(t,block) => setDraft({ mode: 'edit', task: t,block })}
                 onDelete={remove}
               />
             ))}

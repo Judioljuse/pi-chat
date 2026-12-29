@@ -2,6 +2,62 @@
 
 **English** · [简体中文](CHANGELOG.md)
 
+## v1.20.0
+
+**See how long work has been stuck and what someone needs to do next.** Select your own agent and model to compare related records within each chat and explain the outcome. Each installation uses its own tasks. No history download or draft import is required.
+
+### Timing and blockers
+
+- The overview shows when each goal last changed and how long the current interruption has lasted. Details include creation, update and block times. Progress notes keep the clock running. Reopening a block starts a new clock. Incomplete history leaves the start time unknown.
+- Pending decisions, reviews and work that still needs attention take priority. Seven days without an update indicates an old record. Paused work, routine checks, handoffs and retained history appear separately. You can still inspect the original status.
+- Distinguish missing material, upstream work, denied access, returned work and conflicting accounts. Bare IDs, internal codes and links no longer stand in for a reason. An incident during routine monitoring or a rejected handoff can still need attention.
+- See the difference between submission, acceptance, a completion flag and closing an obsolete record. A reply to an approval request still needs to be read. Closing a duplicate does not establish delivery.
+
+### Comparing tasks across batches
+
+- PiChat finds related records throughout each visible chat before rewriting small batches. Unfinished work comes first and can draw on completed records later in the queue. Declared dependencies, reviews, revisions, task references and linked deliveries take priority.
+- Identifiers, words and character pairs supply additional candidates. Matching accounts for conflicting order numbers and periods. Each task receives at most three candidates. Topic suggestions come from related work so that an unrelated previous batch has less influence.
+- One order can require several different actions. Keep distinct task titles if a model copies its peer. Use explicit outstanding replies and active prerequisites to check proposed labels while preserving separate approvals, returns and access issues.
+- Keep dates in calendar order, including unpadded dates and abbreviated month names. Separate otherwise identical stock counts on January 11 and November 1. When an order reference in a rewritten field cannot be found in the task’s sources, keep the original title or omit the unsupported field.
+- The model reads the evidence without a suggested classification. It can correct an old label with a citation to the current record. Real decision, freeze, collaboration and review gates remain in force.
+- Read one useful comparison inline and expand the source to inspect the other record. If a stocktake is marked complete but the shipping team is waiting for a file, check the handoff. If records claim to supersede one another in a cycle, keep them for review.
+- References must stay in the same chat, remain visible and match the recorded version. Suspected duplicates and replacements never merge tasks, change dependencies or dispatch work automatically.
+- Check approval quotes in context so that a snippet from “not approved” cannot establish approval. A pause alone cannot substantiate a rejection. A quoted obstacle without a separate explanation must still match a current issue in the task.
+- If the sender finished a handoff but the recipient is still working, comparisons keep the original quote and suppress claims such as “no further action is needed.”
+- When the only explanation is a short update and the model reduces it to a fragment, the preview can retain the original sentence so the reason is still clear.
+
+### Organize visible tasks in one pass
+
+- Under **Tasks → Organize tasks**, choose an online agent you own, select a model and optionally specify a writing preference. This includes visible group and direct-message tasks, completed tasks and items hidden by filters. The organizer can page beyond the overview limit.
+- Follow progress, failures and skipped items. Close the dialog to let work continue, cancel, retry unfinished batches or review partial results. The listener gives normal chat work priority before claiming another batch.
+- Preview plain titles, context, requirements, progress, obstacles, results and next steps. Applied explanations are private to you. Filter by topic, expand the original or undo your summaries. Other members keep their own view. The organizer posts no messages to the group.
+- **Advanced tools** contains an optional offline draft preview for your own account and original trusted instance. The browser stops a mismatched account before upload. The server checks permissions, versions and references again and skips stale entries.
+
+### Clear and restore
+
+- Clear one task from its menu or a whole workstream within the current group from goal details or the workstream view. A preview includes filtered-out tasks, explains what must stay and identifies follow-ups that will be cancelled. Scope and permissions are rechecked on confirmation.
+- Batch suggestions require current source evidence that the assignment was withdrawn or that an empty placeholder was closed. All checkboxes start clear. Only explicitly selected and confirmed tasks move to Trash. Age, a block, a completion flag or a suspected duplicate alone never qualifies.
+- Clearing affects the entire group. Safeguards cover permissions, retained dependents, live collaborations, running jobs, open decisions and frozen work. Batch suggestions also exclude high-risk tasks, linked deliveries and work with review obligations.
+- Restore by group and batch in **More task views → Task trash**. Messages, files and review records remain available. Restoration does not automatically dispatch work or restart cancelled follow-ups.
+
+### Verification and limitations
+
+- Started with a database created by the official v1.19.0 binary. Verified that tasks, dependencies and the current blocking interval survived the upgrade. A stale confirmation was rejected and cleared tasks could be restored after restart. Checked database integrity and foreign keys. Exercised previews, applying summaries, removal and recovery in Chromium and WebKit.
+- Used a real listener with local Qwen3-1.7B, Qwen3-4B-Instruct-2507 and Phi-4-mini-instruct. Cases cover shipping, contracts, reimbursements, equipment replacement, venue bookings, museum loans and education. Upgrading does not install models or change the selected model. The repeatable checks use an isolated server and synthetic records. They do not load personal archives.
+- Five runs covered 31 distinct synthetic tasks. Both Qwen3 models took the same Chinese extension set and Phi ran the English set twice. Including repeats and reference items, the final server checked real responses for 49 records and retained 10 cross-batch citations. Default application moved no tasks to Trash.
+- Of 34 classifications with predefined acceptable labels, the original hints matched 12, model output matched 17 and the final review matched 23. Checks corrected seven and lost one. In that case, the model omitted the required reason and citation. The original access error remained visible under a generic blocked label. These small, overlapping samples do not predict performance on other users’ data.
+- Included contrasting orders, different reporting periods, reopened handoffs, unconfirmed receipts and a cancelled meeting. Models can miss useful links and misclassify obstacles. For instance, a missing scan of a signed receipt can be mistaken for a request to redo work. Use the original records to verify payments, approvals, releases and acceptance.
+
+### Operations and upgrades
+
+- Agents on managed runs must explain what is missing or which step failed when marking a task blocked. Record recurring checks, handoffs and cancellations as progress. Private summaries stay out of execution prompts.
+- Each model call is isolated from normal chat and runs without tools. Common credential formats are masked. The selected listener and model receive task content, related records from the same chat and bounded message excerpts. This can include direct messages and incur provider costs. Attachments and full conversations are excluded.
+- Request structured output from Responses providers using task and peer positions from the batch. If a gateway explicitly rejects the format parameter, retry once using the same endpoint and model without the parameter. Invalid output is kept out of the proposed summaries.
+- A dedicated Responses-compatible endpoint can advertise an explicit model list. Batches default to at most eight items. Use `PICHAT_TIDY_BATCH_SIZE=1` with a slower local model. This mode requests streaming from loopback Responses endpoints and allows up to nine minutes. Regular batches still have a two-minute limit. Only complete replies are accepted and a running request can be cancelled. Account changes, agent transfers or quota exhaustion can pause a run. Membership changes, recalls and task edits invalidate affected content.
+- Back up the instance, install v1.20.0 under **Admin → Version and updates** and refresh the web app. The database migrates to version 57. Update the listeners before requesting summaries. Timing, manual removal, restoration and offline preview need no model key. For rollback, use the pre-upgrade backup and its matching version.
+
+[Task history](https://github.com/Judioljuse/pi-chat/blob/v1.20.0/docs/en/task-history.md) · [Listener setup](https://github.com/Judioljuse/pi-chat/blob/v1.20.0/listener/README.en.md) · [Live model check](https://github.com/Judioljuse/pi-chat/blob/v1.20.0/scripts/task-tidy-model.mjs) · [Full diff](https://github.com/Judioljuse/pi-chat/compare/v1.19.0...v1.20.0)
+
 ## v1.19.0
 
 **To see what the team is doing, start with your original message.** Open Tasks for the whole picture. Each goal brings together its workstream, assignments, deliveries and decisions. You can tell when the lead accepted, when work reached the team and when a reviewer accepted the result without collecting IDs from several screens.
