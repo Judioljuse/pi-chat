@@ -94,11 +94,21 @@ func (s *Server) swarmEndJob(tx *sql.Tx, after *[]func(), gid, agent, task, id, 
 	meta["step"] = v.Key
 	meta["taskId"] = task
 	meta["review"] = v.State == "review"
+	// The listener registers a turn by event ID. Link the event and the
+	// message in this transaction before publishing the wake.
+	eventID, err := r.record(tx, nil, swarmEvent{Key: v.Key, Task: task, Kind: kind, To: target, Text: id, Dispatch: dispatch})
+	if err != nil {
+		return 0, err
+	}
+	if target != "" {
+		meta["protocol"] = swarmProtocol
+		meta["eventId"] = eventID
+	}
 	seq, err := s.systemMessageFor(tx, after, gid, text, meta, target)
 	if err != nil {
 		return 0, err
 	}
-	if _, err = r.record(tx, nil, swarmEvent{Key: v.Key, Task: task, Kind: kind, To: target, Text: id, Seq: seq, Dispatch: dispatch}); err != nil {
+	if _, err = tx.Exec("UPDATE swarm_events SET message_seq=? WHERE id=?", seq, eventID); err != nil {
 		return 0, err
 	}
 	if target == "" {

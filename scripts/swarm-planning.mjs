@@ -135,8 +135,26 @@ try {
   const step = (await status(childID)).run.steps[0];
   await turn(author, sub, async (body, child) => {
     assert(body.includes(step.taskId));
+    await coordTool(base, child.PICHAT_TOKEN, 'task_update', { taskId: step.taskId, status: 'doing' });
+    assert.equal(child.PICHAT_SWARM_TASK, step.taskId);
+    execFileSync(process.execPath, [src, 'job', '--label', 'Sample check', '--', process.execPath,
+      '-e', 'console.log("sample checked")'], { cwd: home, env: { ...env, PICHAT_SERVER: base,
+      PICHAT_TOKEN: child.PICHAT_TOKEN, PICHAT_GROUP: sub, PICHAT_SWARM_TASK: child.PICHAT_SWARM_TASK } });
+    return '[SILENT]';
+  });
+  // A job receipt must wake a new, admitted worker turn before delivery.
+  let receipt;
+  for (let i = 0; i < 100 && !receipt; i++) {
+    await pause(75);
+    receipt = (await messages(sub)).find(m => m.meta?.action === 'job_done' && m.meta.taskId === step.taskId);
+  }
+  assert(receipt?.meta.eventId > 0 && receipt.meta.protocol === 2, 'missing job turn credentials');
+  assert.equal(receipt.meta.exitCode, 0);
+  assert.match(receipt.text, /sample checked/);
+  await turn(author, sub, async (body, child) => {
+    assert.equal(child.PICHAT_SWARM_TASK, step.taskId);
+    assert.match(body, /sample checked/);
     const update = args => coordTool(base, child.PICHAT_TOKEN, 'task_update', { taskId: step.taskId, ...args });
-    await update({ status: 'doing' });
     const sent = await coordTool(base, child.PICHAT_TOKEN, 'send_message', { groupId: sub, text: 'One verified delivery' });
     await update({ deliverySeq: Number(sent.match(/#(\d+)/)[1]) });
     return '[SILENT]';
@@ -157,7 +175,7 @@ try {
     return '[SILENT]';
   });
   assert.equal((await status(parent.id)).run.state, 'completed');
-  console.log('PASS: DM → agy command → direct manager → linked plans → worker → independent review → return');
+  console.log('PASS: DM → agy command → direct manager → linked plans → background job → resumed worker → independent review → return');
   await ask('并行核查第二组样例并交付。不要操作生产。立即开始。');
   // Exercise the real headless CLI adapter, stdin framing and result
   // parser as well as the Listener's network path on a sandboxed host.
