@@ -611,6 +611,7 @@ function projectFileClient({ server, token, gid, root, executionId, signal, mark
           if (!Number.isSafeInteger(session.offset) || session.offset < 0 || session.offset > size) throw Error('Invalid resume offset');
           confirmed = session.offset;
           if (session.fileId) break;
+          if (confirmed === size) throw Error('Upload not confirmed');
         }
         const { uploadId, chunkBytes } = session;
         const data = await read(confirmed, Math.min(chunkBytes, chunk, size - confirmed));
@@ -658,7 +659,7 @@ function projectFileClient({ server, token, gid, root, executionId, signal, mark
       if (files.some(f => f.id === item.id)) throw Error('Duplicate file and name');
       files.push(item);
     }
-    const key = fileDigest(JSON.stringify([executionId, gid, taskId, replyTo, series, files.map(f => [f.name, f.sha256])]));
+    const key = fileDigest(JSON.stringify([executionId, gid, taskId, replyTo, series, text, files.map(f => [f.name, f.sha256])]));
     if (uploadClock() >= deadline) throw Error('Files staged. Check receipts before resuming with the same arguments.');
     // Repeat only this exact post. Do not start new uploads if the final
     // receipt was lost, or infer whether another execution already posted.
@@ -674,12 +675,31 @@ function projectFileClient({ server, token, gid, root, executionId, signal, mark
       }
     }
     const sent = post?.message;
-    if (!sent?.seq || sent.recalled || sent.files?.length !== files.length) throw Error('Attachment post not confirmed. Check group history before retrying.');
-    const receipt = files.map(f => {
+    // The server may render a visual or expand literal newlines outside
+    // inline code. Match its stored source instead of the display marker.
+    const expanded = text.includes('\n') ? text : text.split('`').map((s, i) =>
+      i % 2 ? s : s.replace(/\\r\\n|\\n/g, '\n')).join('`');
+    const caption = sent?.text === text || sent?.text === expanded ||
+      (sent?.meta?.type === 'visual' && [text, expanded].some(s => sent.meta.sourceDigest === fileDigest(s.trim())));
+    if (!Number.isSafeInteger(sent?.seq) || sent.seq < 1 || sent.groupId !== gid || sent.recalled ||
+        (sent.replyTo ?? null) !== (replyTo ?? null) || !caption || !Array.isArray(sent.files) || sent.files.length !== files.length) {
+      throw Error('Attachment post not confirmed. Check group history before retrying.');
+    }
+    const receipt = [];
+    for (const f of files) {
       const match = sent.files.find(r => r.name === f.name && r.size === f.size);
       if (!transferID.test(match?.id)) throw Error('Check group history. Posted attachments do not match.');
-      return { ...f, id: match.id };
-    });
+      // A replay after local restaging can legitimately return earlier file
+      // IDs. Never reuse our local checksum based on name and size alone.
+      if (match.id !== f.id) {
+        if (!post.duplicate) throw Error('Check group history. Posted attachments do not match.');
+        const { file } = await request('GET', group + '/files/' + match.id);
+        if (file?.id !== match.id || file.sha256 !== f.sha256 || file.size !== f.size || file.name !== f.name) {
+          throw Error('Check group history. Posted attachments do not match.');
+        }
+      }
+      receipt.push({ ...f, id: match.id });
+    }
     return { groupId: gid, taskId, seq: sent.seq, files: receipt };
   }
 
@@ -1288,18 +1308,35 @@ async function cmdJobRun({ pos }) {
   if (!id || !secret || !server || !cmd) die('job-run 只由 job 命令内部调用');
   const after = Number(process.env.PICHAT_JOB_AFTER || 0), mem = Number(process.env.PICHAT_JOB_MEM || 0), label = process.env.PICHAT_JOB_LABEL || '';
   for (const k of ['PICHAT_JOB_AFTER', 'PICHAT_JOB_MEM', 'PICHAT_JOB_LABEL']) delete process.env[k];
+  // Retry the receipt, never the command. A proxy's 200 HTML or a partial
+  // response cannot confirm either the right to start or the final result.
+  const report = async result => {
+    for (let i = 0; i < 20; i++) {
+      try {
+        const ack = await api(server, '', 'POST', `/jobs/${id}/done`, { secret, ...result });
+        if (['done', 'failed', 'lost'].includes(ack?.status)) return;
+      } catch (e) { if (e.status === 404) return; }
+      if (i < 19) await waitForRetry(Math.min(300e3, 500 * 2 ** i));
+    }
+    console.log('未能核实后台任务回执，请先检查群里的任务记录。');
+  };
   if (after || mem) {
-    await waitInQueue(id, after, mem, label);
-    // The server starts the job's timeout from here, not from when it was submitted.
+    const drop = await waitInQueue(id, after, mem, label);
+    // The server starts the timeout and rechecks queued Swarm work here.
+    let confirmed = false;
     for (let i = 0; i < 5; i++) {
       try {
         const ack = await api(server, '', 'POST', `/jobs/${id}/started`, { secret });
         if (ack?.start === false) return;
-        break;
-      } catch (e) {
-        if (e.status === 404 || (process.env.PICHAT_SWARM_TASK && i === 4)) return;
-        await new Promise((r) => setTimeout(r, 5e3));
-      }
+        if (ack?.start === true) { confirmed = true; break; }
+      } catch (e) { if (e.status === 404) return; }
+      if (i < 4) await waitForRetry(500 * 2 ** i);
+    }
+    if (!confirmed) {
+      drop();
+      const error = '未收到服务器的启动确认，排队命令未执行。';
+      console.log(error);
+      return report({ error });
     }
   }
   let file = '/bin/sh', args = ['-c', cmd];
@@ -1318,10 +1355,7 @@ async function cmdJobRun({ pos }) {
     fs.readSync(fd, buf, 0, n, st.size - n); fs.closeSync(fd);
     tail = buf.toString('utf8').split('\n').slice(-40).join('\n');
   } catch {}
-  for (let i = 0; i < 20; i++) {
-    try { await api(server, '', 'POST', `/jobs/${id}/done`, { secret, exitCode: code, tail }); return; }
-    catch (e) { if (e.status === 404) return; await new Promise((r) => setTimeout(r, Math.min(300e3, 5e3 * 2 ** i))); }
-  }
+  return report({ exitCode: code, tail });
 }
 
 // watch marks the groups it handed to the terminal (the page shows "正在处理…" with a timer);
@@ -4249,7 +4283,12 @@ class Listener {
           const after = await this.call('GET', '/me', undefined, await freshToken(tier));
           if (meRes.id === me && after.id === me && Array.isArray(meRes.memories) && Array.isArray(after.memories)) {
             const known = new Set(meRes.memories.map(m => m.id));
+            // Older servers supply only timestamps. Once receipts are
+            // advertised, a concurrent session's handoff cannot reset ours.
+            const writes = after.run?.memoryWrites;
+            const legacy = writes === undefined && meRes.run?.memoryWrites === undefined;
             tidy = after.memories.some(m => m.source === 'agent' && m.id && !known.has(m.id) &&
+              (legacy || (Array.isArray(writes) && writes.includes(m.id))) &&
               Number.isSafeInteger(m.updatedAt) && m.updatedAt >= trigger.createdAt &&
               /^(?:交接|hand-off)[:：]\s*\S/i.test(m.content?.trim() || ''));
           }
@@ -6440,7 +6479,7 @@ function explainFromCard(d, lang) {
 
 function pickTrigger(msgs, group, me, commander) {
   const bySeq = new Map(msgs.map((m) => [m.seq, m]));
-  const fresh = msgs.filter((m) => m.new && m.author?.id !== me && !(m.kind === 'system' && m.meta?.type === 'swarm' && (m.meta.inactive || !m.meta.commander || m.recalled)));
+  const fresh = msgs.filter((m) => m.new && m.author?.id !== me && !(m.kind === 'system' && (m.meta?.inactive || m.recalled || (m.meta?.type === 'swarm' && !m.meta.commander))));
   const aimed = (m) => m.mentions?.includes(me) || m.mentionAll || (group.kind === 'dm' && m.author)
     || m.replyWakes?.includes(me)
     || (m.replyTo && m.author?.kind !== 'agent' && bySeq.get(m.replyTo)?.author?.id === me);

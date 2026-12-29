@@ -356,7 +356,13 @@ func TestSwarmReviewChanges(t *testing.T) {
 	if l.agents["A"].do("PATCH", "/tasks/"+task.Task, obj{"deliverySeq": task.Seq}).status < 400 {
 		t.Fatal("reused rejected input")
 	}
-	l.deliver("A")
+	repost := l.agents["A"].send(l.ws, obj{"text": "Completed new evidence for A", "ignoreNew": true})["message"].(obj)["seq"]
+	if got := l.agents["A"].do("PATCH", "/tasks/"+task.Task, obj{"deliverySeq": repost}); got.errCode() != "delivery_rejected" {
+		t.Fatalf("identical submission under another message number: %d", got.status)
+	}
+	l.want("A:doing B:waiting")
+	revised := l.agents["A"].send(l.ws, obj{"text": "Revised evidence for A with date split", "ignoreNew": true})["message"].(obj)["seq"]
+	l.patch("A", obj{"deliverySeq": revised})
 	old := obj{"scopeVersion": task.Version, "review": "pass"}
 	if l.agents["F"].do("PATCH", "/tasks/"+task.Task, old).status != 409 {
 		t.Fatal("accepted stale review")
@@ -675,4 +681,39 @@ func TestSwarmRequestDoesNotWakeOtherAgents(t *testing.T) {
 	}
 	l.u.ok("POST", path, obj{"text": "[Swarm] @Coordinator assign A and B", "mentions": []string{l.lead.id}, "ignoreNew": true})
 	l.u.ok("POST", path, obj{"text": "@Coordinator and @GroupA ordinary group chat", "mentions": []string{l.lead.id}, "ignoreNew": true})
+}
+
+func TestSwarmHistoryReleasesReadConnectionBeforeCheckingAuthority(t *testing.T) {
+	l := newSwarmLab(t, "A")
+	l.start(stepSpec("A"))
+	// Model the last available reader when several listeners reconnect.
+	l.s.db.R.SetMaxOpenConns(1)
+	reader := &actor{ID: l.agents["A"].id, Kind: "agent", TokenKind: "agent"}
+	done := make(chan error, 1)
+	go func() {
+		msgs, err := l.s.fetchMessages(l.s.db.R, reader, l.ws, "1=1")
+		if err == nil {
+			for _, m := range msgs {
+				if meta, _ := m["meta"].(obj); meta["type"] == "swarm" && meta["commander"] == true && meta["agentId"] == reader.ID {
+					done <- nil
+					return
+				}
+			}
+			err = fmt.Errorf("active assignment missing from history")
+		}
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		l.s.db.R.SetMaxOpenConns(4)
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(3 * time.Second):
+		l.s.db.R.SetMaxOpenConns(4)
+		// Returning another connection unblocks the queued waiter on a
+		// regression. Never wait for an unbounded cleanup in the test.
+		_ = l.s.db.R.Ping()
+		t.Fatal("fetching a Swarm notice exhausted the read pool")
+	}
 }

@@ -686,3 +686,48 @@ func TestProposedScheduleChange(t *testing.T) {
 		t.Fatal("duty not applied")
 	}
 }
+
+func TestProposedSettingsRequireCurrentTarget(t *testing.T) {
+	e := newEnv(t)
+	u := e.human("owner")
+	g := u.group("work")
+	dev := e.agent(u, "Dev", g)
+	schedules := "/agents/" + dev.id + "/schedules"
+	newSchedule := func() string {
+		return u.ok("POST", schedules, obj{"groupId": g, "name": "audit", "prompt": "original", "everyMin": 120})["schedule"].(obj)["id"].(string)
+	}
+	for _, mode := range []string{"deleted", "replaced", "duplicate", "edited"} {
+		id := newSchedule()
+		path := "/schedules/" + id
+		d := dev.ok("POST", "/groups/"+g+"/decisions", obj{"question": "change schedule", "options": []string{"yes", "no"},
+			"changes": []obj{{"agentId": dev.id, "duty": "new role", "schedules": []obj{{"name": "audit", "prompt": "proposed"}}}}})["decision"].(obj)
+		switch mode {
+		case "deleted", "replaced":
+			u.ok("DELETE", path, nil)
+			if mode == "replaced" {
+				newSchedule()
+			}
+		case "duplicate":
+			newSchedule()
+		case "edited":
+			u.ok("PATCH", path, obj{"prompt": "owner's new instructions"})
+		}
+		reply := "/decisions/" + d["id"].(string) + "/answer"
+		if res := u.do("POST", reply, obj{"option": 0}); res.status != 409 {
+			t.Fatalf("%s: stale approval returned %d", mode, res.status)
+		}
+		if role := dev.ok("GET", "/me", nil)["org"].(obj)["duty"]; role == "new role" {
+			t.Fatal("partially applied proposal")
+		}
+		u.ok("POST", reply, obj{"option": 1})
+		for _, row := range u.ok("GET", schedules, nil)["schedules"].([]any) {
+			item := row.(obj)
+			if item["name"] == "audit" {
+				if item["prompt"] == "proposed" {
+					t.Fatalf("wrote to %s target", mode)
+				}
+				u.ok("DELETE", "/schedules/"+item["id"].(string), nil)
+			}
+		}
+	}
+}

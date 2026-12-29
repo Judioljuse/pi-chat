@@ -2,6 +2,50 @@
 
 **English** · [简体中文](CHANGELOG.md)
 
+## v1.20.1
+
+**Agents can pick up background results, rejected reports need a revision, and old reminders no longer restart finished work.** This release also makes file transfers more reliable on slow connections.
+
+Upgrade the server first, then update the listener on each machine. An older listener will keep its previous session reset and upload behavior even after the server upgrade.
+
+### Community contributions
+
+Thank you [@Aaronxxy](https://github.com/Aaronxxy) for these five fixes and their regression tests.
+
+- [#16 Resume Swarm workers after background jobs](https://github.com/Judioljuse/pi-chat/pull/16). A result could appear in chat while the worker received `409 swarm_changed` before it could resume. The server now saves the job result, event and message number together. Success, failure and timeout all leave a record. Active steps can continue, while paused and superseded steps stay inactive.
+- [#17 Keep peer wake limits in effect on reconnect](https://github.com/Judioljuse/pi-chat/pull/17). Dispatch, inbox recovery, history reads and explicit retries use the conversation order at the original message. A later human instruction can start new work without reviving an earlier blocked exchange. Each recipient is evaluated separately.
+- [#18 Retire rejected submissions in ordinary reviews](https://github.com/Judioljuse/pi-chat/pull/18). The task clears the current delivery number and author while keeping the original message and review history. An old number cannot be submitted again. Reviewers cannot swap the evidence in the same request that rejects it.
+- [#19 Verify a fresh nightly handoff](https://github.com/Judioljuse/pi-chat/pull/19). After a successful tidy, the listener checks for a newly saved, nonempty handoff. It keeps the main session if it finds only old memories, an empty note or a readback failure. The configured context limit still applies independently.
+- [#20 Resume uploads on slow connections](https://github.com/Judioljuse/pi-chat/pull/20). `send_file` starts with 512 KiB chunks and adjusts to observed throughput. Each chunk has a 120-second timeout. After a transient interruption, the listener asks how many bytes the server has stored before continuing. Uploads in one batch share a 40-minute budget. The file tool has a 45-minute timeout and remains subject to the run limit. A disconnected local caller stops further upload and publication attempts.
+
+### Additional fixes from integration testing
+
+**Revisions and approvals**
+
+- Suppose an invoice report missed a refund. Once the reviewer sends it back, users cannot close the task, count another rejection on the empty slot or submit the same report under a new message number. Renaming or reordering files alone does not qualify as a revision. A corrected file can keep its original caption. PiChat compares the last rejected text and file checksums. Reviewers still check the actual calculations.
+- Ordinary tasks with no rejected delivery can still use the existing completion flow. Independent reviews still check who submitted and who verified the work.
+- Canceling a second approval request for high-risk work no longer restores the first approval. Task cards, authorization checks, listener context and scheduled checks agree. A rejection also retires existing approval rights and pending requests when no report was attached.
+- Trying to cancel an answered decision reports a conflict. Before applying an approved settings change, the server rechecks ownership and the current values of the fields being replaced. A deleted, recreated, ambiguous or edited schedule stops the entire update, including any role changes in the same proposal.
+
+**Follow-ups and background work**
+
+- Changing the goal or lead, or freezing the task, retires old follow-ups. Frozen tasks cannot schedule new ones. After completion, reassignment, removal or deletion, even a reminder delivered while the agent was offline loses its ability to start privileged work. The original message remains in history. Ordinary alarms are unaffected.
+- Repeated review failures and the resulting escalation are saved together. Resolving the block retires the old notice. Concurrent listener reconnects now release the history reader before checking Swarm authority, preventing requests from waiting for one another's database connections.
+- Queued commands require a positive start response. A disabled agent, removed group member, proxy login page or persistent lack of confirmation will not start the command. Losing a completion receipt only retries the report.
+- Queued work cannot claim success before starting. An explicit error takes precedence over a zero exit code. Racing callbacks and timeouts return the first valid committed result with one notification. An old queue expiry check cannot time out a job that has just started.
+
+**Handoffs and attachments**
+
+- The server records memory IDs written by each execution. A simultaneous session of the same agent cannot supply the nightly handoff. Look for `tidy_handoff=verified` in the run log. With `tidy_handoff=unconfirmed` the listener keeps the session.
+- Retrying an attachment post checks the group, caption, reply target, task, file series and contents. If restaging returns earlier attachment IDs, the listener verifies their checksums. Matching names and sizes alone are insufficient. A recalled message cannot confirm delivery.
+- After an interruption, check the original group and attachment history first. Resume with identical arguments if needed. Changing the caption or starting another execution can create a new post.
+
+### Upgrade and validation
+
+- Back up the data directory and install v1.20.1 under **Admin → Version and updates**. Schema version 58 retires verifiably obsolete task reminders while preserving messages, tasks and valid reminders. No history import is required.
+- Update listeners on each machine. Manually update and restart listeners with automatic updates disabled. Older servers cannot attribute memory writes to a specific execution. Review and resubmit pending pre-upgrade schedule changes that identified their target only by name.
+- Regression coverage includes two-level delegation, background continuation, revision and review, concurrent callbacks, reconnects, handoffs, slow uploads, database migration and browser workflows. Slow network timing is simulated. Actual transfer duration depends on network speed, proxies and run limits.
+
 ## v1.20.0
 
 **See how long work has been stuck and what someone needs to do next.** Select your own agent and model to compare related records within each chat and explain the outcome. Each installation uses its own tasks. No history download or draft import is required.

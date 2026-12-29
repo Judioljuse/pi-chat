@@ -7,6 +7,7 @@ package server
 // The message is always posted; a blocked @ just doesn't wake, and the group is told why.
 
 import (
+	"bytes"
 	"database/sql"
 	"encoding/json"
 	"strings"
@@ -421,6 +422,43 @@ func (c settingChange) fieldsIn(lang string) []string {
 	return f
 }
 
+// Keep a snapshot fingerprint on the proposal in storage only. The API reads
+// []settingChange, so neither old private settings nor fingerprints are shared.
+type proposedSetting struct {
+	settingChange
+	Base []byte `json:"base"`
+}
+
+func changeConflict() error {
+	return errf(409, "settings_changed", "设置或定时任务已更改，请核对后重新申请")
+}
+
+// Include only fields being replaced. Runs change next_at/last_at routinely,
+// while a same-name replacement or a changed prompt needs a new decision.
+func settingsBase(q querier, c settingChange) ([]byte, error) {
+	var fields string
+	err := q.QueryRow(`SELECT json_array(owner_id, successor_id,
+		CASE WHEN ? THEN soul END,CASE WHEN ? THEN owner_notes END,
+		CASE WHEN ? THEN org_title END,CASE WHEN ? THEN org_duty END)
+		FROM principals WHERE id=? AND deleted_at IS NULL`, c.Soul != nil, c.OwnerNotes != nil, c.Title != nil, c.Duty != nil, c.AgentID).Scan(&fields)
+	if err != nil {
+		return nil, err
+	}
+	state := []string{fields}
+	for _, sc := range c.Schedules {
+		targets, err := scanStrings(q.Query(`SELECT json_array(id,group_id,prompt,at_hhmm,every_min,enabled,run_model,skip_idle,exceptions_only)
+			FROM agent_schedules WHERE agent_id=? AND name=?`, c.AgentID, sc.Name))
+		if err != nil {
+			return nil, err
+		}
+		if len(targets) != 1 {
+			return nil, changeConflict()
+		}
+		state = append(state, targets[0])
+	}
+	return store.Hash(mustJSON(state)), nil
+}
+
 const maxChangedAgents = 30
 
 // checkChanges: every target is an agent of the proposer's owner, values within limits.
@@ -435,6 +473,7 @@ func (s *Server) checkChanges(a *actor, cs []settingChange) (string, error) {
 		return "", badRequest("一次最多改 %d 个 agent", maxChangedAgents)
 	}
 	owner := &actor{ID: a.OwnerID, Kind: "human"}
+	proposals := make([]proposedSetting, 0, len(cs))
 	for i, c := range cs {
 		if err := s.ownAgent(s.db.R, owner, c.AgentID); err != nil {
 			return "", badRequest("第 %d 个改动的 agent 不是你 owner 的", i+1)
@@ -462,12 +501,41 @@ func (s *Server) checkChanges(a *actor, cs []settingChange) (string, error) {
 				return "", badRequest("定时任务「%s」的要求 1 到 %d 字", sc.Name, maxSchedulePrompt)
 			}
 		}
+		base, err := settingsBase(s.db.R, c)
+		if err != nil {
+			return "", err
+		}
+		proposals = append(proposals, proposedSetting{settingChange: c, Base: base})
 	}
-	b, _ := json.Marshal(cs)
+	b, _ := json.Marshal(proposals)
 	return string(b), nil
 }
 
-func applyChanges(tx *sql.Tx, cs []settingChange) error {
+func (s *Server) applyChanges(tx *sql.Tx, owner *actor, id string) error {
+	var raw string
+	if err := tx.QueryRow(`SELECT changes FROM decisions WHERE id=? AND status='open'`, id).Scan(&raw); err != nil {
+		if err == sql.ErrNoRows {
+			return changeConflict()
+		}
+		return err
+	}
+	var cs []proposedSetting
+	if json.Unmarshal([]byte(raw), &cs) != nil || len(cs) == 0 {
+		return changeConflict()
+	}
+	for _, c := range cs {
+		if err := s.ownAgent(tx, owner, c.AgentID); err != nil {
+			return errf(403, "forbidden", "只有这些 agent 的 owner 能批准改它们的设置")
+		}
+		base, err := settingsBase(tx, c.settingChange)
+		if err != nil {
+			return err
+		}
+		// A legacy proposal by name alone cannot identify a replacement.
+		if len(c.Base) == 0 && len(c.Schedules) > 0 || len(c.Base) > 0 && !bytes.Equal(base, c.Base) {
+			return changeConflict()
+		}
+	}
 	for _, c := range cs {
 		for _, x := range []struct {
 			v   *string

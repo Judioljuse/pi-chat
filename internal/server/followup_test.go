@@ -246,3 +246,140 @@ func TestApprovalScopeAndDenial(t *testing.T) {
 		t.Fatalf("stale approval after deletion: %d", r.status)
 	}
 }
+
+func TestSupersededApprovalsStayRetired(t *testing.T) {
+	e := newEnv(t)
+	owner := e.human("owner")
+	g := owner.group("team")
+	dev := e.agent(owner, "Dev", g)
+	for _, mode := range []string{"cancel", "reject", "pending_reject"} {
+		t.Run(mode, func(t *testing.T) {
+			task := taskOf(owner.ok("POST", "/groups/"+g+"/tasks", obj{"title": "deploy " + mode, "risk": "high", "status": "doing", "assigneeId": dev.id, "dependsOn": []string{}}))
+			id := task["id"].(string)
+			ask := func() string {
+				return "/decisions/" + dev.ok("POST", "/groups/"+g+"/decisions", obj{"question": "Deploy now?", "taskId": id, "options": []string{"yes", "no"}})["decision"].(obj)["id"].(string)
+			}
+			path := ask()
+			if mode != "pending_reject" {
+				owner.ok("POST", path+"/answer", obj{"option": 0})
+				if got := owner.do("DELETE", path, nil); got.status != 409 {
+					t.Errorf("canceling an answered decision reported success: %d", got.status)
+				}
+			}
+			if mode == "cancel" {
+				newer := ask()
+				owner.ok("DELETE", newer, nil)
+				owner.ok("DELETE", newer, nil)
+			} else {
+				owner.ok("PATCH", "/tasks/"+id, obj{"review": "reject", "note": "needs a safer plan"})
+				if mode == "pending_reject" && owner.do("POST", path+"/answer", obj{"option": 0}).status != 409 {
+					t.Error("earlier pending approval could still be granted after rejection")
+				}
+			}
+			row, err := e.s.loadTask(e.s.db.R, id)
+			if err != nil || row.ApprovalID != "" || taskApproved(e.s.db.R, id, dev.id, owner.id) {
+				t.Error("old approval became effective again")
+			}
+			context, err := e.s.runTasks(dev.id, g)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, item := range context {
+				if item["id"] == id && (item["decision"] == "approved" || item["decision"] == "pending") {
+					t.Errorf("incorrect listener decision %v", item["decision"])
+				}
+			}
+			if got := dev.do("PATCH", "/tasks/"+id, obj{"status": "done"}); got.status != 409 {
+				t.Fatalf("closed with stale authorization: HTTP %d", got.status)
+			}
+			owner.ok("POST", ask()+"/answer", obj{"option": 0})
+			dev.ok("PATCH", "/tasks/"+id, obj{"status": "done"})
+		})
+	}
+}
+
+func TestTaskChecksFollowActiveScope(t *testing.T) {
+	e := newEnv(t)
+	owner := e.human("owner")
+	g := owner.group("team")
+	dev := e.agent(owner, "Dev", g)
+	for _, field := range []string{"freezeReason", "goal", "leadId"} {
+		id := taskOf(owner.ok("POST", "/groups/"+g+"/tasks", obj{"title": field, "assigneeId": dev.id, "dependsOn": []string{}}))["id"].(string)
+		alarm := obj{"groupId": g, "taskId": id, "inMinutes": 20, "note": "check the first plan"}
+		dev.ok("POST", "/alarms", alarm)
+		dev.ok("PATCH", "/tasks/"+id, obj{"progress": "still working"})
+		if left := dev.ok("GET", "/alarms", nil)["alarms"].([]any); len(left) != 1 {
+			t.Fatalf("progress should preserve the check: %v", left)
+		}
+		value := "revisit the plan"
+		if field == "leadId" {
+			value = dev.id
+		}
+		row := taskOf(owner.ok("PATCH", "/tasks/"+id, obj{field: value}))
+		if left := dev.ok("GET", "/alarms", nil)["alarms"].([]any); len(left) != 0 || row["nextCheckAt"] != nil && row["nextCheckAt"] != float64(0) {
+			t.Errorf("%s left an obsolete check: %v", field, left)
+		}
+		if field == "freezeReason" {
+			if res := dev.do("POST", "/alarms", alarm); res.errCode() != "frozen" {
+				t.Errorf("new check on frozen task: %d", res.status)
+			}
+			owner.ok("PATCH", "/tasks/"+id, obj{"freezeReason": ""})
+		}
+		dev.ok("POST", "/alarms", alarm)
+		owner.ok("PATCH", "/tasks/"+id, obj{"status": "done"})
+	}
+}
+
+func TestFiredTaskChecksCannotReviveOldWork(t *testing.T) {
+	e := newEnv(t)
+	u := e.human("owner")
+	g := u.group("team")
+	bot := e.agent(u, "Dev", g)
+	u.send(g, obj{"text": "@Dev check the plan"})
+	cmd := &client{e: e, hc: bot.hc, token: commanderRun(t, e, bot, g), id: bot.id}
+	bot.ok("POST", "/groups/"+g+"/read", obj{"seq": 1000})
+	for _, action := range []string{"completed", "reassigned", "frozen", "goal", "deleted", "trashed"} {
+		id := taskOf(u.ok("POST", "/groups/"+g+"/tasks", obj{"title": action, "assigneeId": bot.id, "dependsOn": []string{}}))["id"].(string)
+		path := "/tasks/" + id
+		cmd.ok("POST", "/alarms", obj{"taskId": id, "inMinutes": 10, "note": "check work"})
+		if _, err := e.s.db.W.Exec(`UPDATE alarms SET fire_at=? WHERE task_id=?`, now()-1, id); err != nil {
+			t.Fatal(err)
+		}
+		e.s.fireAlarms()
+		msg := lastMessage(t, bot, g)
+		seq := msg["seq"]
+		if m := msg["meta"].(obj); m["commander"] != true || m["taskId"] != id {
+			t.Fatal("missing initial check")
+		}
+		retry := obj{"groupId": g, "fromSeq": seq, "untilSeq": seq}
+		if bot.ok("POST", "/run-tokens", retry)["commander"] != true {
+			t.Fatal("valid check lost authority")
+		}
+		switch action {
+		case "completed":
+			u.ok("PATCH", path, obj{"status": "done"})
+			u.ok("PATCH", path, obj{"status": "doing"})
+		case "reassigned":
+			u.ok("PATCH", path, obj{"assigneeId": nil})
+			u.ok("PATCH", path, obj{"assigneeId": bot.id})
+		case "frozen":
+			u.ok("PATCH", path, obj{"freezeReason": "hold"})
+			u.ok("PATCH", path, obj{"freezeReason": ""})
+		case "goal":
+			u.ok("PATCH", path, obj{"goal": "different plan"})
+		case "deleted":
+			u.ok("DELETE", path, nil)
+		case "trashed":
+			if _, err := e.s.db.W.Exec(`INSERT INTO task_trash(task_id,actor,batch,label,removed_at) VALUES(?,?,?,?,?)`, id, u.id, "test", "test", now()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if bot.ok("POST", "/run-tokens", retry)["commander"] != false {
+			t.Errorf("%s: stale alarm still gives authority", action)
+		}
+		got := lastMessage(t, bot, g)
+		if got["seq"] != seq || got["text"] != msg["text"] || got["meta"].(obj)["inactive"] != true || len(strs(got["mentions"])) != 0 {
+			t.Errorf("%s: expected inert reminder in history", action)
+		}
+	}
+}

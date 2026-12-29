@@ -195,6 +195,9 @@ func (s *Server) setAlarm(a *actor, gid string, r alarmReq, helper string) (obj,
 			if err != nil || t.GroupID != gid || t.Status == "done" || (t.CreatedBy != a.ID && t.AssigneeID != a.ID) {
 				return badRequest("只能跟进本群中自己创建或负责的未完成任务")
 			}
+			if t.FreezeReason != "" {
+				return errf(409, "frozen", "任务已冻结，先由 owner 核对授权并解除冻结")
+			}
 			if helper != "" && (t.CreatedBy != a.ID || t.AssigneeID != helper || !s.canCommand(tx, a.ID, t.AssigneeID, gid)) {
 				return errNotFound()
 			}
@@ -341,7 +344,7 @@ func (s *Server) fireAlarms() {
 			// A handoff may have downgraded this alarm after the due scan.
 			err := tx.QueryRow(`DELETE FROM alarms WHERE id=? RETURNING commander`, d.id).Scan(&d.cmd)
 			if errors.Is(err, sql.ErrNoRows) {
-				return errNotFound()
+				return nil // Another tick consumed it, or the task changed.
 			}
 			if err != nil {
 				return err
@@ -353,19 +356,19 @@ func (s *Server) fireAlarms() {
 			}
 			meta := obj{"type": "alarm", "alarmId": d.id, "agentId": d.agent, "note": d.note, "commander": d.cmd}
 			if d.taskID != "" {
-				if err := s.emitTaskCheck(tx, after, d.taskID); err != nil {
-					return err
-				}
 				// Never interpolate editable task text into a commander wake.
 				var status string
 				err = tx.QueryRow(`SELECT t.status FROM live_tasks t JOIN members m ON m.group_id=t.group_id
-					JOIN principals p ON p.id=m.principal_id WHERE t.id=? AND t.group_id=? AND t.status<>'done'
+					JOIN principals p ON p.id=m.principal_id WHERE t.id=? AND t.group_id=? AND t.status<>'done' AND t.freeze_reason=''
 					AND m.principal_id=? AND p.disabled=0 AND p.deleted_at IS NULL AND p.id IN (t.created_by,t.assignee_id)`,
 					d.taskID, d.gid, d.agent).Scan(&status)
 				if errors.Is(err, sql.ErrNoRows) {
 					return nil
 				}
 				if err != nil {
+					return err
+				}
+				if err := s.emitTaskCheck(tx, after, d.taskID); err != nil {
 					return err
 				}
 				meta["taskId"], meta["taskStatus"] = d.taskID, status
@@ -375,9 +378,7 @@ func (s *Server) fireAlarms() {
 			return err
 		})
 		if err != nil {
-			if !errors.Is(err, errNotFound()) {
-				s.log.Error("fire alarm", "err", err)
-			}
+			s.log.Error("fire alarm", "err", err)
 			continue
 		}
 		if seq != 0 {
@@ -483,6 +484,18 @@ func (s *Server) jobStarted(c *ctx) (any, error) {
 		if err := tx.QueryRow(`SELECT coalesce(swarm_task,''),agent_id,group_id,queued FROM jobs WHERE id=? AND status='running'`, id).Scan(&task, &agent, &gid, &queued); err != nil {
 			return errNotFound()
 		}
+		if task == "" {
+			// A job secret proves who queued the command, not that the
+			// machine still belongs to an active member of this group.
+			if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM members m JOIN principals p ON p.id=m.principal_id
+				WHERE m.group_id=? AND p.id=? AND p.disabled=0 AND p.deleted_at IS NULL AND p.successor_id IS NULL)`, gid, agent).Scan(&start); err != nil {
+				return err
+			}
+			if !start {
+				_, err := tx.Exec(`UPDATE jobs SET status='failed',ended_at=? WHERE id=? AND queued=1 AND status='running'`, now(), id)
+				return err
+			}
+		}
 		if task != "" && !queued {
 			// Duplicate start request after an uncertain response. Recheck
 			// permission without emitting a second event or changing the clock.
@@ -529,35 +542,47 @@ func (s *Server) jobDone(c *ctx) (any, error) {
 		return obj{"status": status, "duplicate": true}, nil
 	}
 	st := "done"
-	if r.ExitCode == nil || *r.ExitCode != 0 {
+	if r.ExitCode == nil || *r.ExitCode != 0 || strings.TrimSpace(r.Error) != "" {
 		st = "failed"
 	}
-	return obj{"status": st}, s.endJob(id, st, r.ExitCode, r.Tail, r.Error)
+	return s.endJob(id, st, r.ExitCode, r.Tail, r.Error)
 }
 
+// A queued job has a separate deadline. Check the same condition inside the
+// write transaction: a job can leave the queue after the expiry scan.
+const jobExpiredSQL = `started_at+(CASE WHEN queued=1 THEN ? ELSE timeout_min END)*60000<?`
+
 // endJob records the result and posts it to the agent; output is untrusted text from a command.
-func (s *Server) endJob(id, status string, code *int, tail, errText string) error {
+func (s *Server) endJob(id, status string, code *int, tail, errText string) (obj, error) {
 	var agent, gid, label, task string
 	var cmd int
 	var started int64
 	var seq int64
+	receipt := obj{"status": status}
 	err := s.tx(func(tx *sql.Tx, after *[]func()) error {
-		var ec any
-		if code != nil {
-			ec = *code
-		}
-		res, err := tx.Exec(`UPDATE jobs SET status=?,exit_code=?,ended_at=? WHERE id=? AND status='running'`, status, ec, now(), id)
+		var current string
+		var queued, expired bool
+		err := tx.QueryRow(`SELECT agent_id,group_id,label,commander,started_at,coalesce(swarm_task,''),status,queued,`+jobExpiredSQL+`
+			FROM jobs WHERE id=?`, maxJobMin, now(), id).Scan(&agent, &gid, &label, &cmd, &started, &task, &current, &queued, &expired)
 		if err != nil {
-			return err
+			return notFoundIf(err)
 		}
-		if n, _ := res.RowsAffected(); n == 0 {
-			return errNotFound()
+		// Competing callbacks, retries and timeout scans must agree on the
+		// first committed result. Never emit a second message or wake.
+		if current != "running" || (status == "lost" && !expired) {
+			receipt = obj{"status": current, "duplicate": true}
+			return nil
 		}
-		if err := tx.QueryRow(`SELECT agent_id,group_id,label,commander,started_at,coalesce(swarm_task,'') FROM jobs WHERE id=?`, id).Scan(&agent, &gid, &label, &cmd, &started, &task); err != nil {
+		if queued && status == "done" {
+			return errf(409, "job_not_started", "后台任务仍在排队，确认启动后才能报告完成")
+		}
+		if _, err = tx.Exec(`UPDATE jobs SET status=?,exit_code=?,ended_at=? WHERE id=?`, status, code, now(), id); err != nil {
 			return err
 		}
 		var in int
-		tx.QueryRow(`SELECT COUNT(*) FROM members WHERE group_id=? AND principal_id=?`, gid, agent).Scan(&in)
+		if err = tx.QueryRow(`SELECT COUNT(*) FROM members WHERE group_id=? AND principal_id=?`, gid, agent).Scan(&in); err != nil {
+			return err
+		}
 		if in == 0 {
 			return nil
 		}
@@ -586,15 +611,12 @@ func (s *Server) endJob(id, status string, code *int, tail, errText string) erro
 		return err
 	})
 	if err != nil {
-		if errors.Is(err, errNotFound()) {
-			return nil
-		}
-		return err
+		return nil, err
 	}
 	if seq > 0 {
 		s.wk.schedule(agent, gid, "mention", seq, 0, cmd != 0)
 	}
-	return nil
+	return receipt, nil
 }
 
 // truncTail keeps the last n runes.
@@ -618,13 +640,13 @@ func fmtDur(lang string, d time.Duration) string {
 
 // expireJobs marks jobs that never reported back by their timeout as lost.
 func (s *Server) expireJobs() {
-	ids, err := scanStrings(s.db.R.Query(`SELECT id FROM jobs WHERE status='running' AND ((queued=0 AND started_at+timeout_min*60000<?) OR (queued=1 AND started_at+?<?))`, now(), int64(maxJobMin)*60000, now()))
+	ids, err := scanStrings(s.db.R.Query(`SELECT id FROM jobs WHERE status='running' AND `+jobExpiredSQL, maxJobMin, now()))
 	if err != nil {
 		s.log.Error("expire jobs", "err", err)
 		return
 	}
 	for _, id := range ids {
-		if err := s.endJob(id, "lost", nil, "", s.t("超过设定的时限还没有回报结果，可能进程被杀或机器重启了。")); err != nil {
+		if _, err := s.endJob(id, "lost", nil, "", s.t("超过设定的时限还没有回报结果，可能进程被杀或机器重启了。")); err != nil {
 			s.log.Error("expire job", "err", err)
 		}
 	}
@@ -1068,17 +1090,12 @@ func (s *Server) answerDecision(c *ctx) (any, error) {
 	}
 	approve := r.Option != nil && *r.Option == 0
 	if cs, ok := d["changes"].([]settingChange); ok && len(cs) > 0 && approve {
-		for _, ch := range cs {
-			if err := s.ownAgent(s.db.R, c.a, ch.AgentID); err != nil {
-				return nil, errf(403, "forbidden", "只有这些 agent 的 owner 能批准改它们的设置")
-			}
-		}
 		ans += s.t("（已改好 %d 个 agent 的设置）", len(cs))
 	}
 	// Record the answer and its message atomically, before the agent can be woken.
 	save := func(tx *sql.Tx, reply int64) error {
 		if cs, ok := d["changes"].([]settingChange); ok && len(cs) > 0 && approve {
-			if err := applyChanges(tx, cs); err != nil {
+			if err := s.applyChanges(tx, c.a, id); err != nil {
 				return err
 			}
 		}
@@ -1135,8 +1152,14 @@ func (s *Server) cancelDecision(c *ctx) (any, error) {
 	if _, err := s.db.W.Exec(`UPDATE decisions SET status='canceled' WHERE id=? AND status='open'`, id); err != nil {
 		return nil, err
 	}
+	out, err := s.decisionJSON(s.db.R, id)
+	if err != nil {
+		return nil, err
+	}
+	if out["status"] != "canceled" {
+		return nil, errf(409, "conflict", "这个决定已经回复过了")
+	}
 	s.emitDecision(gid, id)
-	out, _ := s.decisionJSON(s.db.R, id)
 	return obj{"decision": out}, nil
 }
 

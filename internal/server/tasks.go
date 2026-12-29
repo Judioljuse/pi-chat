@@ -144,7 +144,7 @@ const taskSelect = `SELECT t.id,t.group_id,g.kind,g.name,t.title,t.note,t.status
  CASE WHEN EXISTS(SELECT 1 FROM decisions d WHERE d.task_id=t.id AND d.group_id=t.group_id AND d.status='open') THEN 'open'
  ELSE coalesce((SELECT d.status FROM decisions d WHERE d.task_id=t.id AND d.group_id=t.group_id ORDER BY d.seq DESC LIMIT 1),'') END,
  coalesce((SELECT CASE WHEN d.task_approval='approved' AND d.status='answered' AND d.ask_to=d.answered_by THEN d.id ELSE '' END
- FROM decisions d WHERE d.task_id=t.id AND d.task_approval IS NOT NULL AND d.status<>'canceled' ORDER BY d.seq DESC LIMIT 1),''),t.depends_on,t.review_of,t.rework_of,
+ FROM decisions d WHERE d.task_id=t.id AND d.task_approval IS NOT NULL ORDER BY d.seq DESC LIMIT 1),''),t.depends_on,t.review_of,t.rework_of,
  coalesce(sl.run_id,''),coalesce(sl.step,''),coalesce(sl.archived,0),EXISTS(SELECT 1 FROM task_origins o WHERE o.task_id=t.id)
  FROM live_tasks t JOIN groups g ON g.id=t.group_id
  LEFT JOIN swarm_links sl ON sl.task_id=t.id
@@ -499,7 +499,7 @@ func taskApproved(q querier, taskID, assignee, owner string) bool {
 	var ok bool
 	err := q.QueryRow(`SELECT task_approval='approved' AND status='answered' AND answered_by=ask_to
 		AND ask_to=COALESCE((SELECT owner_id FROM principals WHERE id=?),?)
-		FROM decisions WHERE task_id=? AND task_approval IS NOT NULL AND status<>'canceled'
+		FROM decisions WHERE task_id=? AND task_approval IS NOT NULL
 		ORDER BY seq DESC LIMIT 1`, assignee, owner, taskID).Scan(&ok)
 	return err == nil && ok
 }
@@ -558,7 +558,7 @@ func (s *Server) updateTaskUsing(a *actor, id string, p taskPatch, transact func
 		return nil, errf(429, "rate_limited", "改任务太频繁了：每个 agent 每小时最多 %d 次", taskWritesPerHr)
 	}
 	var res obj
-	var stopped *taskRow
+	var stopped bool
 	var rejectText string // the review round's text, for the timeline
 	err = transact(func(tx *sql.Tx, after *[]func()) error {
 		t, err := s.loadTask(tx, id)
@@ -603,7 +603,7 @@ func (s *Server) updateTaskUsing(a *actor, id string, p taskPatch, transact func
 				return err
 			}
 			if st == "blocked" && run == nil {
-				stopped = t
+				stopped = true
 			}
 		}
 		if p.DependsOn != nil || p.Review != "" || p.SetAssignee || p.Title != nil || p.Risk != nil || p.Goal != nil || p.ReviewerID != nil || p.IndependentReview != nil || (p.Status != nil && *p.Status == "done") {
@@ -791,8 +791,8 @@ func (s *Server) updateTaskUsing(a *actor, id string, p taskPatch, transact func
 			}
 		}
 		res = s.tasksJSON(tx, a.ID, []taskRow{*t})[0]
-		if stopped != nil {
-			*after = append(*after, func() { s.reviewStopped(stopped) })
+		if stopped {
+			return s.reviewStopped(tx, after, t)
 		}
 		return nil
 	})
@@ -801,36 +801,26 @@ func (s *Server) updateTaskUsing(a *actor, id string, p taskPatch, transact func
 
 // reviewStopped: a task failed review maxReviewRounds times. The group is told, and the boss of
 // whoever does it is woken to decide (rethink, split or drop) instead of another round.
-func (s *Server) reviewStopped(t *taskRow) {
-	boss := ""
-	if t.AssigneeID != "" {
-		boss = s.bossOf(t.AssigneeID)
-	}
-	var in int
-	if boss != "" {
-		s.db.R.QueryRow(`SELECT COUNT(*) FROM members WHERE group_id=? AND principal_id=?`, t.GroupID, boss).Scan(&in)
+func (s *Server) reviewStopped(tx *sql.Tx, after *[]func(), t *taskRow) error {
+	// Create the notice before committing the review. Otherwise a concurrent
+	// reassignment can retire old commands just before this one is created.
+	var forAgent string
+	err := tx.QueryRow(`SELECT principal_id FROM members WHERE group_id=? AND principal_id=(
+		SELECT bot_id FROM bot_helpers WHERE helper_id=? ORDER BY created_at LIMIT 1)`, t.GroupID, t.AssigneeID).Scan(&forAgent)
+	if err != nil && err != sql.ErrNoRows {
+		return err
 	}
 	text := s.t("任务「%s」已经 %d 轮审核没通过，自动停下（标为卡住）。不要再按原方案来回改了：", t.Title, maxReviewRounds)
-	forAgent := ""
-	if in > 0 {
-		forAgent = boss
-		text += s.t("@%s 请决定是换方案、拆小，还是砍掉。", s.principalName(s.db.R, t.GroupID, boss))
+	if forAgent != "" {
+		text += s.t("@%s 请决定是换方案、拆小，还是砍掉。", s.principalName(tx, t.GroupID, forAgent))
 	} else {
 		text += s.t("请负责人的上级或 owner 决定是换方案、拆小，还是砍掉。")
 	}
-	var seq int64
-	err := s.tx(func(tx *sql.Tx, after *[]func()) error {
-		var err error
-		seq, err = s.systemMessageFor(tx, after, t.GroupID, text, obj{"type": "review_stop", "taskId": t.ID, "agentId": nullable(forAgent), "commander": forAgent != ""}, forAgent)
-		return err
-	})
-	if err != nil {
-		s.log.Error("review stop notice", "err", err)
-		return
+	seq, err := s.systemMessageFor(tx, after, t.GroupID, text, obj{"type": "review_stop", "taskId": t.ID, "agentId": nullable(forAgent), "commander": forAgent != ""}, forAgent)
+	if err == nil && forAgent != "" {
+		*after = append(*after, func() { s.wk.schedule(forAgent, t.GroupID, "mention", seq, 0, true) })
 	}
-	if forAgent != "" {
-		s.wk.schedule(forAgent, t.GroupID, "mention", seq, 0, true)
-	}
+	return err
 }
 
 // ---- HTTP ----
@@ -1148,8 +1138,8 @@ func (s *Server) runTasks(agent, gid string) ([]obj, error) {
 		COALESCE(a.fire_at,0),substr(COALESCE(a.note,''),1,80),COALESCE(t.source_seq,0),
 		substr(t.goal,1,100),t.delivery_seq,coalesce(t.delivered_by,''),t.independent_review,
 		coalesce(t.reviewer_id,''),coalesce(t.lead_id,''),substr(t.freeze_reason,1,80),t.scope_version,t.depends_on,t.review_of,t.rework_of,
-		COALESCE((SELECT COALESCE(d.task_approval,d.status) FROM decisions d
-		WHERE d.task_id=t.id AND d.group_id=t.group_id AND d.status<>'canceled' ORDER BY d.status='open' DESC,d.seq DESC LIMIT 1),''),
+		COALESCE((SELECT CASE WHEN d.status='canceled' THEN d.status ELSE COALESCE(d.task_approval,d.status) END FROM decisions d
+		WHERE d.task_id=t.id AND d.group_id=t.group_id ORDER BY d.status='open' DESC,d.seq DESC LIMIT 1),''),
 		coalesce(sl.run_id,''),t.freeze_reason<>'' OR a.fire_at IS NOT NULL OR
 			EXISTS(SELECT 1 FROM decisions d WHERE d.task_id=t.id AND d.group_id=t.group_id AND d.status='open') AS urgent
 		FROM live_tasks t LEFT JOIN alarms a ON a.task_id=t.id AND a.agent_id=?1

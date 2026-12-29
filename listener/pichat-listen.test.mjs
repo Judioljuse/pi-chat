@@ -1714,7 +1714,7 @@ test('Swarm preflight authorises a role once, pins its model and stops automatic
 test('only a fresh agent handoff allows a nightly session reset', async t => {
   const old = { id: 'old', source: 'agent', content: '交接：上次进度', updatedAt: 5 };
   const fresh = { id: 'new', source: 'agent', content: '交接：继续核验', updatedAt: 20 };
-  for (const [label, memories, wantReset, overLimit = false] of [
+  for (const [label, memories, wantReset, overLimit = false, memoryWrites] of [
     ['old handoff still present', [old], false],
     ['older memory returned by a later page', [{ ...fresh, updatedAt: 9 }], false],
     ['readback unavailable', null, false],
@@ -1722,7 +1722,12 @@ test('only a fresh agent handoff allows a nightly session reset', async t => {
     ['ordinary memory', [{ ...fresh, content: 'preference' }], false],
     ['owner memory', [{ ...fresh, source: 'owner' }], false],
     ['empty handoff', [{ ...fresh, content: '交接：  ' }], false],
-    ['new handoff', [fresh], true],
+    ['new handoff on previous server', [fresh], true],
+    ['verified writer', [fresh], true, false, ['new']],
+    ['another run wrote the handoff', [fresh], false, false, ['different']],
+    ['no receipt from this run', [fresh], false, false, []],
+    ['malformed receipt', [fresh], false, false, 'new'],
+    ['changed by owner', [{ ...fresh, source: 'owner' }], false, false, ['new']],
     ['English handoff', [{ ...fresh, content: 'Hand-off: review next step' }], true],
     ['context cap still applies', [], true, true],
   ]) await t.test(label, async () => {
@@ -1737,7 +1742,7 @@ test('only a fresh agent handoff allows a nightly session reset', async t => {
       if (method !== 'GET' || path !== '/me') return request(method, path, ...rest);
       if (++reads === 1) return { id: 'a_me', lang: 'en', memories: [old] };
       if (!memories) throw new Error('offline');
-      return { id: 'a_me', lang: 'en', memories };
+      return { id: 'a_me', lang: 'en', memories, run: { memoryWrites } };
     };
     const run = a.l.runWithSession;
     a.l.runWithSession = async args => ({ ...await run(args), context: overLimit ? 300000 : 100 });

@@ -341,3 +341,87 @@ func TestReplyKeepsMidRunUnread(t *testing.T) {
 		t.Fatalf("still unread: %v", in)
 	}
 }
+
+func TestJobAcknowledgementIsFinal(t *testing.T) {
+	e := newEnv(t)
+	u := e.human("owner")
+	g := u.group("jobs")
+	dev := e.agent(u, "Dev", g)
+	newJob := func(queued bool) (string, string) {
+		j := dev.ok("POST", "/jobs", obj{"groupId": g, "label": "check", "queued": queued})
+		return "/jobs/" + j["job"].(obj)["id"].(string), j["secret"].(string)
+	}
+	worker := e.anon()
+	path, secret := newJob(true)
+	if res := worker.do("POST", path+"/done", obj{"secret": secret, "exitCode": 0}); res.status != 409 {
+		t.Errorf("unstarted job was acknowledged as complete: %v", res.body)
+	} else {
+		worker.ok("POST", path+"/started", obj{"secret": secret})
+		// Simulate an old queue-timeout scan racing this successful start.
+		if res, err := e.s.endJob(strings.TrimPrefix(path, "/jobs/"), "lost", nil, "", ""); err != nil || res["status"] != "running" {
+			t.Fatalf("stale expiry marked a running job lost: %v %v", res, err)
+		}
+		if res := worker.ok("POST", path+"/done", obj{"secret": secret, "exitCode": 0, "error": "runner failed"}); res["status"] != "failed" {
+			t.Errorf("error overridden by zero exit: %v", res)
+		}
+	}
+	path, secret = newJob(true)
+	if res := worker.ok("POST", path+"/done", obj{"secret": secret, "error": "start not confirmed"}); res["status"] != "failed" {
+		t.Fatal("a failed launch must retire the queue entry")
+	}
+
+	path, secret = newJob(false)
+	const n = 8
+	results := make(chan resp, n)
+	start := make(chan struct{})
+	for i := range n {
+		go func() {
+			<-start
+			results <- worker.do("POST", path+"/done", obj{"secret": secret, "exitCode": i % 2})
+		}()
+	}
+	close(start)
+	reports := make([]resp, n)
+	for i := range reports {
+		reports[i] = <-results
+	}
+	receipt := worker.ok("POST", path+"/done", obj{"secret": secret, "exitCode": 0})
+	originals := 0
+	for _, r := range reports {
+		if r.status != 200 || r.body["status"] != receipt["status"] {
+			t.Errorf("conflicting receipts %v vs %v", r.body, receipt)
+		}
+		if r.body["duplicate"] != true {
+			originals++
+		}
+	}
+	var count int
+	err := e.s.db.R.QueryRow(`SELECT count(*) FROM messages WHERE group_id=? AND json_extract(meta,'$.jobId')=?`, g, strings.TrimPrefix(path, "/jobs/")).Scan(&count)
+	if err != nil || count != 1 || originals != 1 {
+		t.Fatalf("expected one result and one wake, original responses=%d messages=%d err=%v", originals, count, err)
+	}
+}
+
+func TestQueuedJobRechecksMembershipBeforeStart(t *testing.T) {
+	e := newEnv(t)
+	u := e.human("owner")
+	g := u.group("check")
+	for _, mode := range []string{"disabled", "removed"} {
+		bot := e.agent(u, mode, g)
+		res := bot.ok("POST", "/jobs", obj{"groupId": g, "label": "delayed work", "queued": true})
+		path := "/jobs/" + res["job"].(obj)["id"].(string)
+		if mode == "disabled" {
+			u.ok("PATCH", "/agents/"+bot.id, obj{"disabled": true})
+		} else {
+			u.ok("DELETE", "/groups/"+g+"/members/"+bot.id, nil)
+		}
+		ack := e.anon().ok("POST", path+"/started", obj{"secret": res["secret"]})
+		if ack["start"] != false {
+			t.Errorf("%s agent got a start confirmation", mode)
+		}
+		got := e.anon().ok("POST", path+"/done", obj{"secret": res["secret"], "exitCode": 0})
+		if got["status"] != "failed" || got["duplicate"] != true {
+			t.Errorf("retired work revived: %v", got)
+		}
+	}
+}

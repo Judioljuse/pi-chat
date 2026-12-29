@@ -47,8 +47,8 @@ func (s *Server) checkExceptions(q querier, agent, gid string, at time.Time) ([]
  SELECT t.id,t.status,substr(t.title,1,80),coalesce(t.assignee_id,''),t.block_count, t.progress, t.progress_at,
  t.delivery_seq,t.independent_review,t.scope_version,t.freeze_reason,t.blocked_by,
  coalesce((SELECT min(a.fire_at) FROM alarms a WHERE a.task_id=t.id),0),
- coalesce((SELECT CASE WHEN d.task_approval='approved' AND d.status='answered' THEN d.answered_at ELSE 0 END
-  FROM decisions d WHERE d.task_id=t.id AND d.task_approval IS NOT NULL AND d.status<>'canceled' ORDER BY d.seq DESC LIMIT 1),0)
+ coalesce((SELECT CASE WHEN d.task_approval='approved' AND d.status='answered' AND d.ask_to=d.answered_by THEN d.answered_at ELSE 0 END
+  FROM decisions d WHERE d.task_id=t.id AND d.task_approval IS NOT NULL ORDER BY d.seq DESC LIMIT 1),0)
  FROM live_tasks t JOIN members m ON m.group_id=t.group_id AND m.principal_id=?1 JOIN allowed a
  WHERE (t.status<>'done' OR t.freeze_reason<>'') AND (t.group_id=a.id OR (a.private AND EXISTS(SELECT 1 FROM members WHERE group_id=t.group_id AND principal_id=a.owner_id)))
  AND NOT EXISTS(SELECT 1 FROM swarm_links sl WHERE sl.task_id=t.id)

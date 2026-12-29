@@ -174,16 +174,6 @@ func (s *Server) fetchMessages(q querier, reader *actor, gid, cond string, args 
 					mo["commander"] = false
 					mo["superseded"] = true
 				}
-				if reader.isAgent() && mo["type"] == "swarm" && mo["agentId"] == reader.ID {
-					if aid != "" || mo["commander"] != true || !s.swarmCommand(q, gid, seq, reader.ID) {
-						mo["inactive"] = true
-						mo["commander"] = false
-					} else {
-						// Unread v1.14 notices have an event ID but no protocol.
-						// Use today's admission policy without rewriting history.
-						mo["protocol"] = swarmProtocol
-					}
-				}
 				m["meta"] = mo
 			}
 		}
@@ -209,7 +199,19 @@ func (s *Server) fetchMessages(q querier, reader *actor, gid, cond string, args 
 	lo, hi := out[0]["seq"].(int64), out[len(out)-1]["seq"].(int64)
 	bySeq := make(map[int64]obj, len(out))
 	for _, m := range out {
-		bySeq[m["seq"].(int64)] = m
+		seq := m["seq"].(int64)
+		bySeq[seq] = m
+		// swarmCommand makes additional queries. Release the history cursor
+		// first, even when every connection is busy serving a reconnect.
+		if mo, ok := m["meta"].(obj); ok && reader.isAgent() && mo["type"] == "swarm" && mo["agentId"] == reader.ID {
+			if m["author"] != nil || mo["commander"] != true || !s.swarmCommand(q, gid, seq, reader.ID) {
+				mo["inactive"] = true
+				mo["commander"] = false
+			} else {
+				// Unread v1.14 notices have an event ID but no protocol.
+				mo["protocol"] = swarmProtocol
+			}
+		}
 		if au, ok := m["author"].(obj); ok && reader.isAgent() {
 			aid := au["id"].(string)
 			au["isYourOwner"] = aid == reader.OwnerID
@@ -281,12 +283,18 @@ func (s *Server) fetchMessages(q querier, reader *actor, gid, cond string, args 
 	for frows.Next() {
 		var seq int64
 		var f fileJSON
-		frows.Scan(&seq, &f.ID, &f.Name, &f.Mime, &f.Size)
+		if err := frows.Scan(&seq, &f.ID, &f.Name, &f.Mime, &f.Size); err != nil {
+			frows.Close()
+			return nil, err
+		}
 		if m := bySeq[seq]; m != nil && !m["recalled"].(bool) {
 			m["files"] = append(m["files"].([]fileJSON), f)
 		}
 	}
 	frows.Close()
+	if err := frows.Err(); err != nil {
+		return nil, err
+	}
 	if err := markExpiredForwards(q, gid, out); err != nil {
 		return nil, err
 	}
@@ -725,8 +733,16 @@ func (s *Server) postMessage(a *actor, r *http.Request, gid string, req sendReq)
 			var oseq int64
 			if tx.QueryRow(`SELECT seq FROM messages WHERE group_id=? AND author_id=? AND op_key=?`, gid, a.ID, req.OpKey).Scan(&oseq) == nil {
 				list, err := s.fetchMessages(tx, a, gid, `m.seq=?2`, oseq)
-				if err != nil || len(list) == 0 {
+				if err != nil {
 					return err
+				}
+				if len(list) == 0 {
+					return errNotFound()
+				}
+				if len(req.Files) > 0 || len(list[0]["files"].([]fileJSON)) > 0 {
+					if err := verifyAttachmentReplay(tx, a, gid, oseq, req, list[0]); err != nil {
+						return err
+					}
 				}
 				if req.meta["type"] == "clarification" {
 					var matches bool

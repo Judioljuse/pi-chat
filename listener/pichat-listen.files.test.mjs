@@ -143,7 +143,7 @@ test('send_file resumes a lost PUT response in the same call with a stable publi
     assert.equal(input.fileSeries, 'quarterly');
     posts.push(input.opKey);
     if (posts.length === 1) return res.destroy(); // commit acknowledged only on retry
-    end({ message: { seq: 9, files: [{ id: fileId, name: 'report.csv', size: bytes.length }] } });
+    end({ message: { groupId: base.gid, text: input.text, replyTo: input.replyTo, seq: 9, files: [{ id: fileId, name: 'report.csv', size: bytes.length }] } });
   });
   service.listen(0, '127.0.0.1');
   await once(service, 'listening');
@@ -189,7 +189,7 @@ test('send_file uses conservative chunks then grows after fast successful chunks
     }
     assert.equal(req.url, '/api/v1/groups/g_one/messages');
     assert.deepEqual(input.files, [fileId]);
-    end({ message: { seq: 11, files: [{ id: fileId, name: 'evidence.bin', size: bytes.length }] } });
+    end({ message: { groupId: base.gid, text: input.text, replyTo: input.replyTo, seq: 11, files: [{ id: fileId, name: 'evidence.bin', size: bytes.length }] } });
   });
   service.listen(0, '127.0.0.1');
   await once(service, 'listening');
@@ -239,7 +239,7 @@ test('the call budget covers every file in one send_file request', async t => {
     }
     const input = JSON.parse(body);
     postCount++;
-    end({ message: { seq: 13, files: input.files.map(id => ({ id, name: byFile.get(id).name, size: 50 })) } });
+    end({ message: { groupId: base.gid, text: input.text, replyTo: input.replyTo, seq: 13, files: input.files.map(id => ({ id, name: byFile.get(id).name, size: 50 })) } });
   });
   service.listen(0, '127.0.0.1');
   await once(service, 'listening');
@@ -275,7 +275,7 @@ test('a 20.52 MB synthetic file at 10 kB/s completes once within the upload budg
       return end(offset === data.length ? {offset, sha256:sum, fileId} : {offset});
     }
     posts++;
-    end({message:{seq:9, files:[{name:'large.bin',id:fileId,size:data.length}]}});
+    end({message:{seq:9, groupId: base.gid, text: JSON.parse(body).text, files:[{name:'large.bin',id:fileId,size:data.length}]}});
   });
   service.listen(0,'127.0.0.1');
   await once(service,'listening');
@@ -304,7 +304,7 @@ test('a disconnected local tool cannot publish an in-flight file', async t => {
       return end({offset:data.length,sha256:hash(data),fileId});
     }
     posts++;
-    end({message:{seq:1,files:[{id:fileId,name:'item.txt',size:data.length}]}});
+    end({message:{seq:1,groupId: base.gid, text: 'item',files:[{id:fileId,name:'item.txt',size:data.length}]}});
   });
   service.listen(0,'127.0.0.1'); await once(service,'listening');
   const bridge = await startFileBridge({...base,root,server:'http://127.0.0.1:'+service.address().port});
@@ -343,4 +343,43 @@ test('send_file does not retry a permission failure or publish unconfirmed data'
   const exec = projectTransfers({ ...base, root, server: 'http://127.0.0.1:' + service.address().port });
   await assert.rejects(exec('send_file', { paths: ['data.txt'], text: 'example' }), /403/);
   assert.deepEqual(calls, ['POST', 'PUT']);
+});
+
+test('send_file checks the recipient, revision and checksum of a replayed attachment', async t => {
+  const root = project(t), data = Buffer.from('same size');
+  fs.writeFileSync(path.join(root, 'report.txt'), data);
+  const sum = hash(data), previous = 'f_zzzzzzzzzzzzzzzz', keys = [];
+  let invalid = '', metadata = 0;
+  const server = createServer(async (req, res) => {
+    const end = value => res.end(JSON.stringify(value));
+    if (req.url.endsWith('/files/' + previous)) {
+      metadata++;
+      return end({ file: { id: previous, name: 'report.txt', size: data.length, sha256: invalid === 'checksum' ? hash(Buffer.from('same name')) : sum } });
+    }
+    const chunks = [];
+    for await (const bytes of req) chunks.push(bytes);
+    const body = JSON.parse(Buffer.concat(chunks));
+    if (req.url.endsWith('/file-uploads')) {
+      return end({ uploadId: 'up_abcdefghijklmnop', offset: data.length, chunkBytes: 1024, sha256: sum, fileId });
+    }
+    keys.push(body.opKey);
+    end({ duplicate: true, message: {
+      seq: invalid === 'seq' ? -1 : 45, groupId: invalid === 'group' ? 'g_other' : base.gid,
+      replyTo: invalid === 'reply' ? 12 : body.replyTo,
+      text: invalid === 'caption' ? 'old' : body.text,
+      files: [{ id: previous, name: 'report.txt', size: data.length }],
+    } });
+  });
+  server.listen(0,'127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+  const exec = projectTransfers({ ...base, root, server: 'http://127.0.0.1:' + server.address().port });
+  const send = (text = 'report') => exec('send_file', { paths: ['report.txt'], text, replyTo: 9 });
+  assert.equal((await send()).files[0].id, previous);
+  await send('different caption');
+  assert.notEqual(keys[0], keys[1]);
+  for (invalid of ['group', 'seq', 'reply', 'caption', 'checksum']) {
+    await assert.rejects(send(), /not confirmed|do not match/);
+  }
+  assert.equal(metadata, 3);
 });

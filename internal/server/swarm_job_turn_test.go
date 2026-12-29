@@ -21,9 +21,10 @@ func TestSwarmJobResultTurn(t *testing.T) {
 				l.control("pause", "")
 			}
 			if status == "lost" {
-				if err := l.s.endJob(id, "lost", nil, "", ""); err != nil {
+				if _, err := l.s.db.W.Exec(`UPDATE jobs SET started_at=0 WHERE id=?`, id); err != nil {
 					t.Fatal(err)
 				}
+				l.s.expireJobs()
 			} else {
 				code := 0
 				if status == "failed" {

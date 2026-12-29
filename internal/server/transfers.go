@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -45,6 +46,36 @@ func (s *Server) transferAccess(q querier, a *actor, gid string, write bool) err
 	// the same turn as an ordinary reply (which does not re-check direction), and
 	// rejecting here leaves staged files that expire after 24 hours. The
 	// message post keeps its own direction rule.
+	return nil
+}
+
+// Re-uploading after a lost receipt can produce new staging IDs. Only
+// acknowledge the earlier post if the attachment contents and context match.
+func verifyAttachmentReplay(tx *sql.Tx, a *actor, gid string, seq int64, req sendReq, msg obj) error {
+	changed := errf(409, "attachment_changed", "同一发送请求的附件、说明或关联任务已变化，或消息已撤回。请核对群内记录")
+	var reply any
+	if req.ReplyTo != nil {
+		reply = *req.ReplyTo
+	}
+	meta, _ := msg["meta"].(obj)
+	if msg["recalled"] == true || msg["text"] != req.Text || msg["replyTo"] != reply || meta["sourceDigest"] != req.meta["sourceDigest"] || len(req.Files) == 0 || len(req.Files) != len(msg["files"].([]fileJSON)) {
+		return changed
+	}
+	expected, err := scanStrings(tx.Query(`SELECT json_array(name,size,sha256,coalesce(nullif(?,''),name)) AS item
+		FROM files WHERE uploader_id=? AND id IN (SELECT value FROM json_each(?))
+		AND ((group_id=? AND seq=?) OR (group_id IS NULL AND upload_group IN ('',?))) ORDER BY item`,
+		req.FileSeries, a.ID, mustJSON(req.Files), gid, seq, gid))
+	if err != nil {
+		return err
+	}
+	actual, err := scanStrings(tx.Query(`SELECT json_array(name,size,sha256,series) AS item
+		FROM files WHERE group_id=? AND seq=? AND file_task_id=? ORDER BY item`, gid, seq, req.FileTaskID))
+	if err != nil {
+		return err
+	}
+	if len(expected) != len(req.Files) || !slices.Equal(expected, actual) {
+		return changed
+	}
 	return nil
 }
 

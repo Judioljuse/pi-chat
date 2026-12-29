@@ -62,6 +62,32 @@ func deliveryAuthor(q querier, gid string, seq int64) (string, error) {
 	}
 	return author, nil
 }
+
+// Compare the last rejected post in this group only. IDs, names and order can
+// change on re-upload. Keep duplicate files in the comparison, and allow a
+// changed report with the same caption. This is not a semantic review.
+func repeatsRejectedDelivery(q querier, gid string, rejected, seq int64) (bool, error) {
+	var oldBody, body string
+	var sameFiles bool
+	err := q.QueryRow(`SELECT old.body,cur.body,
+		(SELECT group_concat(sha256,',' ORDER BY sha256) FROM files WHERE group_id=old.group_id AND seq=old.seq) IS
+		(SELECT group_concat(sha256,',' ORDER BY sha256) FROM files WHERE group_id=cur.group_id AND seq=cur.seq)
+		FROM messages old JOIN messages cur ON cur.group_id=old.group_id
+		WHERE old.group_id=? AND old.seq=? AND cur.seq=? AND old.recalled_at IS NULL`, gid, rejected, seq).Scan(&oldBody, &body, &sameFiles)
+	if err == sql.ErrNoRows {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	normalize := func(text string) string { return strings.TrimSpace(strings.ReplaceAll(text, "\r\n", "\n")) }
+	return sameFiles && normalize(oldBody) == normalize(body), nil
+}
+
+func rejectedDelivery() error {
+	return errf(409, "delivery_rejected", "此版交付已打回，请关联修改后新发的成果消息")
+}
+
 func (s *Server) evidenceChanges(tx *sql.Tx, after *[]func(), a *actor, t *taskRow, p taskPatch) ([]string, []any, error) {
 	var sets []string
 	var args []any
@@ -151,12 +177,8 @@ func (s *Server) evidenceChanges(tx *sql.Tx, after *[]func(), a *actor, t *taskR
 	seq := t.DeliverySeq
 	if p.DeliverySeq != nil {
 		seq = *p.DeliverySeq
-		var rejected int64
-		if err := tx.QueryRow(`SELECT rejected_seq FROM tasks WHERE id=?`, t.ID).Scan(&rejected); err != nil {
-			return nil, nil, err
-		}
-		if rejected > 0 && seq <= rejected {
-			return nil, nil, errf(409, "delivery_rejected", "此版交付已打回，请关联修改后新发的成果消息")
+		if t.RejectedSeq > 0 && seq <= t.RejectedSeq {
+			return nil, nil, rejectedDelivery()
 		}
 		if seq <= 0 {
 			return nil, nil, badRequest("交付必须关联本群有效的成果消息或附件")
@@ -168,6 +190,15 @@ func (s *Server) evidenceChanges(tx *sql.Tx, after *[]func(), a *actor, t *taskR
 		}
 		if a.isAgent() && a.ID != author {
 			return nil, nil, errf(403, "forbidden", "agent 只能提交自己发送的成果消息")
+		}
+		if t.RejectedSeq > 0 && seq != t.DeliverySeq {
+			repeated, err := repeatsRejectedDelivery(tx, t.GroupID, t.RejectedSeq, seq)
+			if err != nil {
+				return nil, nil, err
+			}
+			if repeated {
+				return nil, nil, rejectedDelivery()
+			}
 		}
 		add("delivery_seq", seq)
 		add("delivered_by", author)
@@ -199,6 +230,11 @@ func (s *Server) evidenceChanges(tx *sql.Tx, after *[]func(), a *actor, t *taskR
 		}
 		add("reviewed_by", a.ID)
 	}
+	// A missing revision is neither an accepted delivery nor another
+	// review round. Ordinary cards without a previous submission stay usable.
+	if t.RejectedSeq > 0 && seq == 0 && (closing || p.Review == "reject") {
+		return nil, nil, rejectedDelivery()
+	}
 	if p.Review == "reject" {
 		if required && (p.changesEvidence() || reviewer != "" && reviewer != a.ID) {
 			return nil, nil, independentRequired()
@@ -214,9 +250,18 @@ func (s *Server) evidenceChanges(tx *sql.Tx, after *[]func(), a *actor, t *taskR
 			add("delivered_by", nil)
 		}
 	}
-	if t.Risk == "high" && len(sets) > 0 && (p.changesEvidence() || p.Review == "reject") {
+	if t.Risk == "high" && (p.changesEvidence() || p.Review == "reject") {
 		if err := s.watchApprovalChange(tx, after, t); err != nil {
 			return nil, nil, err
+		}
+		// With no linked delivery there is no delivery_seq change to fire
+		// the evidence trigger. Retire even an approval still being opened.
+		if p.Review == "reject" && seq == 0 {
+			add("scope_version", t.ScopeVersion+1)
+			if _, err := tx.Exec(`UPDATE decisions SET task_approval=NULL,status=CASE WHEN status='open' THEN 'canceled' ELSE status END
+				WHERE task_id=? AND task_approval IS NOT NULL`, t.ID); err != nil {
+				return nil, nil, err
+			}
 		}
 	}
 	return sets, args, nil

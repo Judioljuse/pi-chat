@@ -1,5 +1,11 @@
 package store
 
+// Only index active task reminders. Retiring one keeps the original system
+// message in history, but removes it from the inbox and command replay.
+const activeNotice = `kind='system' AND author_id IS NULL AND json_valid(meta)
+ AND json_extract(meta,'$.type') IN ('alarm','review_stop')
+ AND json_extract(meta,'$.taskId') IS NOT NULL AND coalesce(json_extract(meta,'$.inactive'),0)=0`
+
 // Schema migrations; the Chinese text is SQL comments, not UI. i18n-ignore: SQL
 var migrations = []string{`
 CREATE TABLE principals (
@@ -1001,4 +1007,42 @@ CREATE TRIGGER task_context_recall AFTER UPDATE OF recalled_at ON messages
   SELECT 1 FROM json_each(sources) s JOIN tasks t ON t.id=s.value
   WHERE t.group_id=NEW.group_id AND (t.source_seq=NEW.seq OR t.delivery_seq=NEW.seq));
 END;
+`,
+	// 58: task checks may have already fired while their recipient was
+	// offline. Retire them at the same boundary as unfired checks.
+	`
+CREATE INDEX ix_task_notice ON messages(json_extract(meta,'$.taskId')) WHERE ` + activeNotice + `;
+CREATE VIEW active_task_notices AS SELECT id,group_id,seq,json_extract(meta,'$.taskId') AS task_id,
+ json_extract(meta,'$.type') AS notice,json_extract(meta,'$.agentId') AS agent_id
+ FROM messages WHERE ` + activeNotice + `;
+CREATE TRIGGER retire_task_notice INSTEAD OF DELETE ON active_task_notices BEGIN
+ DELETE FROM mentions WHERE group_id=OLD.group_id AND seq=OLD.seq;
+ UPDATE messages SET meta=json_set(meta,'$.commander',json('false'),'$.inactive',json('true')) WHERE id=OLD.id;
+END;
+CREATE TRIGGER retire_task_checks AFTER UPDATE OF status,assignee_id,group_id,title,risk,goal,lead_id,freeze_reason ON tasks
+WHEN NEW.assignee_id IS NOT OLD.assignee_id OR NEW.group_id<>OLD.group_id OR NEW.title<>OLD.title OR NEW.risk<>OLD.risk
+ OR NEW.goal<>OLD.goal OR NEW.lead_id IS NOT OLD.lead_id OR NEW.freeze_reason<>OLD.freeze_reason
+ OR (NEW.status<>OLD.status AND (NEW.status='done' OR OLD.status='done'))
+BEGIN
+ DELETE FROM alarms WHERE task_id=OLD.id;
+ DELETE FROM active_task_notices WHERE task_id=OLD.id;
+END;
+CREATE TRIGGER retire_review_stop AFTER UPDATE OF status ON tasks
+WHEN OLD.status='blocked' AND NEW.status<>'blocked' BEGIN
+ DELETE FROM active_task_notices WHERE task_id=OLD.id AND notice='review_stop';
+END;
+CREATE TRIGGER retire_deleted_checks AFTER DELETE ON tasks BEGIN
+ DELETE FROM active_task_notices WHERE task_id=OLD.id;
+END;
+CREATE TRIGGER retire_trashed_checks AFTER INSERT ON task_trash BEGIN
+ DELETE FROM alarms WHERE task_id=NEW.task_id;
+ DELETE FROM active_task_notices WHERE task_id=NEW.task_id;
+END;
+DELETE FROM alarms WHERE task_id IS NOT NULL AND NOT EXISTS
+ (SELECT 1 FROM live_tasks t WHERE t.id=alarms.task_id AND t.group_id=alarms.group_id
+ AND t.status<>'done' AND t.freeze_reason='' AND alarms.agent_id IN (t.created_by,t.assignee_id));
+DELETE FROM active_task_notices WHERE NOT EXISTS
+ (SELECT 1 FROM live_tasks t WHERE t.id=active_task_notices.task_id AND t.group_id=active_task_notices.group_id
+ AND t.status<>'done' AND t.freeze_reason='' AND
+ ((notice='alarm' AND agent_id IN (t.created_by,t.assignee_id)) OR (notice='review_stop' AND t.status='blocked')));
 `}

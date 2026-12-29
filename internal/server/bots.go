@@ -76,18 +76,27 @@ func cleanMemory(c string) (string, error) {
 	return c, nil
 }
 
-func (s *Server) addMemory(agent, content, source string) (memory, error) {
+func (s *Server) addMemory(a *actor, agent, content, source string) (memory, error) {
 	c, err := cleanMemory(content)
 	if err != nil {
 		return memory{}, err
 	}
-	var n int
-	s.db.R.QueryRow(`SELECT COUNT(*) FROM bot_memories WHERE agent_id=?`, agent).Scan(&n)
-	if n >= maxMemories {
-		return memory{}, errf(409, "conflict", "记忆已经有 %d 条了，先删掉过时的", maxMemories)
-	}
-	m := memory{ID: store.NewID("mem_"), Content: c, Source: source, CreatedAt: now(), UpdatedAt: now()}
-	_, err = s.db.W.Exec(`INSERT INTO bot_memories(id,agent_id,content,source,created_at,updated_at) VALUES(?,?,?,?,?,?)`, m.ID, agent, m.Content, m.Source, m.CreatedAt, m.UpdatedAt)
+	m := memory{ID: store.NewID("mem_"), Content: c, Source: source}
+	err = s.tx(func(tx *sql.Tx, _ *[]func()) error {
+		n, err := countInt(tx, `SELECT COUNT(*) FROM bot_memories WHERE agent_id=?`, agent)
+		if err != nil {
+			return err
+		}
+		if n >= maxMemories {
+			return errf(409, "conflict", "记忆已经有 %d 条了，先删掉过时的", maxMemories)
+		}
+		m.CreatedAt = now()
+		m.UpdatedAt = m.CreatedAt
+		if _, err = tx.Exec(`INSERT INTO bot_memories(id,agent_id,content,source,created_at,updated_at) VALUES(?,?,?,?,?,?)`, m.ID, agent, m.Content, m.Source, m.CreatedAt, m.UpdatedAt); err != nil {
+			return err
+		}
+		return recordEffect(tx, a, "memory", m.ID)
+	})
 	return m, err
 }
 
@@ -135,7 +144,7 @@ func (s *Server) postAgentMemory(c *ctx) (any, error) {
 	if err := c.decode(&req); err != nil {
 		return nil, err
 	}
-	m, err := s.addMemory(id, req.Content, "owner")
+	m, err := s.addMemory(c.a, id, req.Content, "owner")
 	if err != nil {
 		return nil, err
 	}
@@ -361,7 +370,7 @@ func (s *Server) toolMemoryWrite(a *actor, args toolArgs) obj {
 	if err := opsAllowed(a); err != nil {
 		return toolErrFrom(s.actorLang(a), err)
 	}
-	m, err := s.addMemory(a.ID, args.Content, "agent")
+	m, err := s.addMemory(a, a.ID, args.Content, "agent")
 	if err != nil {
 		return toolErrFrom(s.actorLang(a), err)
 	}

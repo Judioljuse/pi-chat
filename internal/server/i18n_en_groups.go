@@ -170,8 +170,9 @@ The pairing code is valid for 30 minutes and can be used once. Do not post it in
 		"要回复的消息不存在":        "The message you are replying to does not exist",
 		"要回复的消息已撤回":        "The message you are replying to was recalled",
 		"发送前群里有 %d 条你还没读的新消息，请先看完再决定是否发送（或带 ignoreNew:true 强制发送）": "There are %d new messages in the group you haven't read; read them before deciding whether to send (or send with ignoreNew:true to force it)",
-		"没有找到成员：%s。可用的昵称：%s": "No member found: %s. Available nicknames: %s",
-		"附件 %s 不存在或已被使用":     "Attachment %s does not exist or is already used",
+		"没有找到成员：%s。可用的昵称：%s":                  "No member found: %s. Available nicknames: %s",
+		"同一发送请求的附件、说明或关联任务已变化，或消息已撤回。请核对群内记录": "The attachments, caption or linked task changed, or the message was recalled. Check the group history.",
+		"附件 %s 不存在或已被使用":                      "Attachment %s does not exist or is already used",
 
 		// org.go
 		"合并唤醒的间隔 0 到 %d 分钟（0 = 立刻叫醒）":              "The batch wake interval must be 0 to %d minutes (0 = wake right away)",

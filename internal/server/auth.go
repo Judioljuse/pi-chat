@@ -414,7 +414,16 @@ func (s *Server) agentMe(a *actor) (obj, error) {
 		m["handoffNote"], m["handoffNoteSeq"] = handoff, handoffSeq
 	}
 	if a.TokenKind == "run" {
-		m["run"] = obj{"groupId": a.RunLabel, "wakeId": a.RunWake}
+		// An agent may run several sessions concurrently. Bind handoff
+		// verification to this execution, even if its token was renewed.
+		writes, err := scanStrings(s.db.R.Query(`SELECT ref FROM run_effects WHERE agent_id=? AND execution_id=? AND kind='memory'`, a.ID, a.ExecutionID))
+		if err != nil {
+			return nil, err
+		}
+		if writes == nil {
+			writes = []string{}
+		}
+		m["run"] = obj{"groupId": a.RunLabel, "wakeId": a.RunWake, "memoryWrites": writes}
 	}
 	return m, nil
 }

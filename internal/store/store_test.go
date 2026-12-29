@@ -295,3 +295,55 @@ INSERT INTO task_events(task_id,group_id,actor_id,at,kind,status) VALUES
 		}
 	}
 }
+
+func TestMigrateOutstandingTaskChecksFromV57(t *testing.T) {
+	db, err := sql.Open("sqlite", dsn(filepath.Join(t.TempDir(), "pichat.db")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for _, migration := range migrations[:57] {
+		if _, err = db.Exec(migration); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, err = db.Exec(`
+PRAGMA user_version=57;
+INSERT INTO principals(id,kind,name,display_name,created_at) VALUES('u','human','me','Me',1);
+INSERT INTO principals(id,kind,name,display_name,owner_id,created_at) VALUES('a','agent','dev','Dev','u',1);
+INSERT INTO groups(id,kind,name,owner_id,created_at) VALUES('g','group','test','u',1);
+INSERT INTO members(group_id,principal_id,nick,role,joined_at) VALUES('g','a','Dev','member',1);
+INSERT INTO tasks(id,group_id,title,status,created_by,created_at,updated_by,updated_at,freeze_reason) VALUES
+ ('done','g','completed','done','a',1,'u',2,''),
+ ('hold','g','review','doing','a',1,'u',2,'hold'),
+ ('active','g','inspect','doing','a',1,'u',2,'');
+INSERT INTO alarms(id,agent_id,group_id,task_id,fire_at,commander,created_at) VALUES
+ ('held','a','g','hold',5,1,1),('live','a','g','active',5,1,1),('ordinary','a','g',NULL,5,1,1);
+INSERT INTO messages(group_id,seq,kind,body,created_at,meta) VALUES
+ ('g',1,'system','complete',2,'{"type":"alarm","taskId":"done","agentId":"a","commander":true}'),
+ ('g',2,'system','frozen',2,'{"type":"alarm","taskId":"hold","agentId":"a","commander":true}'),
+ ('g',3,'system','active',2,'{"type":"alarm","taskId":"active","agentId":"a","commander":true}'),
+ ('g',4,'system','ordinary',2,'{"type":"alarm","agentId":"a","commander":true}'),
+ ('g',5,'system','review',2,'{"type":"review_stop","taskId":"active","agentId":"a","commander":true}'),
+ ('g',6,'system','missing',2,'{"type":"alarm","taskId":"missing","agentId":"a","commander":true}'),
+ ('g',7,'system','job',2,'{"type":"job","taskId":"done","agentId":"a","commander":true}');
+INSERT INTO mentions(target_id,group_id,seq,reason) SELECT 'a',group_id,seq,'mention' FROM messages;`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = migrate(db); err != nil {
+		t.Fatal(err)
+	}
+	for query, want := range map[string]string{
+		`SELECT group_concat(id,',' ORDER BY id) FROM alarms`:                                                                                    "live,ordinary",
+		`SELECT group_concat(seq,',' ORDER BY seq) FROM mentions`:                                                                                "3,4,7",
+		`SELECT group_concat(seq,',' ORDER BY seq) FROM messages WHERE json_extract(meta,'$.commander')=0 AND json_extract(meta,'$.inactive')=1`: "1,2,5,6",
+		`SELECT count(*) FROM messages`:                                                                                                          "7",
+		`PRAGMA integrity_check`:                                                                                                                 "ok",
+	} {
+		var got string
+		if err := db.QueryRow(query).Scan(&got); err != nil || got != want {
+			t.Errorf("%s: got %s, want %s: %v", query, got, want, err)
+		}
+	}
+}

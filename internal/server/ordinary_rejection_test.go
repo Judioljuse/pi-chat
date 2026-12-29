@@ -58,3 +58,61 @@ func TestOrdinaryRejectionCannotReplaceDelivery(t *testing.T) {
 		t.Fatal("a conflicting review changed the task")
 	}
 }
+
+func TestRejectedDeliveryNeedsNewEvidence(t *testing.T) {
+	e := newEnv(t)
+	owner := e.human("owner")
+	g := owner.group("team")
+	dev := e.agent(owner, "Dev", g)
+	for _, independent := range []bool{false, true} {
+		task := taskOf(owner.ok("POST", "/groups/"+g+"/tasks", obj{
+			"title": "draft", "assigneeId": dev.id, "dependsOn": []string{}, "independentReview": independent,
+		}))
+		path := "/tasks/" + task["id"].(string)
+		post := func(body string) any {
+			return dev.send(g, obj{"text": body, "ignoreNew": true})["message"].(obj)["seq"]
+		}
+		const report = "Report with 2 cases"
+		dev.ok("PATCH", path, obj{"deliverySeq": post(report)})
+		owner.ok("PATCH", path, obj{"review": "reject", "note": "add the missing case"})
+		for _, change := range []obj{
+			{"review": "reject"}, {"review": "pass"}, {"status": "done"},
+			{"deliverySeq": post("  " + report + "\n")},
+		} {
+			if got := owner.do("PATCH", path, change); got.status != 409 {
+				t.Errorf("independent=%v accepted %v without a revision, status=%d", independent, change, got.status)
+			}
+		}
+		current, err := e.s.loadTask(e.s.db.R, task["id"].(string))
+		if err != nil || current.Status != "doing" || current.Rounds != 1 || current.DeliverySeq != 0 {
+			t.Fatalf("stale operations changed review state: %+v, %v", current, err)
+		}
+		dev.ok("PATCH", path, obj{"deliverySeq": post("Report with 3 cases")})
+		owner.ok("PATCH", path, obj{"review": "pass"})
+	}
+}
+
+func TestRejectedDeliveryComparesFileContents(t *testing.T) {
+	e := newEnv(t)
+	owner := e.human("owner")
+	qa := e.human("reviewer")
+	g := owner.group("reports", qa)
+	task := taskOf(owner.ok("POST", "/groups/"+g+"/tasks", obj{
+		"title": "draft", "assigneeId": owner.id, "dependsOn": []string{},
+	}))
+	path := "/tasks/" + task["id"].(string)
+	post := func(name, data string, reverse bool) any {
+		files := []string{uploadAs(t, owner, "info.txt", []byte("about")), uploadAs(t, owner, name, []byte(data))}
+		if reverse {
+			files[0], files[1] = files[1], files[0]
+		}
+		return owner.send(g, obj{"text": "Report", "files": files})["message"].(obj)["seq"]
+	}
+	owner.ok("PATCH", path, obj{"deliverySeq": post("v1.txt", "old", false)})
+	qa.ok("PATCH", path, obj{"review": "reject", "note": "update the attachment"})
+	if got := owner.do("PATCH", path, obj{"deliverySeq": post("v2.txt", "old", true)}); got.errCode() != "delivery_rejected" {
+		t.Errorf("renaming files or changing their order must not make a new delivery: %v", got.status)
+	}
+	owner.ok("PATCH", path, obj{"deliverySeq": post("v1.txt", "new", false)})
+	qa.ok("PATCH", path, obj{"review": "pass"})
+}

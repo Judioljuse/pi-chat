@@ -217,3 +217,103 @@ func TestUploadMismatchAndExpiry(t *testing.T) {
 		t.Fatal("stale upload retained")
 	}
 }
+
+func TestAttachmentRetryVerifiesOriginalDelivery(t *testing.T) {
+	e := newEnv(t)
+	u := e.human("owner")
+	g := u.group("delivery")
+	a := e.agent(u, "maker", g)
+	seq := u.send(g, obj{"text": "@maker send part A"})["message"].(obj)["seq"]
+	task := func(label string) any {
+		return taskOf(u.ok("POST", "/groups/"+g+"/tasks", obj{"dependsOn": []string{}, "assigneeId": a.id, "title": label}))["id"]
+	}
+	first, second := task("monthly"), task("quarterly")
+	upload := func(text string) string {
+		data := []byte(text)
+		sum := fileHash(data)
+		begin := a.ok("POST", "/groups/"+g+"/file-uploads", obj{"name": "report.txt", "size": len(data), "sha256": sum})
+		return a.chunk(begin["uploadId"].(string), 0, data, sum, 200)["fileId"].(string)
+	}
+	request := func(fid string) obj {
+		return obj{"text": "evidence", "files": []string{fid}, "fileTaskId": first, "fileSeries": "report", "opKey": "files:stable", "replyTo": seq, "ignoreNew": true}
+	}
+	original := request(upload("first"))
+	posted := a.send(g, original)["message"].(obj)
+	resubmitted := request(upload("first"))
+	for _, r := range []obj{original, resubmitted} {
+		if ack := a.send(g, r); ack["duplicate"] != true || ack["message"].(obj)["seq"] != posted["seq"] {
+			t.Fatal("lost response must replay original receipt")
+		}
+	}
+	for _, delta := range []obj{{"files": []string{upload("other")}}, {"files": []string{}, "fileSeries": "", "fileTaskId": ""}, {"fileSeries": "other"}, {"fileTaskId": second}, {"text": "changed"}, {"replyTo": nil}} {
+		req := request(original["files"].([]string)[0])
+		for k, v := range delta {
+			req[k] = v
+		}
+		if got := a.do("POST", "/groups/"+g+"/messages", req); got.status != 409 || got.errCode() != "attachment_changed" {
+			t.Errorf("incorrect receipt for %v: HTTP %d %s", delta, got.status, got.errCode())
+		}
+	}
+	if lastMessage(t, u, g)["seq"] != posted["seq"] {
+		t.Fatal("duplicate message")
+	}
+	a.ok("DELETE", fmt.Sprintf("/groups/%s/messages/%.0f", g, posted["seq"]), nil)
+	if got := a.do("POST", "/groups/"+g+"/messages", resubmitted); got.status != 409 {
+		t.Fatal("acknowledged a recalled receipt")
+	}
+}
+
+func TestFileRevisionThroughOwnerAndIndependentReview(t *testing.T) {
+	e := newEnv(t)
+	u := e.human("owner")
+	g := u.group("quarter close")
+	lead, dev, qa := e.agent(u, "Lead", g), e.agent(u, "Maker", g), e.agent(u, "Auditor", g)
+	row := taskOf(u.ok("POST", "/groups/"+g+"/tasks", obj{
+		"title": "Release invoice report", "goal": "Account for credits", "risk": "high", "status": "doing",
+		"assigneeId": dev.id, "leadId": lead.id, "reviewerId": qa.id, "dependsOn": []string{},
+	}))
+	id := row["id"].(string)
+	task := "/tasks/" + id
+	dev.ok("POST", "/alarms", obj{"groupId": g, "taskId": id, "note": "check proof", "inMinutes": 10})
+	post := func(key, content string) any {
+		data := []byte(content)
+		digest := fileHash(data)
+		stage := dev.ok("POST", "/groups/"+g+"/file-uploads", obj{"name": "invoice.csv", "size": len(data), "sha256": digest})
+		file := dev.chunk(stage["uploadId"].(string), 0, data, digest, 200)["fileId"].(string)
+		p := obj{"opKey": key, "files": []string{file}, "fileTaskId": id, "fileSeries": "invoices", "text": "Report ready", "ignoreNew": true}
+		first := dev.send(g, p)["message"].(obj)["seq"]
+		if second := dev.send(g, p); second["duplicate"] != true || second["message"].(obj)["seq"] != first {
+			t.Fatal("duplicate upload")
+		}
+		return first
+	}
+	approve := func() string {
+		d := lead.ok("POST", "/groups/"+g+"/decisions", obj{"taskId": id, "question": "Release invoices?", "options": []string{"yes", "no"}})["decision"].(obj)
+		key := d["id"].(string)
+		u.ok("POST", "/decisions/"+key+"/answer", obj{"option": 0})
+		return key
+	}
+	first := post("files:draft", "amount\n12\n")
+	submitted := taskOf(dev.ok("PATCH", task, obj{"deliverySeq": first}))
+	approve()
+	qa.ok("PATCH", task, obj{"review": "reject", "note": "one credit is missing", "scopeVersion": submitted["scopeVersion"]})
+	if got := dev.do("PATCH", task, obj{"deliverySeq": post("files:renamed", "amount\n12\n")}); got.errCode() != "delivery_rejected" {
+		t.Fatal(got)
+	}
+	revised := post("files:fixed", "amount\n10\n")
+	latest := taskOf(dev.ok("PATCH", task, obj{"deliverySeq": revised}))
+	if latest["approvalId"] != "" || qa.do("PATCH", task, obj{"review": "pass", "scopeVersion": latest["scopeVersion"]}).status != 409 {
+		t.Fatal("reused approval")
+	}
+	approval := approve()
+	if qa.do("PATCH", task, obj{"review": "pass", "scopeVersion": submitted["scopeVersion"]}).status != 409 {
+		t.Fatal("stale review")
+	}
+	final := taskOf(qa.ok("PATCH", task, obj{"review": "pass", "scopeVersion": latest["scopeVersion"]}))
+	if final["approvalId"] != approval || final["deliverySeq"] != revised || final["reviewedBy"] != qa.id || final["status"] != "done" {
+		t.Fatal(final)
+	}
+	if len(dev.ok("GET", "/alarms", nil)["alarms"].([]any)) != 0 {
+		t.Fatal("closed report retained a follow-up")
+	}
+}

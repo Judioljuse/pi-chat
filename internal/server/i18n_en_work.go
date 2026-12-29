@@ -137,6 +137,8 @@ func init() {
 		"label 1 到 %d 字":                      "label must be 1 to %d characters",
 		"timeoutMin 最多 %d（7 天）":               "timeoutMin can be at most %d (7 days)",
 		"每个 agent 最多同时跑 %d 个后台任务":             "Each agent can run at most %d background jobs at a time",
+		"后台任务仍在排队，确认启动后才能报告完成":                "This job is still queued. Confirm it has started before reporting completion.",
+		"设置或定时任务已更改，请核对后重新申请":                 "The settings or schedule have changed. Check the current values and submit a new proposal.",
 		"没有这个后台任务":                            "No such background job",
 		"✅ 后台任务完成":                            "✅ Background job done",
 		"❌ 后台任务失败":                            "❌ Background job failed",
