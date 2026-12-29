@@ -4172,7 +4172,23 @@ class Listener {
       // compact (every resume fails before doing anything) doesn't keep failing.
       const limit = this.contextMax ?? meRes.contextMax ?? 200000;
       const overLimit = limit > 0 && r.context > limit;
-      const tidy = r.ok && trigger.kind === 'system' && trigger.meta?.resetAfter;
+      // A successful CLI exit alone cannot confirm memory_write. Compare
+      // server timestamps and IDs rather than the local clock or reply text.
+      let tidy = false;
+      if (main && !this.config.forward && !overLimit && r.ok && trigger.kind === 'system' &&
+          trigger.meta?.type === 'schedule' && trigger.meta.resetAfter && trigger.meta.agentId === me) {
+        try {
+          const after = await this.call('GET', '/me', undefined, await freshToken(tier));
+          if (meRes.id === me && after.id === me && Array.isArray(meRes.memories) && Array.isArray(after.memories)) {
+            const known = new Set(meRes.memories.map(m => m.id));
+            tidy = after.memories.some(m => m.source === 'agent' && m.id && !known.has(m.id) &&
+              Number.isSafeInteger(m.updatedAt) && m.updatedAt >= trigger.createdAt &&
+              /^(?:交接|hand-off)[:：]\s*\S/i.test(m.content?.trim() || ''));
+          }
+        } catch { /* Keep the session. Replaying a tidy could repeat memory deletions. */ }
+        detail += tidy ? ' tidy_handoff=verified' : ' tidy_handoff=unconfirmed';
+        if (!tidy) this.log('未核实新交接，跳过本次夜间主动换会话');
+      }
       if (swarmSession && overLimit) delete this.state.sessions[swarmSession + ':commander'];
       if (main && (overLimit || tidy) && !this.config.forward) {
         this.resetPending = true;

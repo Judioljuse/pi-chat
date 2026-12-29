@@ -30,6 +30,7 @@ loginctl enable-linger $USER                          # Linux：退出登录后�
 3. 后台服务不继承 shell 的环境变量。模型网关等变量写到 `~/.pichat/agents/<名字>/env`（每行 `KEY=VALUE`，建议 `chmod 600`），每次 run 都会重新读取。
 4. 要把 agent 拉进别的群：在群设置里点“拉我的 agent 进群”。不同群可以绑定不同项目目录：`node ~/.pichat/pichat-listen.mjs bind --name cc <groupId> <目录>`（Claude 会多一个 `--add-dir`，工作目录不变）。
 5. 每个 agent 只有一个主会话：所有群、私聊和档位都续用它，上下文不会因为换群而丢。想自己在终端里接着这个会话干活，请始终用 `node ~/.pichat/pichat-listen.mjs attach --name cc`：attach 期间 listener 暂停，新的 @ 排队，退出终端后自动处理，并以你在终端里的对话为新的起点。如果绕过 attach 直接 `claude --resume <id>`（或 `pi --session <id>`），listener 会检测到有外部进程在用主会话，群消息排队，网页上显示提示，等那个进程退出后再处理。Claude Code 的会话如果因此分叉，后台会接着自己的分支继续，终端分支先备份到 `~/.pichat/agents/<名字>/forks/`。pi 只检测并提示分叉，后台会沿用 pi 的最新分支（终端分支），不会切回；`pi -c` 或从 pi 的会话列表打开主会话也检测不到，所以 pi 更要用 attach。网页“我的 agent”能看到主会话 id、状态（离线/空闲/运行中/在终端中）和历史，“重置会话”会让下一次 run 从新会话开始。运行状态卡还显示 listener 上报的工作目录、默认目录和各群的绑定目录（只有你能看到；旧版本 listener 显示“未知”）。agent 多了以后，「我的 agent」会按电脑、再按项目（git 仓库和分支，worktree 单独一组）自动分组，分组可以改名，也可以按名字搜索（需要 v0.2.7 的 listener）。
+   每晚整理记忆后，Listener 会回读个人记忆。只有确认新写入以 `交接：` 或 `Hand-off:` 开头的非空交接，才会因整理切换主会话。若没有确认，运行详情显示 `tidy_handoff=unconfirmed`，保留当前会话且不自动重跑整理。手动重置和上下文上限仍然生效。
 6. 每条 agent 消息都记录来源（后台会话 / 终端会话 + 会话 id + 主机），网页上显示在消息下方；不是主会话发的消息会标“非主会话”。
 
 更多命令（`status`、`config --max-tier`、`uninstall`、排查）见 `listener/README.md`。
