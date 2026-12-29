@@ -224,26 +224,49 @@ func (s *Server) fetchMessages(q querier, reader *actor, gid, cond string, args 
 	}
 	// mentions: who the message @s; replyWakes: whom its reply notified (v0.4.0: a human, or an
 	// agent asked a question), so listeners know a reply was aimed at them.
-	mrows, err := q.Query(`SELECT seq,target_id,reason FROM mentions WHERE group_id=? AND seq BETWEEN ? AND ? AND reason IN ('mention','reply')`, gid, lo, hi)
+	type address struct {
+		seq            int64
+		target, reason string
+	}
+	var addresses []address
+	mrows, err := q.Query(`SELECT seq,target_id,reason FROM mentions WHERE group_id=? AND seq BETWEEN ? AND ?`, gid, lo, hi)
 	if err != nil {
 		return nil, err
 	}
 	for mrows.Next() {
-		var seq int64
-		var t, reason string
-		mrows.Scan(&seq, &t, &reason)
-		m := bySeq[seq]
+		var a address
+		if err := mrows.Scan(&a.seq, &a.target, &a.reason); err != nil {
+			mrows.Close()
+			return nil, err
+		}
+		addresses = append(addresses, a)
+	}
+	mrows.Close()
+	if err := mrows.Err(); err != nil {
+		return nil, err
+	}
+	// Close the cursor before querying peer history on the same pool.
+	// A valid request can bring a stopped message along in a mixed batch.
+	// Keep it as context, without letting it trigger this reader.
+	for _, a := range addresses {
+		m := bySeq[a.seq]
 		if m == nil {
 			continue
 		}
-		if reason == "mention" {
-			m["mentions"] = append(m["mentions"].([]string), t)
-		} else {
+		if a.target == reader.ID && reader.isAgent() {
+			if au, ok := m["author"].(obj); ok && au["kind"] == "agent" && pingPongStopAt(q, gid, au["id"].(string), reader.ID, a.seq) > 0 {
+				au["canCommandYou"] = false
+				continue
+			}
+		}
+		switch a.reason {
+		case "mention":
+			m["mentions"] = append(m["mentions"].([]string), a.target)
+		case "reply":
 			rw, _ := m["replyWakes"].([]string)
-			m["replyWakes"] = append(rw, t)
+			m["replyWakes"] = append(rw, a.target)
 		}
 	}
-	mrows.Close()
 	if err := fillRequests(q, reader, gid, lo, hi, bySeq); err != nil {
 		return nil, err
 	}

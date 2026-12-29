@@ -304,6 +304,43 @@ func (s *Server) pingPong(gid, a, b string) int {
 	return n
 }
 
+// pingPongStopAt returns the exceeded limit or zero. Use the same cutoff
+// for dispatch, inbox recovery and exact retries. Later exchanges cannot
+// invalidate an earlier turn, and a later human reset only opens new turns.
+// Use the caller's connection, including inside the run-token transaction.
+func pingPongStopAt(q querier, gid, from, to string, seq int64) int {
+	if from == "" || from == to {
+		return 0
+	}
+	var limit int
+	err := q.QueryRow(`SELECT CASE WHEN a.org_id=b.org_id THEN o.peer_limit ELSE ?3 END
+		FROM principals a JOIN principals b ON b.id=?2 JOIN orgs o ON o.id=a.org_id
+		WHERE a.id=?1 AND a.kind='agent' AND b.org_id IS NOT NULL
+		AND coalesce((SELECT bot_id FROM bot_helpers WHERE helper_id=a.id ORDER BY created_at LIMIT 1),'')<>b.id
+		AND coalesce((SELECT bot_id FROM bot_helpers WHERE helper_id=b.id ORDER BY created_at LIMIT 1),'')<>a.id`,
+		from, to, maxPingPong).Scan(&limit)
+	if err == sql.ErrNoRows {
+		return 0
+	}
+	if err != nil {
+		return maxPingPong
+	}
+	if limit <= 0 {
+		return 0
+	}
+	var over bool
+	err = q.QueryRow(`SELECT EXISTS(SELECT 1 FROM mentions t JOIN messages m ON m.group_id=t.group_id AND m.seq=t.seq
+		WHERE t.group_id=?1 AND t.target_id IN (?2,?3) AND t.seq<=?4 AND t.reason IN ('mention','reply')
+		AND t.seq>COALESCE((SELECT MAX(h.seq) FROM messages h JOIN principals p ON p.id=h.author_id
+			WHERE h.group_id=?1 AND h.seq<=?4 AND p.kind='human'),0)
+		AND ((m.author_id=?2 AND t.target_id=?3) OR (m.author_id=?3 AND t.target_id=?2))
+		LIMIT 1 OFFSET ?5)`, gid, from, to, seq, limit).Scan(&over)
+	if err != nil || over {
+		return limit
+	}
+	return 0
+}
+
 // pingPongStop tells the group (once per pair per 30 minutes) and wakes a boss of either side to decide.
 func (s *Server) pingPongStop(gid, a, b string, limit int) {
 	key := "pp|" + gid + "|" + min(a, b) + "|" + max(a, b)

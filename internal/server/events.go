@@ -17,7 +17,7 @@ func (s *Server) maxEventID() int64 {
 // inboxGroups lists groups with unread messages for the caller.
 func (s *Server) inboxGroups(a *actor) ([]obj, error) {
 	// Held mentions first: they query the read pool, which must not happen while the cursor below is open.
-	var held map[string][2]int64
+	var held map[string][3]int64
 	if a.isAgent() {
 		var err error
 		if held, err = s.heldMentions(a.ID); err != nil {
@@ -49,7 +49,7 @@ func (s *Server) inboxGroups(a *actor) ([]obj, error) {
 			cmd = 0
 		}
 		if h, ok := held[id]; ok {
-			ment, rep = max(0, ment-h[0]), max(0, rep-h[1])
+			ment, rep, cmd = max(0, ment-h[0]), max(0, rep-h[1]), max(0, cmd-h[2])
 		}
 		out = append(out, obj{"id": id, "name": name, "kind": kind, "unread": unread, "mentionsMe": ment, "repliesToMe": rep, "fromCommander": cmd, "lastSeq": lastSeq})
 	}

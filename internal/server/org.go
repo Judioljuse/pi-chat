@@ -59,13 +59,14 @@ func (p wakePolicy) held(authorID, authorKind string, at int64) bool {
 	return p.batch > 0 && time.Since(time.UnixMilli(at)) < p.batch
 }
 
-// heldMentions: per group, how many of the agent's unread mentions and replies are held.
-func (s *Server) heldMentions(agent string) (map[string][2]int64, error) {
+// heldMentions: per group, counts of withheld mentions, replies and commander messages.
+func (s *Server) heldMentions(agent string) (map[string][3]int64, error) {
 	p := s.wakePolicy(agent)
 	if p.batch == 0 && p.chain == nil && s.orgOf(agent) == "" {
 		return nil, nil
 	}
-	rows, err := s.db.R.Query(`SELECT t.group_id,t.reason,COALESCE(x.author_id,''),COALESCE(a.kind,''),x.created_at,
+	rows, err := s.db.R.Query(`SELECT t.seq,t.group_id,t.reason,COALESCE(x.author_id,''),COALESCE(a.kind,''),x.created_at,
+		 coalesce((`+viaCommandsSQL("x")+`),0),
 		 EXISTS(SELECT 1 FROM swarm_intents i WHERE i.relay_seq>0 AND i.relay_group=t.group_id AND i.relay_seq=t.seq
 		   AND i.lead_id=x.author_id AND i.recipient=t.target_id AND i.urgent=1) FROM mentions t
 		JOIN members m ON m.group_id=t.group_id AND m.principal_id=t.target_id
@@ -77,14 +78,15 @@ func (s *Server) heldMentions(agent string) (map[string][2]int64, error) {
 	// Read every row and close the cursor before orgBlocks queries again: the read pool is small,
 	// and a query made while holding an open cursor deadlocks it when many agents poll at once.
 	type mrow struct {
+		seq                       int64
 		gid, reason, author, kind string
-		urgent                    bool
+		canRelay, urgent          bool
 		at                        int64
 	}
 	var list []mrow
 	for rows.Next() {
 		var r mrow
-		if err := rows.Scan(&r.gid, &r.reason, &r.author, &r.kind, &r.at, &r.urgent); err != nil {
+		if err := rows.Scan(&r.seq, &r.gid, &r.reason, &r.author, &r.kind, &r.at, &r.canRelay, &r.urgent); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -95,7 +97,7 @@ func (s *Server) heldMentions(agent string) (map[string][2]int64, error) {
 		return nil, err
 	}
 	rows.Close()
-	out := map[string][2]int64{}
+	out := map[string][3]int64{}
 	blocked := map[string]bool{}
 	for _, r := range list {
 		gid, reason, author, kind, at := r.gid, r.reason, r.author, r.kind, r.at
@@ -108,10 +110,14 @@ func (s *Server) heldMentions(agent string) (map[string][2]int64, error) {
 		if r.urgent {
 			policy.batch = 0
 		} // Match the scheduler, including after a reconnect. Keep chain policy.
-		if !policy.held(author, kind, at) && !(kind == "agent" && blocked[author]) {
+		stopped := kind == "agent" && pingPongStopAt(s.db.R, gid, author, agent, r.seq) > 0
+		if !stopped && !policy.held(author, kind, at) && !(kind == "agent" && blocked[author]) {
 			continue
 		}
 		c := out[gid]
+		if stopped && r.canRelay && s.canCommand(s.db.R, author, agent, gid) {
+			c[2]++
+		}
 		if reason == "reply" {
 			c[1]++
 		} else if reason != "dm" || kind == "agent" {
