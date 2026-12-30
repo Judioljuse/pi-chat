@@ -137,7 +137,7 @@ func (s *Server) failureAlerts(agent, gid string, ok bool, detail string) {
 		}
 		streak++
 	}
-	if streak >= failAlertRuns && s.alertDue(streakKey) {
+	if streak >= failAlertRuns && s.noticeDue(streakKey, failAlertEvery) {
 		name := s.principalName(s.db.R, gid, agent)
 		text := i18n.T(lang, "⚠️ %s 连续 %d 次运行都失败了。\n\n原因：%s\n最近一次：%s\n\n建议：%s", name, failAlertRuns, i18n.T(lang, label), truncRunes(strings.TrimSpace(detail), 300), i18n.T(lang, advice))
 		s.alertOwner(agent, owner, text, i18n.T(lang, "%s 连续失败", name))
@@ -165,7 +165,7 @@ func (s *Server) failureAlerts(agent, gid string, ok bool, detail string) {
 			hit[f.agent] = true
 		}
 	}
-	if len(hit) < outageMinAgents || !s.alertDue("outage|"+owner+"|"+key) {
+	if len(hit) < outageMinAgents || !s.noticeDue("outage|"+owner+"|"+key, failAlertEvery) {
 		return
 	}
 	var names []string
@@ -175,17 +175,6 @@ func (s *Server) failureAlerts(agent, gid string, ok bool, detail string) {
 	sort.Strings(names)
 	text := i18n.T(lang, "🚨 %d 个 agent 在 %d 分钟内都遇到了同一个问题：%s。\n\n受影响：%s\n\n这是模型网关的问题，不是哪个 agent 自己坏了，换会话没用。%s", len(hit), int(outageWindow.Minutes()), i18n.T(lang, label), strings.Join(names, i18n.T(lang, "、")), i18n.T(lang, advice))
 	s.alertOwner(agent, owner, text, i18n.T(lang, "模型网关故障"))
-}
-
-// alertDue reports whether key may alert now, and records it.
-func (s *Server) alertDue(key string) bool {
-	s.hopMu.Lock()
-	defer s.hopMu.Unlock()
-	if t, ok := s.agentNotice[key]; ok && time.Since(t) < failAlertEvery {
-		return false
-	}
-	s.agentNotice[key] = time.Now()
-	return true
 }
 
 // alertOwner posts text in the DM between agent and its owner, and pushes it when title is set.

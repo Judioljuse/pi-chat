@@ -18,6 +18,7 @@ import {
   useState,
 } from "react";
 import { EASE_OUT, SPRING_LAYOUT } from "@/lib/ease";
+import { useElementHeight } from "@/lib/hooks/use-element-height";
 import { cn } from "@/lib/utils";
 
 export type CollapsibleState = {
@@ -225,18 +226,8 @@ export function CollapsibleContent({
   const context = useCollapsibleContext("CollapsibleContent");
   const contentRef = useRef<HTMLDivElement>(null);
   const innerRef = useRef<HTMLDivElement>(null);
-  const [height, setHeight] = useState(0);
+  const height = useElementHeight(innerRef);
   const mergedRef = useMemo(() => mergeRefs(contentRef, ref), [ref]);
-
-  useLayoutEffect(() => {
-    const node = innerRef.current;
-    if (!node) return;
-    const measure = () => setHeight(node.offsetHeight);
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, []);
 
   useLayoutEffect(() => {
     if (!context.open && contentRef.current?.contains(document.activeElement)) {

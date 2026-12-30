@@ -28,12 +28,6 @@ func Add(m map[string]string) {
 // Conflicts returns the keys added twice with different English.
 func Conflicts() []string { return conflicts }
 
-// Has reports whether format has an English version (for coverage tests).
-func Has(format string) bool {
-	_, ok := en[format]
-	return ok
-}
-
 // English returns the English version of format and whether there is one.
 func English(format string) (string, bool) {
 	e, ok := en[format]

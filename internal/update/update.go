@@ -200,9 +200,6 @@ func (u *Updater) SetRestart(f func(path, version string)) {
 	u.mu.Unlock()
 }
 
-// Repo is the configured GitHub repository.
-func (u *Updater) Repo() string { return u.cfg.Repo }
-
 func (u *Updater) assetName(ver string) string {
 	return fmt.Sprintf("pichat_%s_%s_%s", ver, u.cfg.GOOS, u.cfg.GOARCH)
 }
@@ -215,7 +212,6 @@ type ghRelease struct {
 	PublishedAt string `json:"published_at"`
 	Body        string `json:"body"`
 	HTMLURL     string `json:"html_url"`
-	Draft       bool   `json:"draft"`
 	Assets      []struct {
 		Name               string `json:"name"`
 		Size               int64  `json:"size"`
@@ -318,12 +314,6 @@ func (u *Updater) available(r *Release) bool {
 	return r != nil && r.Asset != nil && Compare(strings.TrimPrefix(r.Tag, "v"), u.cfg.Self.Version) > 0
 }
 
-// Status reports versions, the cached latest release and install progress (messages in Chinese).
-func (u *Updater) Status(ctx context.Context, refresh bool) Status {
-	return u.StatusIn("zh", ctx, refresh)
-}
-
-// StatusIn is Status with its messages in lang.
 // notesMarker separates a release's Chinese notes from the English ones (v1.4.0 release workflow).
 const notesMarker = "<!-- en -->"
 
@@ -345,6 +335,7 @@ func (r *Release) in(lang string) *Release {
 	return &c
 }
 
+// StatusIn reports versions, the cached latest release and install progress in lang.
 func (u *Updater) StatusIn(lang string, ctx context.Context, refresh bool) Status {
 	self := u.cfg.Self
 	st := Status{Enabled: u.Enabled(), DisabledReason: Text(lang, u.reason), Current: self.Version, Builtin: self.BuiltinVersion,
@@ -413,13 +404,17 @@ func (u *Updater) checkAndNotify(ctx context.Context, onNew func(*Release)) {
 
 // ---- install ----
 
+func (s State) busy() bool {
+	return s.Phase == "downloading" || s.Phase == "verifying" || s.Phase == "restarting"
+}
+
 func (u *Updater) setState(f func(s *State)) {
 	u.mu.Lock()
 	f(&u.state)
 	u.mu.Unlock()
 }
 
-// Install validates tag and starts installing it in the background; progress is in Status().State.
+// Install validates tag and starts installing it in the background; progress is in StatusIn().State.
 func (u *Updater) Install(tag string) error {
 	if !u.Enabled() {
 		return u.reason
@@ -432,8 +427,7 @@ func (u *Updater) Install(tag string) error {
 		return i18n.Errorf("当前已经是 %s，不需要更新到 %s", u.cfg.Self.Version, tag)
 	}
 	u.mu.Lock()
-	switch u.state.Phase {
-	case "downloading", "verifying", "restarting":
+	if u.state.busy() {
 		u.mu.Unlock()
 		return ErrBusy
 	}
@@ -648,8 +642,7 @@ func (u *Updater) Rollback() (string, error) {
 		return "", i18n.Errorf("找不到内置程序 %s", self.BuiltinPath)
 	}
 	u.mu.Lock()
-	switch u.state.Phase {
-	case "downloading", "verifying", "restarting":
+	if u.state.busy() {
 		u.mu.Unlock()
 		return "", ErrBusy
 	}
@@ -667,8 +660,7 @@ func (u *Updater) Rollback() (string, error) {
 func (u *Updater) clearInstalled(c *Current) error {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	switch u.state.Phase {
-	case "downloading", "verifying", "restarting":
+	if u.state.busy() {
 		return ErrBusy
 	}
 	if err := os.Remove(currentFile(u.cfg.Data)); err != nil && !os.IsNotExist(err) {

@@ -107,9 +107,6 @@ func (s *Server) swarmIndex(a *actor) (obj, error) {
 	return obj{"decisions": decisions, "runs": list[:min(len(list), 100)], "clipped": len(list) > 100, "teams": teams, "enabled": s.swarmEnabled()}, nil
 }
 
-func (s *Server) swarmView(a *actor, id string, before int64) (obj, error) {
-	return s.swarmViewChannel(a, id, before, "")
-}
 func (s *Server) swarmViewChannel(a *actor, id string, before int64, channel string) (obj, error) {
 	tx, err := s.db.R.Begin()
 	if err != nil {

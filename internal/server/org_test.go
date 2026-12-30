@@ -555,11 +555,11 @@ func TestCheckup(t *testing.T) {
 
 func TestCapSnapshot(t *testing.T) {
 	short := "一行\n两行"
-	if capSnapshot(short, maxSnapshotBytes) != short {
+	if capSnapshotIn("zh", short, maxSnapshotBytes) != short {
 		t.Fatal("short snapshot changed")
 	}
 	long := strings.Repeat("任务：修回测脚本，卡住了\n", 1000)
-	got := capSnapshot(long, maxSnapshotBytes)
+	got := capSnapshotIn("zh", long, maxSnapshotBytes)
 	if !strings.Contains(got, "超过 8 KB") {
 		t.Fatalf("no note: %q", got[len(got)-80:])
 	}

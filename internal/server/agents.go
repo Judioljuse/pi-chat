@@ -71,15 +71,13 @@ func (s *Server) issuePairCode(lang, owner, gid, agentID string) (obj, error) {
 	return obj{"code": code, "expiresAt": exp, "instruction": s.pairInstruction(lang, code, agentID != "")}, nil
 }
 
-var platforms = map[string]bool{"claude_code": true, "pi": true, "codex": true, "other": true}
-
 // v1.5.3: what the agent really runs (claude_code, codex, pi, kiro, gemini, orca, ...): the listener
 // reports it, so the web page shows the right icon. Any short lowercase name is kept as is; the web
 // page shows a letter for names it has no icon for.
 var platformRe = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
 
 func cleanPlatform(p string) string {
-	if platforms[p] || platformRe.MatchString(p) {
+	if platformRe.MatchString(p) {
 		return p
 	}
 	return ""

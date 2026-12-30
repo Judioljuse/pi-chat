@@ -240,10 +240,7 @@ func (s *Server) toolTeamReport(a *actor, args toolArgs) obj {
 // doesn't fill its context; it can ask about one agent or a shorter window for more.
 const maxSnapshotBytes = 8 << 10
 
-// capSnapshot keeps the first max bytes on a line boundary and says what was left out.
-func capSnapshot(s string, max int) string { return capSnapshotIn("zh", s, max) }
-
-// capSnapshotIn is capSnapshot with the note in lang.
+// capSnapshotIn keeps the first max bytes on a line boundary and says what was left out in lang.
 func capSnapshotIn(lang, s string, max int) string {
 	if len(s) <= max {
 		return s

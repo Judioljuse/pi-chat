@@ -128,11 +128,11 @@ func wait(t *testing.T, u *Updater, rec *restartRec) (State, [2]string) {
 	for {
 		select {
 		case r := <-rec.ch:
-			return u.Status(context.Background(), false).State, r
+			return u.StatusIn("zh", context.Background(), false).State, r
 		case <-deadline:
 			t.Fatal("install timed out")
 		case <-time.After(20 * time.Millisecond):
-			if st := u.Status(context.Background(), false).State; st.Phase == "error" {
+			if st := u.StatusIn("zh", context.Background(), false).State; st.Phase == "error" {
 				return st, [2]string{}
 			}
 		}
@@ -144,28 +144,28 @@ var script = []byte("#!/bin/sh\necho 0.3.0\n")
 func TestCheckAvailable(t *testing.T) {
 	f := newFake(t, "v0.3.0", script)
 	u, _, _ := newUpdater(t, f, "")
-	st := u.Status(context.Background(), false)
+	st := u.StatusIn("zh", context.Background(), false)
 	if !st.Enabled || !st.Available || st.Latest == nil || st.Latest.Tag != "v0.3.0" || st.Latest.Asset.Name != "pichat_0.3.0_linux_amd64" || st.Running != "builtin" || st.Platform != "linux/amd64" {
 		t.Fatalf("status: %+v", st)
 	}
 	// Cached for 10 minutes unless refreshed.
-	u.Status(context.Background(), false)
+	u.StatusIn("zh", context.Background(), false)
 	if f.apiCalls != 1 {
 		t.Fatalf("api calls %d", f.apiCalls)
 	}
-	u.Status(context.Background(), true)
+	u.StatusIn("zh", context.Background(), true)
 	if f.apiCalls != 2 {
 		t.Fatalf("refresh api calls %d", f.apiCalls)
 	}
 	// Not newer.
 	f2 := newFake(t, "v0.2.0", script)
 	u2, _, _ := newUpdater(t, f2, "")
-	if st := u2.Status(context.Background(), false); st.Available {
+	if st := u2.StatusIn("zh", context.Background(), false); st.Available {
 		t.Fatalf("same version available: %+v", st)
 	}
 	f3 := newFake(t, "v0.2.0-rc1", script)
 	u3, _, _ := newUpdater(t, f3, "")
-	if st := u3.Status(context.Background(), false); st.Available {
+	if st := u3.StatusIn("zh", context.Background(), false); st.Available {
 		t.Fatalf("prerelease available: %+v", st)
 	}
 	// Background notification fires once per release.
@@ -176,7 +176,7 @@ func TestCheckAvailable(t *testing.T) {
 		t.Fatalf("notified %d", n)
 	}
 	// Disabled and unsupported platforms.
-	if d := New(Config{Enabled: false}); d.Enabled() || d.Status(context.Background(), false).DisabledReason == "" {
+	if d := New(Config{Enabled: false}); d.Enabled() || d.StatusIn("zh", context.Background(), false).DisabledReason == "" {
 		t.Fatal("off not disabled")
 	}
 	if d := New(Config{Enabled: true, GOOS: "windows"}); d.Enabled() {

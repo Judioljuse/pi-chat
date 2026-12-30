@@ -25,7 +25,6 @@ func TestTasksHTTPPermissions(t *testing.T) {
 	alice.ok("PATCH", "/groups/"+g+"/members/"+dave.id, map[string]any{"role": "admin"})
 	cc := e.agent(alice, "CC", g)
 	bobAgent := e.agent(bob, "BB", g)
-	other := carol.group("other")
 
 	// Human member creates; defaults, cleaning, JSON shape.
 	m := alice.send(g, map[string]any{"text": "请修一下登录页", "ignoreNew": true})
@@ -146,7 +145,6 @@ func TestTasksHTTPPermissions(t *testing.T) {
 	if r := alice.do("PATCH", "/tasks/"+id1, map[string]any{"status": "done"}); r.status != 404 {
 		t.Fatalf("deleted task: %d", r.status)
 	}
-	_ = other
 }
 
 func TestTasksFiltersAndGlobal(t *testing.T) {

@@ -1,13 +1,7 @@
 // Optional live-model check. Only a loopback Responses endpoint and a disposable
 // PiChat server. No user credentials, history files, model mocks or fallback.
 import assert from 'node:assert/strict'
-import { execFileSync, spawn } from 'node:child_process'
-import { once } from 'node:events'
-import { mkdtempSync, rmSync } from 'node:fs'
-import { createServer } from 'node:net'
-import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
-import { setTimeout as delay } from 'node:timers/promises'
+import { startLoopbackServer } from './lib/loopback-server.mjs'
 
 const [binary, model, language = 'zh', suite = 'main'] = process.argv.slice(2)
 assert(['main', 'extra'].includes(suite))
@@ -15,16 +9,8 @@ assert(binary && model && ['zh', 'en'].includes(language), 'node scripts/task-ti
 const url = new URL(process.env.PICHAT_TIDY_URL)
 assert(['127.0.0.1', '[::1]'].includes(url.hostname) && !url.username && !url.password)
 assert(process.env.PICHAT_TIDY_API_KEY)
-const port = createServer().listen(0, '127.0.0.1')
-await once(port, 'listening')
-const host = '127.0.0.1:' + port.address().port
-await new Promise((done) => port.close(done))
-const base = 'http://' + host
-const dir = mkdtempSync(join(tmpdir(), 'pichat-editor-'))
-const env = { PATH: process.env.PATH, HOME: dir, TMPDIR: dir, LANG: 'C.UTF-8' }
-const args = ['--data', dir, '--listen', host, '--public-url', base, '--update', 'off']
 const tidy = '/task-history/tidy'
-let cookie, stream, server
+let srv, base, dir, cookie, stream
 async function api(path, body, method = body ? 'POST' : 'GET') {
   const r = await fetch(base + '/api/v1' + path, {
     method,
@@ -41,22 +27,9 @@ async function api(path, body, method = body ? 'POST' : 'GET') {
   return r.json()
 }
 try {
-  const code = execFileSync(resolve(binary), ['admin-link', ...args], { env, encoding: 'utf8' })
-    .trim()
-    .split('/')
-    .at(-1)
-  server = spawn(resolve(binary), ['serve', ...args], { env, stdio: 'ignore' })
-  for (let i = 0; i < 100; i++) {
-    if (
-      await fetch(base + '/healthz').then(
-        (r) => r.ok,
-        () => false,
-      )
-    )
-      break
-    await delay(100)
-  }
-  await api('/auth/redeem', { code, name: 'tester', displayName: 'Editor', password: 'local-test-only123' })
+  srv = await startLoopbackServer(binary, { prefix: 'pichat-editor-' })
+  ;({ base, dir } = srv)
+  await api('/auth/redeem', { code: srv.code, name: 'tester', displayName: 'Editor', password: 'local-test-only123' })
   await api('/admin/lang', { lang: language }, 'PUT')
   const gid = (await api('/groups', { name: 'Synthetic examples' })).group.id
   const invite = await api('/pairing-codes', { groupId: gid })
@@ -272,10 +245,5 @@ try {
   )
 } finally {
   await stream?.body?.cancel()
-  if (server && server.exitCode === null) {
-    const exited = once(server, 'exit')
-    server.kill()
-    await exited
-  }
-  rmSync(dir, { recursive: true, force: true })
+  await srv?.close()
 }

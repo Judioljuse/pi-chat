@@ -235,13 +235,9 @@ func (s *Server) orgBlocks(author, target string) string {
 func (s *Server) orgBlockNotice(gid, author, target, why string) {
 	s.db.W.Exec(`INSERT INTO agent_events(agent_id,kind,at) VALUES(?,?,?)`, author, "org_blocked", now()) // v0.9.6 check-up
 	key := orgNoticeKey + gid + "|" + author + "|" + target
-	s.hopMu.Lock()
-	if last, ok := s.agentNotice[key]; ok && time.Since(last) < agentNoticeEvery {
-		s.hopMu.Unlock()
+	if !s.noticeDue(key, agentNoticeEvery) {
 		return
 	}
-	s.agentNotice[key] = time.Now()
-	s.hopMu.Unlock()
 	an, tn := s.principalName(s.db.R, gid, author), s.principalName(s.db.R, gid, target)
 	via := s.t("它的上级")
 	if b := s.bossOf(author); b != "" {
@@ -345,13 +341,9 @@ func pingPongStopAt(q querier, gid, from, to string, seq int64) int {
 // pingPongStop tells the group (once per pair per 30 minutes) and wakes a boss of either side to decide.
 func (s *Server) pingPongStop(gid, a, b string, limit int) {
 	key := "pp|" + gid + "|" + min(a, b) + "|" + max(a, b)
-	s.hopMu.Lock()
-	if last, ok := s.agentNotice[key]; ok && time.Since(last) < agentNoticeEvery {
-		s.hopMu.Unlock()
+	if !s.noticeDue(key, agentNoticeEvery) {
 		return
 	}
-	s.agentNotice[key] = time.Now()
-	s.hopMu.Unlock()
 	boss := ""
 	for _, x := range []string{s.bossOf(a), s.bossOf(b)} {
 		if x == "" || x == a || x == b {
@@ -402,8 +394,6 @@ type scheduleChange struct {
 	Name   string `json:"name"`
 	Prompt string `json:"prompt"`
 }
-
-func (c settingChange) fields() []string { return c.fieldsIn("zh") }
 
 // fieldsIn names the changed settings in lang (for the decision message).
 func (c settingChange) fieldsIn(lang string) []string {
@@ -478,7 +468,7 @@ func (s *Server) checkChanges(a *actor, cs []settingChange) (string, error) {
 		if err := s.ownAgent(s.db.R, owner, c.AgentID); err != nil {
 			return "", badRequest("第 %d 个改动的 agent 不是你 owner 的", i+1)
 		}
-		if len(c.fields()) == 0 {
+		if c.Soul == nil && c.OwnerNotes == nil && c.Title == nil && c.Duty == nil && len(c.Schedules) == 0 {
 			return "", badRequest("第 %d 个改动没有要改的内容", i+1)
 		}
 		lim := []struct {

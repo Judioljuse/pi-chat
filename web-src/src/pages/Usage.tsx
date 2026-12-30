@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState } from 'react'
 import { BarChart3 } from 'lucide-react'
 import { Empty, Page, Section } from '@/components/pichat/page'
+import { Segmented } from '@/components/pichat/segmented'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { getAndKeep, lastGet } from '@/lib/api'
 import { fail, useStore } from '@/lib/store'
 import { getLang, t, tp } from '@/lib/t'
@@ -138,10 +138,14 @@ export function Usage() {
       actions={
         <div className="flex items-center gap-2">
           {isAdmin && (
-            <ToggleGroup type="single" spacing={0} value={scope} onValueChange={(v) => v && setScope(v as 'mine' | 'all')} className="h-8 gap-0.5 rounded-control bg-accent p-0.5">
-              <ToggleGroupItem value="mine" className="h-7 rounded-[6px]! px-3 text-[13px] data-[state=on]:bg-card">{t('我的 agent')}</ToggleGroupItem>
-              <ToggleGroupItem value="all" className="h-7 rounded-[6px]! px-3 text-[13px] data-[state=on]:bg-card">{t('全部')}</ToggleGroupItem>
-            </ToggleGroup>
+            <Segmented
+              value={scope}
+              onValueChange={(v) => setScope(v as 'mine' | 'all')}
+              options={[
+                { value: 'mine', label: t('我的 agent') },
+                { value: 'all', label: t('全部') },
+              ]}
+            />
           )}
           <Select value={days} onValueChange={setDays}>
             <SelectTrigger className="h-8 w-28">

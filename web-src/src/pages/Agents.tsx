@@ -12,7 +12,7 @@ import {
 } from '@/components/motion/dropdown-menu'
 import { Collapsible, CollapsibleContent, CollapsibleIndicator, CollapsibleTrigger } from '@/components/motion/collapsible'
 import { Alert, AlertClose, AlertContent, AlertDescription, AlertIcon } from '@/components/motion/alert'
-import { BotSettings } from '@/components/agents/bot'
+import { Block as Row, BotSettings } from '@/components/agents/bot'
 import { SystemCheck } from '@/components/agents/system-check'
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs'
 import { AgentOverview } from '@/components/agents/overview'
@@ -21,6 +21,7 @@ import { AgentTag, PrincipalAvatar } from '@/components/pichat/avatar'
 import { useConfirm } from '@/components/pichat/confirm'
 import { CopyField } from '@/components/pichat/copy-field'
 import { Empty, Field, Page, Section } from '@/components/pichat/page'
+import { Segmented } from '@/components/pichat/segmented'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
@@ -29,7 +30,6 @@ import { Separator } from '@/components/ui/separator'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
-import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { accessHint, listenerCommand, noticeEncodingHint, groupAgents, type MachineGroup, type ProjectGroup } from '@/lib/agent-groups'
 import { api, ApiError, getAndKeep, lastGet } from '@/lib/api'
 import { getLang, t, tk, tp } from '@/lib/t'
@@ -669,39 +669,6 @@ function AgentCard({ a }: { a: Agent }) {
   )
 }
 
-/** Segmented control on shadcn ToggleGroup: accent track, raised card for the selected option. */
-function Segmented({
-  value,
-  onValueChange,
-  options,
-}: {
-  value: string
-  onValueChange: (v: string) => void
-  options: { value: string; label: string; hint?: string }[]
-}) {
-  return (
-    <ToggleGroup
-      type="single"
-      spacing={0}
-      value={value}
-      onValueChange={(v) => v && onValueChange(v)}
-      className="h-8 w-fit gap-0.5 rounded-control bg-accent p-0.5"
-    >
-      {options.map((o) => (
-        <ToggleGroupItem
-          key={o.value}
-          value={o.value}
-          title={o.hint}
-          className="h-7 gap-1.5 rounded-[6px]! px-3 text-[13px] font-normal text-muted-foreground hover:bg-transparent hover:text-foreground data-[state=on]:bg-card data-[state=on]:text-foreground data-[state=on]:shadow-hairline"
-        >
-          {o.label}
-
-        </ToggleGroupItem>
-      ))}
-    </ToggleGroup>
-  )
-}
-
 const EFFORTS = [
   { value: 'low', label: tk('低（low）') },
   { value: 'medium', label: tk('中（medium）') },
@@ -1063,16 +1030,6 @@ function RunLimit({ a, onSave }: { a: Agent; onSave: (m: number) => void }) {
         </SelectContent>
       </Select>
     </Row>
-  )
-}
-
-function Row({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
-  return (
-    <div className="flex flex-col gap-2">
-      <div className="text-[13px] font-medium text-foreground">{label}</div>
-      {children}
-      {hint && <p className="text-[12px] text-muted-foreground">{hint}</p>}
-    </div>
   )
 }
 

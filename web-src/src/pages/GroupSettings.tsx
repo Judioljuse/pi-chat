@@ -233,24 +233,32 @@ export function GroupSettings({ gid }: { gid: string }) {
   )
 }
 
-function InfoForm({ info, manage }: { info: Group; manage: boolean }) {
-  const [name, setName] = useState(info.name)
-  const [topic, setTopic] = useState(info.topic)
+function useGroupPatch(gid: string, opts?: { refreshGroups?: boolean }) {
   const [busy, setBusy] = useState(false)
-  const dirty = name.trim() !== info.name || topic.trim() !== info.topic
-  const submit = async (e: FormEvent) => {
-    e.preventDefault()
-    if (!name.trim() || !dirty) return
+  const save = async (body: object, msg: string) => {
     setBusy(true)
     try {
-      await api('PATCH', `/groups/${info.id}`, { name: name.trim(), topic: topic.trim() })
-      notify(t('已保存'))
-      await Promise.all([loadInfo(info.id), loadGroups()]).catch(() => {})
+      await api('PATCH', `/groups/${gid}`, body)
+      notify(msg)
+      await (opts?.refreshGroups ? Promise.all([loadInfo(gid), loadGroups()]) : loadInfo(gid)).catch(() => {})
     } catch (err) {
       fail(err)
     } finally {
       setBusy(false)
     }
+  }
+  return { busy, save }
+}
+
+function InfoForm({ info, manage }: { info: Group; manage: boolean }) {
+  const [name, setName] = useState(info.name)
+  const [topic, setTopic] = useState(info.topic)
+  const { busy, save } = useGroupPatch(info.id, { refreshGroups: true })
+  const dirty = name.trim() !== info.name || topic.trim() !== info.topic
+  const submit = (e: FormEvent) => {
+    e.preventDefault()
+    if (!name.trim() || !dirty) return
+    save({ name: name.trim(), topic: topic.trim() }, t('已保存'))
   }
   return (
     <Section>
@@ -284,21 +292,9 @@ function RelayLimits({ info, manage }: { info: Group; manage: boolean }) {
   const [hop, setHop] = useState(hopInputValue(cur.hopLimit))
   const [wakes, setWakes] = useState(String(cur.agentWakesPerHour))
   const [perAgent, setPerAgent] = useState(String(cur.agentWakesPerAgentHour))
-  const [busy, setBusy] = useState(false)
+  const { busy, save } = useGroupPatch(info.id)
   const parsed = parseLimits({ hop, unlimited, wakes, perAgent })
   const dirty = !('body' in parsed) || !sameLimits(parsed.body, cur)
-  const save = async (body: LimitsBody, msg: string) => {
-    setBusy(true)
-    try {
-      await api('PATCH', `/groups/${info.id}`, body)
-      notify(msg)
-      await loadInfo(info.id).catch(() => {})
-    } catch (err) {
-      fail(err)
-    } finally {
-      setBusy(false)
-    }
-  }
   const submit = (e: FormEvent) => {
     e.preventDefault()
     if ('error' in parsed) return fail(new Error(parsed.error))
@@ -347,22 +343,11 @@ function RelayLimits({ info, manage }: { info: Group; manage: boolean }) {
 function RulesForm({ info, manage }: { info: Group; manage: boolean }) {
   const saved = info.rules ?? ''
   const [rules, setRules] = useState(saved)
-  const [busy, setBusy] = useState(false)
+  const { busy, save: patchGroup } = useGroupPatch(info.id)
   const len = rulesLength(rules)
   const dirty = rules.trim() !== saved.trim()
-  const save = async (value: string, msg: string) => {
-    setBusy(true)
-    try {
-      // An empty string clears the custom rules; the server falls back to the default text.
-      await api('PATCH', `/groups/${info.id}`, { rules: value })
-      notify(msg)
-      await loadInfo(info.id).catch(() => {})
-    } catch (err) {
-      fail(err)
-    } finally {
-      setBusy(false)
-    }
-  }
+  // An empty string clears the custom rules; the server falls back to the default text.
+  const save = (value: string, msg: string) => patchGroup({ rules: value }, msg)
   const submit = (e: FormEvent) => {
     e.preventDefault()
     if (len > RULES_MAX) return fail(new Error(t('协作规则最多 {n} 字', { n: RULES_MAX })))

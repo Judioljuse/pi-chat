@@ -719,16 +719,6 @@ export async function loadTasks(gid: string): Promise<Task[]> {
   return list
 }
 
-/** Apply a task returned by the API or pushed over SSE. */
-export function applyTask(t: Task) {
-  if (!t.groupId) return
-  setState((s) => (s.tasks[t.groupId] ? { tasks: { ...s.tasks, [t.groupId]: upsertTask(s.tasks[t.groupId], t) } } : {}))
-}
-
-export function dropTask(gid: string, id: string) {
-  setState((s) => (s.tasks[gid] ? { tasks: { ...s.tasks, [gid]: removeTask(s.tasks[gid], id) } } : {}))
-}
-
 // Private origins are not part of shared events. Coalesce the follow-up
 // read and only refresh the open board or task panel for this viewer.
 let refreshOrigins: ReturnType<typeof setTimeout> | undefined
@@ -751,9 +741,12 @@ export function applyTaskEvent(e: { refresh?: boolean; groupId?: string; task?: 
   const deleted = !!e.deleted || !t || (e.task as { deleted?: boolean } | undefined)?.deleted === true
   // A change to a different task can invalidate a private comparison.
   if ((e.refresh && !deleted) || state.tasks[gid]?.some((x) => x.reading?.related)) refreshTaskOrigins()
-  if (deleted) dropTask(gid, id)
-  else applyTask({ ...t!, groupId: gid })
-  setState((s) => ({ taskTick: s.taskTick + 1, lastTaskEvent: { groupId: gid, task: deleted ? null : { ...t!, groupId: gid }, taskId: id } }))
+  const next = deleted ? null : { ...t!, groupId: gid }
+  setState((s) => ({
+    ...(s.tasks[gid] ? { tasks: { ...s.tasks, [gid]: deleted ? removeTask(s.tasks[gid], id) : upsertTask(s.tasks[gid], next!) } } : {}),
+    taskTick: s.taskTick + 1,
+    lastTaskEvent: { groupId: gid, task: next, taskId: id },
+  }))
 }
 
 // Mutations apply the result locally right away (the SSE echo is idempotent).

@@ -275,18 +275,24 @@ func (s *Server) hopLimitNotice(gid string, limit int) {
 	}
 }
 
+// noticeDue reports whether a throttled notice for key may fire now, and stamps it when so.
+func (s *Server) noticeDue(key string, every time.Duration) bool {
+	s.hopMu.Lock()
+	defer s.hopMu.Unlock()
+	if last, ok := s.agentNotice[key]; ok && time.Since(last) < every {
+		return false
+	}
+	s.agentNotice[key] = time.Now()
+	return true
+}
+
 // agentBudgetNotice tells the group that agent nick hit its per-agent hourly wake budget,
 // at most once per 30 minutes per (group, agent).
 func (s *Server) agentBudgetNotice(gid, agentID, nick string, limit int) {
 	key := gid + "|" + agentID
-	s.hopMu.Lock()
-	last, ok := s.agentNotice[key]
-	if ok && time.Since(last) < agentNoticeEvery {
-		s.hopMu.Unlock()
+	if !s.noticeDue(key, agentNoticeEvery) {
 		return
 	}
-	s.agentNotice[key] = time.Now()
-	s.hopMu.Unlock()
 	if err := s.tx(func(tx *sql.Tx, after *[]func()) error {
 		return s.systemMessage(tx, after, gid, s.t("%s 这一小时被其他 agent 唤醒的次数到上限了（%d 次），需要人类 @ 才能继续；群主或管理员可以在群设置里调整", nick, limit))
 	}); err != nil {

@@ -19,7 +19,7 @@ interface Memory {
   updatedAt: number
 }
 
-function Block({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
+export function Block({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
   return (
     <div className="flex flex-col gap-2">
       <div className="text-[13px] font-medium text-foreground">{label}</div>

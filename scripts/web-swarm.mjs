@@ -1,28 +1,15 @@
 // Cold-start a real Swarm deep link and deliver a chat update while a confirmation is open.
 // Same arguments and PICHAT_TEST_BROWSER override as scripts/web-visuals.mjs.
 import assert from 'node:assert/strict'
-import { execFileSync, spawn } from 'node:child_process'
-import { once } from 'node:events'
-import { mkdtempSync, rmSync } from 'node:fs'
-import { createServer } from 'node:net'
-import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
-import { setTimeout as sleep } from 'node:timers/promises'
+import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { startLoopbackServer } from './lib/loopback-server.mjs'
 
 const [binary, playwright, executable] = process.argv.slice(2)
 assert(binary && playwright && executable, 'node scripts/web-swarm.mjs ./pichat /path/to/playwright-core/index.mjs /path/to/chrome')
 const engines = await import(pathToFileURL(resolve(playwright)))
 const engine = process.env.PICHAT_TEST_BROWSER || 'chromium'
-const socket = createServer().listen(0, '127.0.0.1')
-await once(socket, 'listening')
-const host = '127.0.0.1:' + socket.address().port
-await new Promise(done => socket.close(done))
-const base = 'http://' + host
-const dir = mkdtempSync(join(tmpdir(), 'pichat-swarm-'))
-const env = { PATH: process.env.PATH, HOME: dir, TMPDIR: dir, LANG: 'C.UTF-8' }
-const args = ['--data', dir, '--listen', host, '--public-url', base, '--update', 'off']
-let server, browser, cookie = ''
+let srv, base, env, browser, cookie = ''
 
 async function api(path, body, method = 'POST', token) {
   const r = await fetch(base + '/api/v1' + path, {
@@ -39,13 +26,9 @@ async function api(path, body, method = 'POST', token) {
 }
 
 try {
-  const code = execFileSync(resolve(binary), ['admin-link', ...args], { env, encoding: 'utf8' }).trim().split('/').at(-1)
-  server = spawn(resolve(binary), ['serve', ...args], { env, stdio: 'ignore' })
-  for (let i = 0; i < 100; i++) {
-    if (await fetch(base + '/healthz').then(r => r.ok, () => false)) break
-    await sleep(100)
-  }
-  await api('/auth/redeem', { code, name: 'tester', displayName: '研究员', password: 'local-test-only123', lang: 'zh' })
+  srv = await startLoopbackServer(binary, { prefix: 'pichat-swarm-' })
+  ;({ base, env } = srv)
+  await api('/auth/redeem', { code: srv.code, name: 'tester', displayName: '研究员', password: 'local-test-only123', lang: 'zh' })
   const gid = (await api('/groups', { name: '策略研究' })).group.id
   async function pair(name, groupId) {
     const invite = await api('/pairing-codes', { groupId })
@@ -177,9 +160,5 @@ try {
   console.log(engine + ' PASS original instruction survives a live task update and opens its source group')
 } finally {
   await browser?.close()
-  if (server && server.exitCode === null && server.signalCode === null) {
-    server.kill('SIGTERM')
-    await once(server, 'exit')
-  }
-  rmSync(dir, { recursive: true, force: true })
+  await srv?.close()
 }

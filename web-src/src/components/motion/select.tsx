@@ -24,6 +24,8 @@ import {
   useState,
 } from "react";
 import { EASE_OUT } from "@/lib/ease";
+import { useDismiss } from "@/lib/hooks/use-dismiss";
+import { useElementHeight } from "@/lib/hooks/use-element-height";
 import { type ListboxRow, useListbox } from "@/lib/hooks/use-listbox";
 import { cn } from "@/lib/utils";
 
@@ -189,21 +191,16 @@ export function Select({
     return () => animation.stop();
   }, [open, progress, reduce]);
 
-  // close on outside pointer / escape
+  // Outside pointer dismissal leaves focus with the clicked target; Escape returns focus to the trigger.
+  const dismissPointer = useCallback(() => setOpen(false), [setOpen]);
+  useDismiss(open, dismissPointer, rootRef, { escape: false });
+
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && close();
-    const onPointer = (e: PointerEvent) => {
-      if (rootRef.current && !rootRef.current.contains(e.target as Node))
-        setOpen(false);
-    };
     window.addEventListener("keydown", onKey);
-    window.addEventListener("pointerdown", onPointer);
-    return () => {
-      window.removeEventListener("keydown", onKey);
-      window.removeEventListener("pointerdown", onPointer);
-    };
-  }, [open, setOpen, close]);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, close]);
 
   const rows = useMemo(
     () =>
@@ -348,7 +345,6 @@ export interface SelectContentProps {
 export function SelectContent({ className, children }: SelectContentProps) {
   const ctx = useSelectContext("SelectContent");
   const panelRef = useRef<HTMLDivElement>(null);
-  const [height, setHeight] = useState(0);
   const { open, progress, reduce, setPlacement } = ctx;
   const { activeId, onKeyDown } = useListbox({
     open,
@@ -372,15 +368,7 @@ export function SelectContent({ className, children }: SelectContentProps) {
     if (progress.get() === 0) setExiting(false);
   });
 
-  useLayoutEffect(() => {
-    const node = panelRef.current;
-    if (!node || !present) return;
-    const measure = () => setHeight(node.offsetHeight);
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, [present]);
+  const height = useElementHeight(panelRef, present);
 
   // On open, flip upward when there isn't room below and there's more above.
   useLayoutEffect(() => {

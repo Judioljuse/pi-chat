@@ -41,14 +41,9 @@ func (s *Server) terminalOfflineNotice(gid, agentID, nick string) {
 		return
 	}
 	key := "term|" + gid + "|" + agentID
-	s.hopMu.Lock()
-	last, ok := s.agentNotice[key]
-	if ok && time.Since(last) < agentNoticeEvery {
-		s.hopMu.Unlock()
+	if !s.noticeDue(key, agentNoticeEvery) {
 		return
 	}
-	s.agentNotice[key] = time.Now()
-	s.hopMu.Unlock()
 	if err := s.tx(func(tx *sql.Tx, after *[]func()) error {
 		return s.systemMessage(tx, after, gid, s.t("%s 在终端模式，但终端现在没有在监听，消息已排队；终端开始监听或关掉终端后才会处理", nick))
 	}); err != nil {
