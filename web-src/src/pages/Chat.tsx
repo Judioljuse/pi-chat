@@ -27,7 +27,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { api, ApiError, errorText } from '@/lib/api'
 import { useOutbox } from '@/components/chat/use-outbox'
 import { draftKey, readDraft, writeDraft } from '@/lib/storage'
-import { agentStateOf, fail, loadTasks, loadQuote, openChat, receiveRecall, setState, useStore } from '@/lib/store'
+import { agentStateOf, fail, loadQuote, openChat, receiveRecall, setState, useStore } from '@/lib/store'
 import { taskTitleFrom } from '@/lib/tasks'
 import { t, tp } from '@/lib/t'
 import type { Message } from '@/lib/types'
@@ -96,8 +96,6 @@ export function Chat({ gid }: { gid: string }) {
     setErr('')
     setPanel((p) => (p === 'search' ? null : p))
     openChat(gid).catch((e) => setErr(errorText(e)))
-    // For the open-task count in the header; servers before v0.3.2 have no tasks endpoint.
-    loadTasks(gid).catch(() => {})
   }, [gid])
 
   const workingIds = useMemo(() => new Set(Object.keys(working)), [working])

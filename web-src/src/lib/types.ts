@@ -58,6 +58,7 @@ export interface Group {
   swarmLeads?: string[]
   visualRecipients?: string[]
   working?: Working[]
+  openTasks?: number
   createdAt?: number
   /** Agent relay limits for this group (server default unless the owner/admins changed them). */
   limits?: {

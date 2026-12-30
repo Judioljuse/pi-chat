@@ -1,4 +1,5 @@
 import { getLang, t } from './t.ts'
+import { setSessionUnauthorizedHandler } from './session.ts'
 
 export class ApiError extends Error {
   status: number
@@ -17,6 +18,7 @@ let onUnauthorized = () => {}
 let sessionGeneration = 0
 export const setUnauthorizedHandler = (f: () => void) => {
   onUnauthorized = f
+  setSessionUnauthorizedHandler(f)
 }
 
 type Method = 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE'

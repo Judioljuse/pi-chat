@@ -62,10 +62,16 @@ export default defineConfig({
       name: 'early-session',
       apply: 'build',
       // Execute the same module App imports, not a second copy of its state.
-      transformIndexHtml(_, { bundle }) {
+      // Drop Vite's duplicate modulepreload for the async session entry.
+      transformIndexHtml(html, { bundle }) {
         for (const chunk of Object.values(bundle ?? {})) {
           if (chunk.type === 'chunk' && chunk.isEntry && chunk.name === 'session') {
-            return [{ tag: 'script', attrs: { type: 'module', async: true, src: `/static/${chunk.fileName}` }, injectTo: 'head' }]
+            const href = `/static/${chunk.fileName}`
+            const cleaned = html.replace(new RegExp(`\\s*<link rel="modulepreload"[^>]*href="${href.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}"[^>]*>`, 'g'), '')
+            return {
+              html: cleaned,
+              tags: [{ tag: 'script', attrs: { type: 'module', async: true, src: href }, injectTo: 'head' }],
+            }
           }
         }
       },

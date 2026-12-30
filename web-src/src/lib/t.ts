@@ -2,7 +2,6 @@
 // Chinese string is the key, and the English versions live in src/locales/en/*.ts. The app
 // remounts when the language changes (see main.tsx), so plain t() calls in render stay current.
 import { localStore } from './storage.ts'
-import { en } from '../locales/en/index.ts'
 
 export type Lang = 'zh' | 'en'
 
@@ -10,6 +9,27 @@ const STORE_KEY = 'pichat:lang'
 
 let current: Lang = initialLang()
 const subs = new Set<() => void>()
+let enDict: Record<string, string> = {}
+let enLoading: Promise<void> | undefined
+
+function loadEn() {
+  if (enLoading) return enLoading
+  enLoading = import('../locales/en/index.ts')
+    .then((m) => {
+      enDict = m.en
+      subs.forEach((f) => f())
+    })
+    .catch(() => {
+      enLoading = undefined
+    })
+  return enLoading
+}
+
+export function ensureLang(l: Lang): Promise<void> {
+  return l === 'en' ? loadEn() : Promise.resolve()
+}
+
+if (current === 'en') void loadEn()
 
 function initialLang(): Lang {
   const v = localStore.getItem(STORE_KEY)
@@ -32,6 +52,7 @@ export function langPicked() {
 /** Switches the interface language; remembered on this device for the next page load. */
 export function setLang(l: Lang) {
   localStore.setItem(STORE_KEY, l)
+  if (l === 'en') void loadEn()
   if (l === current) return
   current = l
   document.documentElement.lang = l === 'en' ? 'en' : 'zh-CN'
@@ -50,7 +71,7 @@ export const subscribeLang = (f: () => void) => {
  * version the Chinese text is shown (the coverage test lists missing ones).
  */
 export function t(zh: string, values?: Record<string, string | number>): string {
-  return format(current === 'en' ? (en[zh] ?? bare(zh)) : bare(zh), values)
+  return format(current === 'en' ? (enDict[zh] ?? bare(zh)) : bare(zh), values)
 }
 
 /**
@@ -60,11 +81,6 @@ export function t(zh: string, values?: Record<string, string | number>): string 
 const bare = (zh: string) => {
   const i = zh.indexOf('#')
   return i > 0 && /^#[a-z-]+$/.test(zh.slice(i)) ? zh.slice(0, i) : zh
-}
-
-/** t() for a given language. */
-export function tIn(lang: Lang, zh: string, values?: Record<string, string | number>): string {
-  return format(lang === 'en' ? (en[zh] ?? bare(zh)) : bare(zh), values)
 }
 
 function format(s: string, values?: Record<string, string | number>) {
@@ -87,7 +103,7 @@ export const tk = (zh: string) => zh
  * the singular is used when n is 1. `n` is passed to the text as {n}.
  */
 export function tp(zh: string, n: number, values?: Record<string, string | number>): string {
-  const s = current === 'en' ? (en[zh] ?? bare(zh)) : bare(zh)
+  const s = current === 'en' ? (enDict[zh] ?? bare(zh)) : bare(zh)
   const forms = s.split('|')
   return format(forms.length === 2 ? forms[n === 1 ? 0 : 1] : s, { n, ...values })
 }
