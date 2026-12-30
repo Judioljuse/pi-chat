@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"slices"
@@ -313,7 +314,7 @@ func (s *Server) taskAuthority(c *ctx) (any, error) {
 		return nil, err
 	}
 	id := c.r.PathValue("id")
-	tx, err := s.db.R.Begin()
+	tx, err := s.db.R.BeginTx(context.Background(), &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, err
 	}

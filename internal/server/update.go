@@ -144,6 +144,9 @@ func (s *Server) restartInto(path, boot string) {
 	}
 	s.hub.sendAll(encodeEvent(0, "restarting", obj{"version": ver}))
 	time.Sleep(300 * time.Millisecond)
+	if s.bgCancel != nil {
+		s.bgCancel()
+	}
 	s.Close()
 	if srv := s.httpSrv; srv != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -152,6 +155,7 @@ func (s *Server) restartInto(path, boot string) {
 		}
 		cancel()
 	}
+	s.waitBG(5 * time.Second)
 	s.db.W.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
 	if boot != "" {
 		s.snapshotDB(boot)

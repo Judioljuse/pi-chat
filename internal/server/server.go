@@ -163,6 +163,8 @@ type Server struct {
 	updOnce      sync.Once
 	httpSrv      *http.Server
 	restarting   atomic.Bool
+	bgCancel     context.CancelFunc
+	bgWG         sync.WaitGroup
 	listenerOnce sync.Once
 	listenerSum  string
 
@@ -251,12 +253,22 @@ func (s *Server) Run(ctx context.Context) error {
 		return err
 	}
 	s.checkFilesDir()
-	go s.cleanupLoop(ctx)
-	go s.systemMonitorLoop(ctx)
-	go s.opsLoop(ctx)
-	go s.backfillDefaultSchedules()
-	go s.renameWorkspaces()
-	go s.sweepEmptyWorkspaces() // v1.6.2: workspaces left behind by an org change before this version
+	bgCtx, bgCancel := context.WithCancel(ctx)
+	s.bgCancel = bgCancel
+	defer bgCancel()
+	spawn := func(fn func()) {
+		s.bgWG.Add(1)
+		go func() {
+			defer s.bgWG.Done()
+			fn()
+		}()
+	}
+	spawn(func() { s.cleanupLoop(bgCtx) })
+	spawn(func() { s.systemMonitorLoop(bgCtx) })
+	spawn(func() { s.opsLoop(bgCtx) })
+	spawn(func() { s.backfillDefaultSchedules(bgCtx) })
+	spawn(func() { s.renameWorkspaces(bgCtx) })
+	spawn(func() { s.sweepEmptyWorkspaces(bgCtx) }) // v1.6.2: workspaces left behind by an org change before this version
 	srv := &http.Server{Addr: s.cfg.Listen, Handler: s.mux, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 120 * time.Second}
 	s.httpSrv = srv
 	s.startUpdates(ctx)
@@ -273,7 +285,9 @@ func (s *Server) Run(ctx context.Context) error {
 		}
 		return err
 	case <-ctx.Done():
+		bgCancel()
 		s.Close()
+		s.waitBG(5 * time.Second)
 		sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		err := srv.Shutdown(sctx)
@@ -363,7 +377,24 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	json.NewEncoder(w).Encode(v)
 }
 
+func (s *Server) waitBG(timeout time.Duration) {
+	done := make(chan struct{})
+	go func() {
+		s.bgWG.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(timeout):
+		s.log.Warn("等待后台任务退出超时", "timeout", timeout)
+	}
+}
+
 func (s *Server) writeErr(w http.ResponseWriter, lang string, err error) {
+	if errors.Is(err, context.Canceled) {
+		s.log.Debug("request canceled", "err", err)
+		return
+	}
 	var ae *apiError
 	if !errors.As(err, &ae) {
 		s.log.Error("internal error", "err", err)

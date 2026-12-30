@@ -32,7 +32,11 @@ func fileURI(path string) string {
 }
 
 func dsn(path string) string {
-	return fileURI(path) + "?_txlock=immediate&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)"
+	return fileURI(path) + "?_txlock=immediate&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=cache_size(-4096)&_pragma=temp_store(MEMORY)"
+}
+
+func readDSN(path string) string {
+	return fileURI(path) + "?_pragma=query_only(1)&_pragma=busy_timeout(5000)&_pragma=cache_size(-8192)&_pragma=temp_store(MEMORY)"
 }
 
 // Open opens <dataDir>/pichat.db, creating the directory layout and running migrations.
@@ -53,13 +57,13 @@ func Open(dataDir string) (*DB, error) {
 		return nil, err
 	}
 	fts := ensureFTS(w)
-	r, err := sql.Open("sqlite", dsn(path))
+	r, err := sql.Open("sqlite", readDSN(path))
 	if err != nil {
 		w.Close()
 		return nil, err
 	}
 	r.SetMaxOpenConns(4)
-	r.SetMaxIdleConns(2)
+	r.SetMaxIdleConns(4)
 	return &DB{W: w, R: r, Path: path, FTS: fts}, nil
 }
 

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"testing"
 	"time"
 )
@@ -151,7 +152,7 @@ func TestReplaceProtectsPreviousWorkspace(t *testing.T) {
 	if _, err := e.s.db.W.Exec(`DELETE FROM bot_helpers WHERE bot_id=?`, boss.id); err != nil {
 		t.Fatal(err)
 	}
-	e.s.sweepEmptyWorkspaces()
+	e.s.sweepEmptyWorkspaces(context.Background())
 	if wsOf(t, a, boss.id) != ws {
 		t.Fatal("startup deleted open work")
 	}
@@ -237,7 +238,7 @@ func TestReplaceCannotTakeAnotherOwnersWorkspace(t *testing.T) {
 	if r := a.do("POST", "/org/replace", obj{"from": old.id, "to": next.id}); r.status != 403 || memberOfGID(b, ws, next.id) {
 		t.Fatalf("owner left but could still take the workspace: %d", r.status)
 	}
-	e.s.sweepEmptyWorkspaces()
+	e.s.sweepEmptyWorkspaces(context.Background())
 	if r := b.do("GET", "/groups/"+ws, nil); r.status != 200 {
 		t.Fatalf("new owner's group was deleted: %d", r.status)
 	}

@@ -1,9 +1,11 @@
 package server
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"slices"
+	"time"
 )
 
 type tidyProposal struct {
@@ -89,7 +91,9 @@ func (s *Server) tidyPreview(c *ctx) (any, error) {
 		return nil, badRequest("请求参数无效")
 	}
 	onlyRemoval := c.r.URL.Query().Get("filter") == "remove"
-	tx, err := s.db.R.BeginTx(c.r.Context(), &sql.TxOptions{ReadOnly: true})
+	txCtx, txCancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer txCancel()
+	tx, err := s.db.R.BeginTx(txCtx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, err
 	}
@@ -134,6 +138,9 @@ func (s *Server) tidyPreview(c *ctx) (any, error) {
 		entries = append(entries, obj{"id": t.ID, "title": t.Title, "groupId": t.GroupID, "groupName": t.GroupName, "note": t.Note,
 			"goal": t.Goal, "progress": t.Progress, "blockedBy": t.BlockedBy, "historyHint": reading.hint(t), "blockedAt": t.BlockedAt, "deliverySeq": t.DeliverySeq, "updatedAt": t.UpdatedAt, "status": t.Status,
 			"reading": reading, "reason": a.reason, "protected": issues[t.ID]})
+	}
+	if err := c.r.Context().Err(); err != nil {
+		return nil, err
 	}
 	if err = s.finishWorkstreamRead(tx, user, gids); err != nil {
 		return nil, err

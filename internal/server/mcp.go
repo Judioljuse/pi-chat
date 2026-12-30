@@ -615,16 +615,22 @@ func (s *Server) viewAttachment(a *actor, id string) obj {
 		if size > maxImageBytes {
 			return toolErr(s.ta(a, "图片太大（超过 20 MB）：%s", desc))
 		}
-		b, err := os.ReadFile(s.blobPath(sum))
+		blob := s.blobPath(sum)
+		f, err := os.Open(blob)
 		if err != nil {
 			return toolErr(s.ta(a, "附件文件丢失：%s", desc))
 		}
-		cfg, format, err := image.DecodeConfig(bytes.NewReader(b))
+		cfg, format, err := image.DecodeConfig(f)
+		f.Close()
 		if err != nil || "image/"+format != mt {
 			return toolErr(s.ta(a, "图片无法解析：%s", desc))
 		}
 		if cfg.Width <= 0 || cfg.Height <= 0 || int64(cfg.Width)*int64(cfg.Height) > maxImagePixels {
 			return toolErr(s.ta(a, "图片尺寸太大（%dx%d，超过 4000 万像素）：%s", cfg.Width, cfg.Height, desc))
+		}
+		b, err := os.ReadFile(blob)
+		if err != nil {
+			return toolErr(s.ta(a, "附件文件丢失：%s", desc))
 		}
 		note := ""
 		outMime := mt
@@ -668,9 +674,14 @@ func (s *Server) viewAttachment(a *actor, id string) obj {
 	return toolText(prefix + desc + "\n" + s.ta(a, "这种类型的文件没法直接查看内容，只能告诉你名称、类型和大小。"))
 }
 
+// Serialize full-image downscales so concurrent view_attachment calls don't spike RAM.
+var downscaleSem = make(chan struct{}, 1)
+
 // downscale decodes an image (already size-checked by DecodeConfig) and re-encodes it as a
 // JPEG whose longer side is at most side pixels.
 func downscale(b []byte, side int) ([]byte, int, int, error) {
+	downscaleSem <- struct{}{}
+	defer func() { <-downscaleSem }()
 	src, _, err := image.Decode(bytes.NewReader(b))
 	if err != nil {
 		return nil, 0, 0, err

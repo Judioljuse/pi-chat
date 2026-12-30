@@ -271,7 +271,7 @@ func (s *Server) taskTrash(c *ctx) (any, error) {
 	rows, err := s.db.R.Query(`SELECT b.batch,t.group_id,b.label,b.removed_at,count(*),
    CASE WHEN g.kind='dm' THEN COALESCE((SELECT p.display_name FROM members m2 JOIN principals p ON p.id=m2.principal_id WHERE m2.group_id=g.id AND p.id<>?1 LIMIT 1),'') ELSE g.name END,
    group_concat(substr(t.title,1,64),' · ') FILTER(WHERE rn<=3)
-   FROM (SELECT *,row_number() OVER(PARTITION BY batch,group_id ORDER BY id) rn FROM tasks t JOIN task_trash b ON t.id=b.task_id WHERE b.actor=?1) t
+   FROM (SELECT t.id,t.group_id,t.title,b.batch,row_number() OVER(PARTITION BY b.batch,t.group_id ORDER BY t.id) rn FROM tasks t JOIN task_trash b ON t.id=b.task_id WHERE b.actor=?1) t
    JOIN task_trash b ON t.id=b.task_id JOIN groups g ON g.id=t.group_id JOIN members m ON m.group_id=t.group_id AND m.principal_id=?1
    GROUP BY b.batch,t.group_id ORDER BY b.removed_at DESC,b.batch,t.group_id`, c.a.ID)
 	if err != nil {

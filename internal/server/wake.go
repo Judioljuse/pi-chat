@@ -328,6 +328,10 @@ func (l relayLimits) isDefault() bool {
 func (s *Server) groupLimits(q querier, gid string) relayLimits {
 	var h, w, pa sql.NullInt64
 	q.QueryRow(`SELECT hop_limit, agent_wakes_per_hour, agent_wakes_per_agent_hour FROM groups WHERE id=?`, gid).Scan(&h, &w, &pa)
+	return relayLimitsFromCols(h, w, pa)
+}
+
+func relayLimitsFromCols(h, w, pa sql.NullInt64) relayLimits {
 	l := relayLimits{hop: hopLimit, wakes: agentWakesPerHour, perAgent: agentWakesPerAgentHour}
 	if h.Valid && h.Int64 > 0 {
 		l.hop = int(h.Int64)
