@@ -206,13 +206,14 @@ function PushSection() {
           <div className="flex flex-col gap-1.5 text-[12.5px]">
             <div className="text-muted-foreground">{t('已开启推送的设备（{n}）', { n: devices.length })}</div>
             {devices.map((d) => (
-              <div key={d.id} className="flex items-center gap-2">
+              <div key={d.id} className="flex flex-wrap items-center gap-2">
                 <span className="text-body">{d.label}</span>
-                <span className="text-muted-foreground">{d.lastError ? t('上次失败：{error}', { error: d.lastError }) : d.lastOkAt ? t('上次送达 {time}', { time: fmtTime(d.lastOkAt) }) : t('还没有推送过')}</span>
+                <span className="min-w-0 break-words text-muted-foreground">{d.lastError ? t('上次失败：{error}', { error: d.lastError }) : d.lastOkAt ? t('上次送达 {time}', { time: fmtTime(d.lastOkAt) }) : t('还没有推送过')}</span>
                 <Button
+                  type="button"
                   size="sm"
                   variant="ghost"
-                  className="ml-auto h-7"
+                  className="ml-auto h-7 pointer-coarse:min-h-10"
                   onClick={() => run(() => api('DELETE', '/push/subscriptions', { id: d.id }), t('已移除这台设备'))}
                 >
                   {t('移除')}

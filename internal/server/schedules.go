@@ -5,6 +5,7 @@ package server
 // agent in the chosen group and wakes it as a commander, like the owner asking.
 
 import (
+	"context"
 	"database/sql"
 	"strings"
 	"time"
@@ -495,13 +496,21 @@ func (s *Server) ensureDefaultSchedule(agent string) error {
 }
 
 // backfillDefaultSchedules runs once at start for agents created before v0.8.5.
-func (s *Server) backfillDefaultSchedules() {
-	ids, err := scanStrings(s.db.R.Query(`SELECT id FROM principals WHERE kind='agent' AND deleted_at IS NULL AND default_sched=0 AND owner_id IS NOT NULL`))
+func (s *Server) backfillDefaultSchedules(ctx context.Context) {
+	if ctx.Err() != nil {
+		return
+	}
+	ids, err := scanStrings(s.db.R.QueryContext(ctx, `SELECT id FROM principals WHERE kind='agent' AND deleted_at IS NULL AND default_sched=0 AND owner_id IS NOT NULL`))
 	if err != nil {
-		s.log.Error("backfill schedules", "err", err)
+		if ctx.Err() == nil {
+			s.log.Error("backfill schedules", "err", err)
+		}
 		return
 	}
 	for _, id := range ids {
+		if ctx.Err() != nil {
+			return
+		}
 		if err := s.ensureDefaultSchedule(id); err != nil {
 			s.log.Error("default schedule", "agent", id, "err", err)
 		}

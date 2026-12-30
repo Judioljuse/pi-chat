@@ -100,7 +100,6 @@ export function MemberPanel({
       open={open}
       onOpenChange={onOpenChange}
       wide={wide}
-      width={280}
       sheetClassName="w-[86vw] max-w-sm gap-0 bg-card p-0"
     >
       <div className="min-h-0 flex-1 overflow-y-auto">

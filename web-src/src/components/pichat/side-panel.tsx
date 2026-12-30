@@ -6,15 +6,16 @@ import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '
 import { EASE_OUT } from '@/lib/ease'
 import { t } from '@/lib/t'
 
+export type ChatPanel = 'members' | 'search' | 'tasks'
+
 export interface SidePanelProps {
-  panelKey: string
+  panelKey: ChatPanel
   ariaLabel: string
   title: ReactNode
   description: string
   open: boolean
   onOpenChange: (open: boolean) => void
   wide: boolean
-  width: number
   sheetClassName: string
   onKeyDown?: (e: KeyboardEvent<HTMLElement>) => void
   children: ReactNode
@@ -29,7 +30,6 @@ export function SidePanel({
   open,
   onOpenChange,
   wide,
-  width,
   sheetClassName,
   onKeyDown,
   children,
@@ -46,11 +46,11 @@ export function SidePanel({
             animate={{ opacity: 1, x: 0, filter: 'blur(0px)' }}
             exit={reduce ? { opacity: 0 } : { opacity: 0, x: 16, filter: 'blur(2px)', transition: { duration: 0.15, ease: EASE_OUT } }}
             transition={{ duration: 0.4, ease: EASE_OUT }}
-            className="shrink-0 border-l border-border"
-            style={{ width }}
+            data-panel={panelKey}
+            className="w-[var(--panel)] shrink-0 border-l border-border"
             onKeyDown={onKeyDown}
           >
-            <div className="flex h-full flex-col" style={{ width }}>
+            <div className="flex h-full w-full flex-col">
               <div className="flex h-12 shrink-0 items-center gap-2 border-b border-border pr-2 pl-4">
                 <h2 className="flex-1 text-[14px] font-medium text-foreground">{title}</h2>
                 <Button variant="ghost" size="icon-sm" className="text-muted-foreground" aria-label={t('关闭')} onClick={() => onOpenChange(false)}>

@@ -97,7 +97,7 @@
   --secondary: rgb(236 235 232);
   --secondary-foreground: rgb(37 37 34);
   --muted: rgb(240 239 236);
-  --muted-foreground: rgb(120 123 124);
+  --muted-foreground: rgb(98 101 102);
   --accent: rgb(238 237 234);
   --accent-foreground: rgb(37 37 34);
   --destructive: rgb(190 64 52);
@@ -108,8 +108,8 @@
   --brand: rgb(78 106 126);
   --brand-light: rgb(232 239 243);
   --tag: rgb(230 237 241);
-  --success: rgb(46 140 87);
-  --warning: rgb(176 112 20);
+  --success: rgb(33 115 69);
+  --warning: rgb(148 92 12);
   --online: rgb(52 168 98);
   --agent: rgb(109 84 170);
   --agent-light: rgb(239 235 248);
@@ -207,6 +207,10 @@
   * {
     @apply border-border outline-ring/50;
   }
+  :focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
   html {
     @apply font-sans;
     -webkit-text-size-adjust: 100%;
@@ -231,13 +235,14 @@
   }
 }
 
-/* Chat column: centered on the whole chat pane. --panel is the open member panel's width; with it open the
-   column first gives up outer space, then shifts. Works the same inside the list's symmetric scrollbar gutter. */
+/* The chat column and its desktop panel share one width. The exiting panel
+   keeps its own key while the chat switches to the next one. */
 @media (min-width: 1180px) {
   [data-panel='members'] { --panel: 280px; }
   [data-panel='search'] { --panel: 320px; }
   [data-panel='tasks'] { --panel: 360px; }
 }
+
 .chat-column {
   width: min(760px, 100%);
   margin-left: max(0px, min((100% + var(--panel, 0px) - 760px) / 2, 100% - 760px));
@@ -264,7 +269,7 @@
 .md blockquote { border-left: 3px solid var(--border); padding-left: 0.8em; color: var(--muted-foreground); }
 .md code { font-family: var(--font-mono); font-size: 0.88em; background: var(--muted); border-radius: 4px; padding: 0.1em 0.35em; }
 .md pre { background: var(--muted); border: 1px solid var(--border); border-radius: var(--radius-card); padding: 0.75em 0.9em; overflow-x: auto; }
-.md pre code { background: none; padding: 0; font-size: 12.5px; line-height: 1.6; }
+.md pre code { background: none; padding: 0; font-size: 12px; line-height: 1.6; }
 .md table { border-collapse: collapse; display: block; overflow-x: auto; }
 .md th, .md td { border: 1px solid var(--border); padding: 0.3em 0.6em; text-align: left; }
 /* In chat let short comparisons fill the column. Only a wide table scrolls. */

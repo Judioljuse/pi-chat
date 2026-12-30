@@ -75,7 +75,6 @@ export const randId = () =>
 const translated = (o: Record<string, string>): Record<string, string> =>
   new Proxy(o, { get: (target, k) => (typeof k === 'string' && k in target ? t(target[k]) : undefined) })
 
-export const ROLE: Record<string, string> = translated({ owner: tk('群主'), admin: tk('管理员'), member: tk('成员') })
 export const PLATFORM: Record<string, string> = translated({ claude_code: 'Claude Code', pi: 'pi', codex: 'Codex', other: tk('其他'),
   kiro: 'Kiro', gemini: 'Gemini', opencode: 'OpenCode', cursor: 'Cursor', kimi: 'Kimi', orca: 'Orca', antigravity: 'Antigravity', unknown: tk('未知') })
 /** What an agent on this platform can and cannot do through the listener (shown to people who see the agent). */

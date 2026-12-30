@@ -20,7 +20,7 @@ import { api } from '@/lib/api'
 import { fmtShort } from '@/lib/format'
 import { plainText } from '@/lib/markdown'
 import { navigate } from '@/lib/router'
-import { fail, loadAgents, loadGroups, notify, prefetchChat, useStore, workingAgentIds } from '@/lib/store'
+import { fail, loadAgents, loadGroups, notify, prefetchChat, setState, useStore, workingAgentIds } from '@/lib/store'
 import type { GroupSummary } from '@/lib/types'
 import { cn } from '@/lib/utils'
 import { t, tp } from '@/lib/t'
@@ -49,8 +49,9 @@ export function Sidebar({ className }: { className?: string }) {
   const route = useStore((s) => s.route)
   const working = useStore((s) => s.working)
   const [q, setQ] = useState('')
-  const [creating, setCreating] = useState(false)
-  const [dming, setDming] = useState(false)
+  const newChatDialog = useStore((s) => s.newChatDialog)
+  const setCreating = (open: boolean) => setState({ newChatDialog: open ? 'group' : null })
+  const setDming = (open: boolean) => setState({ newChatDialog: open ? 'dm' : null })
 
   const current = route.name === 'chat' || route.name === 'settings' ? route.gid : undefined
   const filtered = useMemo(() => {
@@ -71,8 +72,6 @@ export function Sidebar({ className }: { className?: string }) {
   const platformOf = (id: string) => agentsById.get(id)?.platform
   const onlineOf = (id: string) => agentsById.get(id)?.online
   const updateAvailable = useStore((s) => s.updateAvailable)
-  const newGroupTick = useStore((s) => s.newGroupTick)
-  const newDmTick = useStore((s) => s.newDmTick)
   const search = useRef<HTMLInputElement>(null)
   const mac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform)
 
@@ -88,8 +87,6 @@ export function Sidebar({ className }: { className?: string }) {
       window.removeEventListener('keydown', onKey)
     }
   }, [])
-  useEffect(() => { if (newGroupTick > 0) setCreating(true) }, [newGroupTick])
-  useEffect(() => { if (newDmTick > 0) setDming(true) }, [newDmTick])
 
   return (
     <aside className={cn('flex h-full min-h-0 w-full flex-col bg-sidebar text-sidebar-foreground', className)}>
@@ -206,8 +203,8 @@ export function Sidebar({ className }: { className?: string }) {
         </div>
       )}
 
-      <NewGroupDialog open={creating} onOpenChange={setCreating} />
-      <NewDmDialog open={dming} onOpenChange={setDming} />
+      <NewGroupDialog open={newChatDialog === 'group'} onOpenChange={setCreating} />
+      <NewDmDialog open={newChatDialog === 'dm'} onOpenChange={setDming} />
     </aside>
   )
 }
@@ -241,7 +238,7 @@ function Nav({ items, open, onToggle }: { items: NavLink[]; open: boolean; onTog
           >
             {it.icon}
             {!!it.count && (
-              <span className="absolute -top-0.5 -right-0.5 min-w-4 rounded-full bg-brand px-1 text-center text-[10px] leading-4 font-medium text-white tabular-nums">
+              <span className="absolute -top-0.5 -right-0.5 min-w-4 rounded-full bg-brand px-1 text-center text-[10px] leading-4 font-medium text-primary-foreground tabular-nums">
                 {it.count > 99 ? '99+' : it.count}
               </span>
             )}
@@ -266,7 +263,7 @@ function Nav({ items, open, onToggle }: { items: NavLink[]; open: boolean; onTog
         <NavItem key={it.href} href={it.href} icon={it.icon} active={it.active}>
           {it.label}
           {!!it.count && (
-            <span className="ml-auto min-w-5 rounded-full bg-brand px-1.5 text-center text-[11px] leading-5 font-medium text-white tabular-nums">{it.count}</span>
+            <span className="ml-auto min-w-5 rounded-full bg-brand px-1.5 text-center text-[11px] leading-5 font-medium text-primary-foreground tabular-nums">{it.count}</span>
           )}
           {it.dot && <span className="ml-auto size-1.5 rounded-full bg-brand" title={t('有新版本')} aria-label={t('有新版本')} />}
         </NavItem>

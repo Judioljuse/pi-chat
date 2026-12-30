@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowLeftRight, Network, Pencil, Plus, Trash2 } from 'lucide-react'
 import { AgentStateChip } from '@/components/pichat/agent-state'
 import { PrincipalAvatar } from '@/components/pichat/avatar'
 import { Empty, Page, Section } from '@/components/pichat/page'
+import { useConfirm } from '@/components/pichat/confirm'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
@@ -418,6 +419,7 @@ function Node({ a, byId, depth, seen, reload, orgs }: { a: OrgAgent; byId: Map<s
 }
 
 function OrgHeader({ o, onChange }: { o: OrgUnit; onChange: () => void }) {
+  const { ask, dialog } = useConfirm()
   const [editing, setEditing] = useState(false)
   const [name, setName] = useState(o.name)
   const [goal, setGoal] = useState(o.goal)
@@ -468,14 +470,24 @@ function OrgHeader({ o, onChange }: { o: OrgUnit; onChange: () => void }) {
           {t('改名字和目标')}
         </Button>
         <Button
+          type="button"
           size="sm"
           variant="ghost"
           className="h-7 text-muted-foreground hover:text-destructive"
-          onClick={() => confirm(t('删除组织「{name}」？里面的 agent 和上下级都保留，只是不再属于这个组织。', { name: o.name })) && run(() => api('DELETE', `/orgs/${o.id}`), t('已删除组织'))}
+          onClick={async () => {
+            if (await ask({
+              title: t('删除组织「{name}」？里面的 agent 和上下级都保留，只是不再属于这个组织。', { name: o.name }),
+              confirmText: t('删除'),
+              destructive: true,
+            })) {
+              void run(() => api('DELETE', `/orgs/${o.id}`), t('已删除组织'))
+            }
+          }}
         >
           <Trash2 />
           {t('删除')}
         </Button>
+        {dialog}
       </div>
     )
   return (
@@ -574,15 +586,24 @@ export function Org() {
   const [list, setList] = useState<OrgAgent[] | null>(() => lastGet<{ agents: OrgAgent[] }>('/agents/overview')?.agents ?? null)
   const [orgs, setOrgs] = useState<OrgUnit[]>(() => lastGet<{ orgs: OrgUnit[] }>('/orgs')?.orgs ?? [])
   const [newName, setNewName] = useState('')
-  const load = () =>
+  const loadSeq = useRef(0)
+  const load = () => {
+    const seq = ++loadSeq.current
     Promise.all([
-      getAndKeep<{ agents: OrgAgent[] }>('/agents/overview').then((r) => setList(r.agents ?? [])),
-      getAndKeep<{ orgs: OrgUnit[] }>('/orgs').then((r) => setOrgs(r.orgs ?? [])),
-    ]).catch(fail)
+      getAndKeep<{ agents: OrgAgent[] }>('/agents/overview'),
+      getAndKeep<{ orgs: OrgUnit[] }>('/orgs'),
+    ]).then(([ao, og]) => {
+      if (seq !== loadSeq.current) return
+      setList(ao.agents ?? [])
+      setOrgs(og.orgs ?? [])
+    }, (e) => {
+      if (seq === loadSeq.current) fail(e)
+    })
+  }
   useEffect(() => {
     load()
-    const t = setInterval(load, 60000)
-    return () => clearInterval(t)
+    const t = setInterval(() => { if (!document.hidden) load() }, 60000)
+    return () => { clearInterval(t); loadSeq.current++ }
   }, [])
   const byId = useMemo(() => new Map((list ?? []).map((a) => [a.id, a])), [list])
   // Heads: agents nobody has as a helper. A head's organisation is its tree's.

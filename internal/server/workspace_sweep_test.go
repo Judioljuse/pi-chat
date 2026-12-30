@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"testing"
 )
 
@@ -115,7 +116,7 @@ func TestSweepEmptyWorkspaces(t *testing.T) {
 		t.Fatalf("precondition: workspace should still exist, got %d", r.status)
 	}
 
-	e.s.sweepEmptyWorkspaces()
+	e.s.sweepEmptyWorkspaces(context.Background())
 	if r := alice.do("GET", "/groups/"+goneWS, nil); r.status != 404 {
 		t.Fatalf("empty workspace survived the sweep: %d", r.status)
 	}
@@ -123,7 +124,7 @@ func TestSweepEmptyWorkspaces(t *testing.T) {
 		t.Fatalf("a workspace with a helper was swept: %d", r.status)
 	}
 	// Idempotent: a second run removes nothing more and does not touch the kept one.
-	e.s.sweepEmptyWorkspaces()
+	e.s.sweepEmptyWorkspaces(context.Background())
 	if r := alice.do("GET", "/groups/"+keepWS, nil); r.status != 200 {
 		t.Fatalf("second sweep broke the kept workspace: %d", r.status)
 	}

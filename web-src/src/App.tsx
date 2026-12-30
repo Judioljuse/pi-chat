@@ -85,11 +85,11 @@ function Main() {
           title={t('欢迎回来')}
           actions={
             <>
-              <Button onClick={() => setState((s) => ({ newGroupTick: s.newGroupTick + 1 }))}>
+              <Button onClick={() => setState({ newChatDialog: 'group' })}>
                 <Plus />
                 {t('新建群')}
               </Button>
-              <Button variant="outline" onClick={() => setState((s) => ({ newDmTick: s.newDmTick + 1 }))}>
+              <Button variant="outline" onClick={() => setState({ newChatDialog: 'dm' })}>
                 <MessageCirclePlus />
                 {t('发起私聊')}
               </Button>
@@ -180,19 +180,13 @@ export default function App() {
   const hot = useStore((s) => s.groups.some((g) => g.mentionsMe > 0 || (g.kind === 'dm' && g.unread > 0)))
 
   useEffect(() => {
-    const onLogin = async (e: Event) => {
-      let user = (e as CustomEvent<Me>).detail
+    const onLogin = (e: Event) => {
+      const user = (e as CustomEvent<Me>).detail
       // Joining a group while signed in also emits this event. Only a login needs a new marker.
       if (getState().me?.id !== user.id || !localStore.getItem(SESSION_HINT)) {
         localStore.setItem(SESSION_HINT, `${Date.now()}-${Math.random()}`)
       }
-      const marker = localStore.getItem(SESSION_HINT)
-      try {
-        user = await api<Me>('GET', '/me')
-      } catch {
-        /* use login payload */
-      }
-      if (!active || !marker || marker !== localStore.getItem(SESSION_HINT)) return
+      if (!active) return
       login(user)
       if (parseRoute().name === 'login') location.hash = takeAfterLogin()
       else syncRoute()

@@ -1,11 +1,13 @@
 package server
 
 import (
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -45,9 +47,9 @@ func (s *Server) updater() *update.Updater {
 	return s.upd
 }
 
-// startUpdates begins the background release check (every 12 h).
-func (s *Server) startUpdates(ctx context.Context) {
-	go s.updater().Loop(ctx, func(r *update.Release) {
+// updateLoop runs the background release check (every 12 h).
+func (s *Server) updateLoop(ctx context.Context) {
+	s.updater().Loop(ctx, func(r *update.Release) {
 		admins, err := scanStrings(s.db.R.Query(`SELECT id FROM principals WHERE kind='human' AND is_admin=1 AND disabled=0`))
 		if err != nil {
 			s.log.Error("update notify", "err", err)
@@ -144,6 +146,9 @@ func (s *Server) restartInto(path, boot string) {
 	}
 	s.hub.sendAll(encodeEvent(0, "restarting", obj{"version": ver}))
 	time.Sleep(300 * time.Millisecond)
+	if s.bgCancel != nil {
+		s.bgCancel()
+	}
 	s.Close()
 	if srv := s.httpSrv; srv != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -152,6 +157,7 @@ func (s *Server) restartInto(path, boot string) {
 		}
 		cancel()
 	}
+	s.waitBG(5 * time.Second)
 	s.db.W.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
 	if boot != "" {
 		s.snapshotDB(boot)
@@ -166,21 +172,65 @@ func (s *Server) restartInto(path, boot string) {
 	}
 }
 
-// snapshotDB writes <data>/bin/pre-<ver>.db (VACUUM INTO) before a newer release migrates the schema,
-// so a rollback to the builtin version can restore it. Only the latest snapshot is kept.
+// snapshotDB keeps the previous backup until a complete replacement has been published.
 func (s *Server) snapshotDB(ver string) {
 	dir := filepath.Join(s.cfg.Data, "bin")
-	old, _ := filepath.Glob(filepath.Join(dir, "pre-*.db"))
-	for _, f := range old {
-		os.Remove(f)
-	}
-	out := filepath.Join(dir, "pre-"+ver+".db")
-	if _, err := s.db.W.Exec(`VACUUM INTO ?`, out); err != nil {
-		s.log.Warn("更新前备份数据库失败（继续更新）", "path", out, "err", err)
-		os.Remove(out)
+	out := "pre-" + ver + ".db.gz"
+	if err := s.writeSnapshot(dir, out); err != nil {
+		s.log.Warn("更新前备份数据库失败（继续更新）", "path", filepath.Join(dir, out), "err", err)
 		return
 	}
-	s.log.Info("更新前已备份数据库", "path", out)
+	s.log.Info("更新前已备份数据库", "path", filepath.Join(dir, out))
+	files, err := os.ReadDir(dir)
+	if err != nil {
+		s.log.Warn("列出旧备份失败", "err", err)
+		return
+	}
+	for _, file := range files {
+		name := file.Name()
+		if name == out || !file.Type().IsRegular() || !strings.HasPrefix(name, "pre-") || !(strings.HasSuffix(name, ".db") || strings.HasSuffix(name, ".db.gz")) {
+			continue
+		}
+		if err := os.Remove(filepath.Join(dir, name)); err != nil && !os.IsNotExist(err) {
+			s.log.Warn("清理旧备份失败", "file", name, "err", err)
+		}
+	}
+}
+
+func (s *Server) writeSnapshot(dir, out string) error {
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	// VACUUM needs its own file. Keep both files private, on the destination filesystem.
+	stage, err := os.MkdirTemp(dir, ".snapshot-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(stage)
+	raw := filepath.Join(stage, "pichat.db")
+	if _, err := s.db.W.Exec(`VACUUM INTO ?`, raw); err != nil {
+		return err
+	}
+	in, err := os.Open(raw)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	compressed := filepath.Join(stage, "pichat.db.gz")
+	dst, err := os.OpenFile(compressed, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0600)
+	if err != nil {
+		return err
+	}
+	gz := gzip.NewWriter(dst)
+	_, err = io.Copy(gz, in)
+	err = errors.Join(err, gz.Close())
+	if err == nil {
+		err = dst.Sync()
+	}
+	if err = errors.Join(err, dst.Close()); err != nil {
+		return err
+	}
+	return os.Rename(compressed, filepath.Join(dir, out))
 }
 
 // sendAll delivers f to every connection (humans and agents).

@@ -292,19 +292,20 @@ function Start({
 
 function Progress({ job: j }: { job: Job }) {
   const pending = Math.max(0, remaining(j) - j.failed - j.active)
+  const processed = j.ready + j.skipped
   const recovering = ['timeout', 'expired', 'invalid'].includes(j.error || '')
   return (
-    <div className="space-y-2 rounded-control bg-muted/60 p-3" role="status">
+    <div className="space-y-2 rounded-control bg-muted/60 p-3">
       <div className="flex items-baseline justify-between gap-2">
-        <span className="text-sm font-medium">{j.state === 'paused' ? t('整理已暂停') : progressText(j)}</span>
+        <span className="text-sm font-medium" role="status" aria-live="polite">{j.state === 'paused' ? t('整理已暂停') : progressText(j)}</span>
         <span className="shrink-0 font-medium tabular-nums">
-          {t('已整理 {ready}/{total}', { ready: j.ready, total: j.total })}
+          {t('已处理 {done}/{total}', { done: processed, total: j.total })}
         </span>
       </div>
       <progress
         aria-label={t('整理进度')}
         className="block h-1.5 w-full accent-brand"
-        value={j.ready}
+        value={processed}
         max={Math.max(j.total, 1)}
       />
       <p className={muted}>
@@ -602,7 +603,7 @@ export function TaskTidy({ openTrash }: { openTrash: () => void }) {
     await act('cancel')
   }
   const label = running
-    ? t('整理 {done}/{total}', { done: job.ready, total: job.total })
+    ? t('整理 {done}/{total}', { done: job.ready + job.skipped, total: job.total })
     : job?.state === 'paused'
       ? t('整理已暂停')
       : reviewing
@@ -624,7 +625,6 @@ export function TaskTidy({ openTrash }: { openTrash: () => void }) {
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent
           className="flex max-h-[90dvh] min-w-0 flex-col gap-3 sm:max-w-xl"
-          onOpenAutoFocus={(e) => e.preventDefault()}
         >
           <DialogHeader className="shrink-0 gap-1 pr-7">
             <DialogTitle>{reviewing ? t('核对整理结果') : running ? t('正在整理任务') : t('整理任务')}</DialogTitle>

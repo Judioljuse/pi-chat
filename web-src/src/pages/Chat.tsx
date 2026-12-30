@@ -11,6 +11,7 @@ import { TaskDialog, type TaskDraft } from '@/components/tasks/task-dialog'
 import { TaskPanel } from '@/components/tasks/task-panel'
 import { mentionTargets, memberName } from '@/components/chat/util'
 import { Empty } from '@/components/pichat/page'
+import type { ChatPanel } from '@/components/pichat/side-panel'
 import type { WorkingAgent } from '@/components/pichat/working-indicator'
 import {
   AlertDialog,
@@ -28,7 +29,7 @@ import { api, ApiError, errorText } from '@/lib/api'
 import { useOutbox } from '@/components/chat/use-outbox'
 import { useMedia } from '@/lib/hooks/use-media'
 import { draftKey, readDraft, writeDraft } from '@/lib/storage'
-import { agentStateOf, fail, loadTasks, loadQuote, openChat, receiveRecall, setState, useStore } from '@/lib/store'
+import { agentStateOf, fail, loadQuote, loadTasks, openChat, receiveRecall, setState, useStore } from '@/lib/store'
 import { taskTitleFrom } from '@/lib/tasks'
 import { t, tp } from '@/lib/t'
 import type { Message } from '@/lib/types'
@@ -66,10 +67,10 @@ export function Chat({ gid }: { gid: string }) {
   const checking = !!recalling && !__PICHAT_DEMO__ && !impact.error && !impact.snapshot
   const wide = useMedia('(min-width: 1180px)')
   // Desktop has one side slot: only one panel can be open at a time.
-  const [panel, setPanel] = useState<'members' | 'search' | 'tasks' | null>(null)
+  const [panel, setPanel] = useState<ChatPanel | null>(null)
   const [taskDraft, setTaskDraft] = useState<TaskDraft | null>(null)
-  const togglePanel = (target: 'members' | 'search' | 'tasks') => setPanel((p) => (p === target ? null : target))
-  const panelChange = (target: 'members' | 'search' | 'tasks') => (o: boolean) => setPanel((p) => (o ? target : p === target ? null : p))
+  const togglePanel = (target: ChatPanel) => setPanel((p) => (p === target ? null : target))
+  const panelChange = (target: ChatPanel) => (o: boolean) => setPanel((p) => (o ? target : p === target ? null : p))
   // "#/g/<id>?tasks" (from the #/tasks board) opens the task panel.
   const taskPanel = useStore((s) => s.taskPanel)
   useEffect(() => {
@@ -85,8 +86,6 @@ export function Chat({ gid }: { gid: string }) {
     setErr('')
     setPanel((p) => (p === 'search' ? null : p))
     openChat(gid).catch((e) => setErr(errorText(e)))
-    // For the open-task count in the header; servers before v0.3.2 have no tasks endpoint.
-    loadTasks(gid).catch(() => {})
   }, [gid])
 
   const workingIds = useMemo(() => new Set(Object.keys(working)), [working])
@@ -122,6 +121,11 @@ export function Chat({ gid }: { gid: string }) {
   // mentions render. Keep the Markdown props stable until a nick or its kind changes.
   const targets = useMemo(() => JSON.stringify(mentionTargets(info?.members ?? [], meId)), [info?.members, meId])
   const mentions = useMemo(() => JSON.parse(targets) as ReturnType<typeof mentionTargets>, [targets])
+
+  // Creating a task from a message also needs the dependency choices.
+  useEffect(() => {
+    if (taskDraft?.mode === 'new' && taskDraft.gid === gid && !groupTasks) loadTasks(gid).catch(fail)
+  }, [taskDraft, gid, groupTasks])
 
   const onToTask = useCallback(
     (m: Message) => setTaskDraft({ mode: 'new', gid, title: taskTitleFrom(m.text || ''), sourceSeq: m.seq > 0 ? m.seq : null }),

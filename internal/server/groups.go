@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -98,10 +99,15 @@ func (s *Server) role(q querier, a *actor, gid string) (string, error) {
 func isManager(role string) bool { return role == "owner" || role == "admin" }
 
 func (s *Server) groupJSON(q querier, a *actor, gid string) (obj, error) {
-	g, err := s.loadGroup(q, gid)
+	g := &groupRow{}
+	var owner, rulesCol, workOf sql.NullString
+	var hopCol, wakesCol, perAgentCol sql.NullInt64
+	err := q.QueryRow(`SELECT id,kind,name,topic,owner_id,last_seq,created_at,hop_limit,agent_wakes_per_hour,agent_wakes_per_agent_hour,rules,work_of FROM groups WHERE id=?`, gid).
+		Scan(&g.ID, &g.Kind, &g.Name, &g.Topic, &owner, &g.LastSeq, &g.CreatedAt, &hopCol, &wakesCol, &perAgentCol, &rulesCol, &workOf)
 	if err != nil {
-		return nil, err
+		return nil, notFoundIf(err)
 	}
+	g.OwnerID = owner.String
 	ms, err := s.members(q, gid)
 	if err != nil {
 		return nil, err
@@ -121,17 +127,17 @@ func (s *Server) groupJSON(q querier, a *actor, gid string) (obj, error) {
 			name = m.DisplayName
 		}
 	}
-	lim := s.groupLimits(q, gid)
+	lim := relayLimitsFromCols(hopCol, wakesCol, perAgentCol)
 	hop := lim.hop
 	if lim.unlimitedHops {
 		hop = unlimitedHopLimit
 	}
-	rules, rulesDefault := s.groupRules(q, gid)
+	rules, rulesDefault := s.rulesFromCol(rulesCol)
 	out := obj{"id": g.ID, "kind": g.Kind, "name": name, "topic": g.Topic, "ownerId": g.OwnerID, "lastSeq": g.LastSeq,
 		"myRole": myRole, "members": ms, "working": s.workingList(gid), "createdAt": g.CreatedAt, "openTasks": s.openTaskCount(q, gid),
 		"limits": obj{"hopLimit": hop, "unlimitedHops": lim.unlimitedHops, "agentWakesPerHour": lim.wakes,
 			"agentWakesPerAgentHour": lim.perAgent, "default": lim.isDefault()},
-		"rules": rules, "rulesDefault": rulesDefault, "workOf": nullable(s.workspaceBot(q, gid))}
+		"rules": rules, "rulesDefault": rulesDefault, "workOf": nullable(workOf.String)}
 	if a.isAgent() {
 		out["commanders"] = s.commanders(q, a, gid, ms)
 	}
@@ -153,6 +159,10 @@ const maxRulesChars = 2000
 func (s *Server) groupRules(q querier, gid string) (string, bool) {
 	var r sql.NullString
 	q.QueryRow(`SELECT rules FROM groups WHERE id=?`, gid).Scan(&r)
+	return s.rulesFromCol(r)
+}
+
+func (s *Server) rulesFromCol(r sql.NullString) (string, bool) {
 	if !r.Valid || strings.TrimSpace(r.String) == "" {
 		return s.t(defaultGroupRules), true
 	}
@@ -303,8 +313,11 @@ func (s *Server) syncNicks(pid, dn string) error {
 func workspaceName(owner string) string { return truncRunes(owner+" 的工作区", 64) } // i18n-ignore
 
 // renameWorkspaces fixes workspaces made before v0.9.2 whose agent was renamed afterwards.
-func (s *Server) renameWorkspaces() {
-	rows, err := s.db.R.Query(`SELECT g.id,g.name,p.display_name FROM groups g JOIN principals p ON p.id=g.work_of`)
+func (s *Server) renameWorkspaces(ctx context.Context) {
+	if ctx.Err() != nil {
+		return
+	}
+	rows, err := s.db.R.QueryContext(ctx, `SELECT g.id,g.name,p.display_name FROM groups g JOIN principals p ON p.id=g.work_of`)
 	if err != nil {
 		return
 	}
@@ -319,6 +332,9 @@ func (s *Server) renameWorkspaces() {
 	}
 	rows.Close()
 	for _, f := range fixes {
+		if ctx.Err() != nil {
+			return
+		}
 		s.tx(func(tx *sql.Tx, after *[]func()) error {
 			if _, err := tx.Exec(`UPDATE groups SET name=? WHERE id=?`, f.name, f.id); err != nil {
 				return err

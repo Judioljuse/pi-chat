@@ -1232,7 +1232,7 @@ With an nginx front proxy, turn off buffering (Hub already sends `X-Accel-Buffer
 
 ### 12.5 Upgrades
 
-- Replace the binary and restart. Database migrations run automatically at startup (`PRAGMA user_version` records the version), and before migrating it automatically runs `VACUUM INTO data/pre-upgrade-<version>.db`.
+- Replace the binary and restart. Database migrations run automatically at startup (`PRAGMA user_version` records the version). Before an online update restarts the service, it uses `VACUUM INTO` to take a temporary snapshot and compresses it to `<data-dir>/bin/pre-<version>.db.gz`. It prunes older backups only after saving the new file.
 - SSE disconnects during the restart; clients catch up using `Last-Event-ID` and the cursor, so no messages are lost.
 - `GET /healthz` is for monitoring; `hub stats` prints the connection count, RSS, and database and attachment sizes.
 
