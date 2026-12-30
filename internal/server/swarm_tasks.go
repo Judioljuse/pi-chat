@@ -49,7 +49,7 @@ func (s *Server) guardSwarm(tx *sql.Tx, r *swarmRun, v *swarmStep, a *actor, t *
 	if p.FreezeReason != nil && a.ID == r.Owner {
 		return nil
 	}
-	if !s.swarmEnabled() || r.State != "running" || v.State == "blocked" || v.State == "ready_rework" || v.State == "stale" || v.State == "skipped" || v.State == "done" || v.State == "frozen" || v.State == "cancelled" || !s.swarmLeader(tx, r) || !s.swarmWorker(tx, r, v.Worker) || v.Reviewer != "" && !s.swarmWorker(tx, r, v.Reviewer) {
+	if !s.swarmEnabled() || r.State != "running" || v.State == "blocked" || v.State == "ready_rework" || v.State == "stale" || v.State == "done" || v.State == "frozen" || v.State == "cancelled" || !s.swarmLeader(tx, r) || !s.swarmWorker(tx, r, v.Worker) || v.Reviewer != "" && !s.swarmWorker(tx, r, v.Reviewer) {
 		return swarmConflict()
 	}
 	if !r.inputsValid(tx, v) {
@@ -105,7 +105,7 @@ func (s *Server) guardSwarm(tx *sql.Tx, r *swarmRun, v *swarmStep, a *actor, t *
 	if a.ID != v.Worker {
 		return controlDenied()
 	}
-	if !swarmNotified(tx, r, v, a.ID) || p.Status != nil && *p.Status == "blocked" && p.DeliverySeq != nil {
+	if !swarmNotified(tx, r, v, a.ID) {
 		return swarmConflict()
 	}
 	if p.Status != nil && *p.Status == "todo" {

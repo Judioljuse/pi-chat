@@ -94,8 +94,6 @@ func (w *working) beat(gid, agent string, startedAt int64, activity string, onEx
 	}
 	if activity != "" && activity != e.activity {
 		e.activity, e.activityAt = activity, time.Now().UnixMilli()
-	} else if activity != "" && e.activityAt == 0 {
-		e.activityAt = time.Now().UnixMilli()
 	}
 	cur := e
 	e.timer = time.AfterFunc(beatTTL, func() {

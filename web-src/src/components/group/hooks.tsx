@@ -37,7 +37,11 @@ export function GroupHooks({ info }: { info: Group }) {
   const [wake, setWake] = useState(NONE)
   const [cmd, setCmd] = useState(false)
   const [fresh, setFresh] = useState<{ id: string; url: string } | null>(null)
-  const load = () => api<{ hooks: Hook[] }>('GET', `/groups/${info.id}/hooks`).then((r) => setHooks(r.hooks ?? []), () => setHooks([]))
+  const load = () =>
+    api<{ hooks: Hook[] }>('GET', `/groups/${info.id}/hooks`).then(
+      (r) => setHooks(r.hooks ?? []),
+      (e) => fail(e),
+    )
   useEffect(() => {
     load()
   }, [info.id])

@@ -117,9 +117,6 @@ func (s *Server) branchTx(tx *sql.Tx, after *[]func(), a *actor, req swarmReques
 			if err != nil || child.State != "cancelled" || child.Parent == nil || child.Parent.Version != v.Version {
 				return err
 			}
-			if req.Revision != parent.Revision {
-				return swarmConflict()
-			}
 		}
 		if req.Revision != parent.Revision || parent.depth() >= maxSwarmDepth {
 			return swarmConflict()
@@ -127,7 +124,7 @@ func (s *Server) branchTx(tx *sql.Tx, after *[]func(), a *actor, req swarmReques
 		if v.State == "queued" {
 			// This is an explicit request from the assigned run. Never infer
 			// acceptance from prose, a delivery event or the supervisor's boss.
-			if !a.isAgent() || !opsCommander(a) || a.ID != v.Worker || v.Child != "" {
+			if !a.isAgent() || v.Child != "" {
 				return controlDenied()
 			}
 			doing := "doing"

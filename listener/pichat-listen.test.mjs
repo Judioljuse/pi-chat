@@ -733,8 +733,6 @@ test('the CLI change a run starts with (v1.6.0)', async () => {
 test('the note a CLI switch puts first (v1.6.0)', async () => {
   const { cliNoteOf } = await import('./pichat-listen.mjs');
   assert.equal(cliNoteOf(null, 'zh'), '');
-  // A fallback (the pick is not installed, the local CLI runs) is not a switch either: no note.
-  assert.equal(cliNoteOf(null, 'zh'), '');
   const zh = cliNoteOf({ from: 'claude', to: 'agy' }, 'zh');
   assert.match(zh, /从 claude 换成了 agy/);
   assert.match(zh, /新会话/);
@@ -839,11 +837,14 @@ test('review fix 4: attach refuses when the web page picked another CLI', async 
   assert.equal(attachCliRefusal('a', config, { runAgent: '', main: { id: 's', agent: 'claude' } }, ['claude']), '');
 });
 
-test('review round 2 E: a CLI pick is saved to state.json as soon as it arrives', async () => {
+test('review round 2 E: a CLI pick is saved to state.json as soon as it arrives', async (t) => {
   const { Listener } = await import('./pichat-listen.mjs');
+  const os = await import('node:os'), path = await import('node:path'), fs = await import('node:fs');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-pick-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const l = Object.create(Listener.prototype);
-  l.state = {};
-  l.dir = '/nonexistent';
+  l.state = { retries: {} };
+  l.dir = dir;
   l.config = { agent: 'claude' };
   l.serverAgent = '';
   l.cliChecked = 'claude';
@@ -853,35 +854,25 @@ test('review round 2 E: a CLI pick is saved to state.json as soon as it arrives'
   l.free = () => true;
   l.reportRuntime = () => {};
   l.log = () => {};
-  l.saveState = Listener.prototype.saveState;
-  l.state.retries = {};
-  // writeJSON tolerates a missing directory? It does not: this test only needs state.runAgent set.
-  l.saveState = function () { this.state.runAgent = this.serverAgent || ''; };
   l.applyServerAgent('codex');
   assert.equal(l.state.runAgent, 'codex');
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'state.json'), 'utf8')).runAgent, 'codex');
   // The same mid-run: recorded for the next run (attach reads it), the run going keeps its CLI.
   l.active = 1;
   l.applyServerAgent('');
   assert.equal(l.state.runAgent, '');
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'state.json'), 'utf8')).runAgent, '');
   assert.equal(l.cliChecked, 'codex');
 });
 
 test('review fix 5: the model dropdown lists the CLI the listener resolved', async () => {
   const { Listener } = await import('./pichat-listen.mjs');
-  const os = await import('node:os'), path = await import('node:path'), fs = await import('node:fs');
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'lmcli-'));
-  // listModels is stubbed: it records the config it was asked for (agent = the CLI in use).
-  const seen = [];
   const l = Object.create(Listener.prototype);
-  l.dir = path.join(home, 'agent');
-  fs.mkdirSync(l.dir, { recursive: true });
   l.state = {};
   l.config = { agent: 'claude' };
   l.serverAgent = '';
   l.cliChecked = 'claude';
-  l.agentEnv = () => ({ PATH: process.env.PATH });
   l.detectClisSafe = () => ['claude', 'codex'];
-  l.runConfig = Listener.prototype.runConfig;
   // The dropdown follows the listener's resolved CLI (the owner's pick), not config.agent.
   assert.equal(l.runConfig(undefined, 'codex').agent, 'codex');
   assert.equal(l.runConfig(undefined).agent, 'claude');
@@ -889,7 +880,6 @@ test('review fix 5: the model dropdown lists the CLI the listener resolved', asy
   l.serverAgent = 'codex'; l.cliChecked = 'codex';
   assert.equal(l.runConfig(undefined).agent, 'codex');
   assert.equal(l.runConfig(undefined, 'claude').agent, 'claude');
-  assert.ok(seen.length === 0);
 });
 
 test('review fix 6: claude as root is capped after the CLI is known', async () => {
@@ -928,8 +918,7 @@ test('review fix 7: a CLI installed while the listener runs is found on the next
 test('review fix 8: a server without runAgent keeps running config.agent', async () => {
   const { pickedCli } = await import('./pichat-listen.mjs');
   const l = { config: { agent: 'codex' }, serverAgent: '', detectClisSafe: () => ['claude', 'codex'] };
-  // An older server's /me and hello carry no runAgent: the listener never sets a pick.
-  assert.equal(l.serverAgent, '');
+  // An older server's /me and hello carry no runAgent: the listener keeps using config.agent.
   assert.equal(pickedCli(l.serverAgent, l.config.agent, l.detectClisSafe()), 'codex');
   // A config --agent change (config.json reloaded) then runs as it always did.
   l.config = { agent: 'claude' };

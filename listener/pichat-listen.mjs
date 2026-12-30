@@ -1340,9 +1340,23 @@ async function cmdJobRun({ pos }) {
       return report({ error });
     }
   }
-  let file = '/bin/sh', args = ['-c', cmd];
-  if (isArgv) { try { const a = JSON.parse(cmd); [file, args] = [a[0], a.slice(1)]; } catch {} }
-  console.log(`[${new Date().toISOString()}] 开始：${isArgv ? JSON.parse(cmd).join(' ') : cmd}`);
+  let file = '/bin/sh', args = ['-c', cmd], display = cmd;
+  if (isArgv) {
+    let parsed;
+    try { parsed = JSON.parse(cmd); } catch (e) {
+      const error = `后台任务参数损坏：${e.message}`;
+      console.log(error);
+      return report({ error });
+    }
+    if (!Array.isArray(parsed) || !parsed.length || typeof parsed[0] !== 'string') {
+      const error = '后台任务参数格式无效';
+      console.log(error);
+      return report({ error });
+    }
+    [file, args] = [parsed[0], parsed.slice(1)];
+    display = parsed.join(' ');
+  }
+  console.log(`[${new Date().toISOString()}] 开始：${display}`);
   const t0 = Date.now();
   const code = await new Promise((res) => {
     const c = spawn(file, args, { stdio: ['ignore', 'inherit', 'inherit'], env: process.env });
@@ -2031,6 +2045,34 @@ function gatewayFailure(s) {
   return /(?:^|http(?:\/\d\.?\d?)?\s+|status(?: code)?["' :]+|error[: ]+)(?:502|503|504)\b|service unavailable|bad gateway|gateway timeout/im.test(msg) ? 'unavailable' : '';
 }
 
+// Shared Codex config.toml / auth.json provider endpoint and credential resolver.
+// A missing provider-specific credential must never forward another service's
+// secret or read PICHAT_* env vars; only the built-in OpenAI route may infer
+// OPENAI_API_KEY from auth.json or env.
+function codexProviderResolver(env) {
+  const home = env.CODEX_HOME || path.join(os.homedir(), '.codex');
+  let toml = '';
+  try { toml = fs.readFileSync(path.join(home, 'config.toml'), 'utf8'); } catch (e) { if (e.code !== 'ENOENT') return () => null; }
+  const def = /^model_provider\s*=\s*"([^"]+)"/m.exec(toml)?.[1] || 'openai';
+  const mainKey = readJSON(path.join(home, 'auth.json'), {})?.OPENAI_API_KEY || env.OPENAI_API_KEY || '';
+  const cache = new Map();
+  return (choice) => {
+    const { provider } = splitModel(choice), name = provider || def;
+    if (!cache.has(name)) {
+      const section = tomlSection(toml, 'model_providers.' + name);
+      const base = section?.base_url || (!section && name === 'openai' ? 'https://api.openai.com/v1' : '');
+      const url = base ? safeModelURL(base.replace(/\/+$/, '') + '/responses') : null;
+      const envKey = section?.env_key;
+      const explicit = envKey && /^[A-Za-z_][A-Za-z0-9_]*$/.test(envKey) && !/^PICHAT_/i.test(envKey)
+        && Object.hasOwn(env, envKey) ? env[envKey] : '';
+      const key = section?.experimental_bearer_token || (envKey !== undefined ? explicit :
+        name === 'openai' && url?.origin === 'https://api.openai.com' ? mainKey : '');
+      cache.set(name, { provider: name, base, url, key: typeof key === 'string' ? key.trim() : '' });
+    }
+    return cache.get(name);
+  };
+}
+
 // Only the origin digest goes to Pi-Chat. Owner-configured pool names can
 // join aliases of the same gateway. Unknown origins stay local to an agent.
 // An alternate must have distinct local settings, endpoint and credentials.
@@ -2039,14 +2081,12 @@ function gatewayInfo(env, cli, choice, pool, agent) {
   let url = '', key = '';
   try {
     if (cli === 'codex') {
-      const home = env.CODEX_HOME || path.join(os.homedir(), '.codex');
-      const toml = fs.readFileSync(path.join(home, 'config.toml'), 'utf8');
-      const def = /^model_provider\s*=\s*"([^"]+)"/m.exec(toml)?.[1] || 'openai';
-      provider ||= def;
-      const set = tomlSection(toml, 'model_providers.' + provider);
-      url = set?.base_url || (provider === 'openai' ? 'https://api.openai.com' : '');
-      key = set?.experimental_bearer_token || (set?.env_key && env[set.env_key]) ||
-        (provider === def && (readJSON(path.join(home, 'auth.json'), {})?.OPENAI_API_KEY || env.OPENAI_API_KEY)) || '';
+      const resolved = codexProviderResolver(env)(choice);
+      if (resolved) {
+        provider = resolved.provider;
+        url = resolved.base;
+        key = resolved.key;
+      }
     } else if (cli === 'claude' && (!provider || /^[A-Za-z0-9_-]{1,32}$/.test(provider))) {
       const f = path.join(claudeDir(env), provider ? 'settings.' + provider + '.json' : 'settings.json');
       const st = readJSON(f, {})?.env || {};
@@ -2152,28 +2192,10 @@ function safeModelURL(raw) {
 }
 
 function codexResponses(env) {
-  const home = env.CODEX_HOME || path.join(os.homedir(), '.codex');
-  let toml = '';
-  try { toml = fs.readFileSync(path.join(home, 'config.toml'), 'utf8'); } catch (e) { if (e.code !== 'ENOENT') return () => null; }
-  const def = /^model_provider\s*=\s*"([^"]+)"/m.exec(toml)?.[1] || 'openai';
-  const mainKey = readJSON(path.join(home, 'auth.json'), {})?.OPENAI_API_KEY || env.OPENAI_API_KEY;
-  const routes = new Map();
+  const resolve = codexProviderResolver(env);
   return (choice) => {
-    const { provider } = splitModel(choice), name = provider || def;
-    if (!routes.has(name)) {
-      const section = tomlSection(toml, 'model_providers.' + name);
-      const base = section?.base_url || (!section && name === 'openai' ? 'https://api.openai.com/v1' : '');
-      const url = base && safeModelURL(base.replace(/\/+$/, '') + '/responses');
-      // A missing provider-specific credential must never forward another
-      // service's secret. Only the built-in OpenAI route may infer its key.
-      const envKey = section?.env_key;
-      const explicit = envKey && /^[A-Za-z_][A-Za-z0-9_]*$/.test(envKey) && !/^PICHAT_/i.test(envKey)
-        && Object.hasOwn(env, envKey) ? env[envKey] : '';
-      const key = section?.experimental_bearer_token || (envKey !== undefined ? explicit :
-        name === 'openai' && url?.origin === 'https://api.openai.com' && mainKey);
-      routes.set(name, url && typeof key === 'string' && key.trim() ? { url, key } : null);
-    }
-    return routes.get(name);
+    const r = resolve(choice);
+    return r?.url && r.key ? { url: r.url, key: r.key } : null;
   };
 }
 
@@ -2402,21 +2424,16 @@ function tidyAnswers(text, items) {
 // A single bounded Responses call, without tools, files, history, Pi-Chat
 // tokens, or a writable CLI. Only the owner's DM and visible task titles go in.
 async function generateBrief(env, cli, choice, question, tasks, lang) {
-  const { provider, model } = splitModel(choice);
-  let url = env.PICHAT_BRIEF_URL, key = env.PICHAT_BRIEF_API_KEY;
-  if (!url && cli === 'codex') {
-    const home = env.CODEX_HOME || path.join(os.homedir(), '.codex');
-    const toml = fs.readFileSync(path.join(home, 'config.toml'), 'utf8');
-    const def = /^model_provider\s*=\s*"([^"]+)"/m.exec(toml)?.[1];
-    const section = tomlSection(toml, 'model_providers.' + (provider || def));
-    if (!section?.base_url) return '';
-    url = section.base_url.replace(/\/+$/, '') + '/responses';
-    key = section.experimental_bearer_token || (section.env_key && env[section.env_key]) ||
-      ((!provider || provider === def) && (readJSON(path.join(home, 'auth.json'), {})?.OPENAI_API_KEY || env.OPENAI_API_KEY));
+  const { model } = splitModel(choice);
+  let u = env.PICHAT_BRIEF_URL ? safeModelURL(env.PICHAT_BRIEF_URL) : null;
+  let key = env.PICHAT_BRIEF_API_KEY;
+  if (!u && cli === 'codex') {
+    const route = codexResponses(env)(choice);
+    if (!route) return '';
+    u = route.url;
+    key = route.key;
   }
-  if (!url || !model || !key) return '';
-  const u = new URL(url);
-  if (u.protocol !== 'https:' && !(u.protocol === 'http:' && ['127.0.0.1','[::1]','localhost'].includes(u.hostname))) return '';
+  if (!u || !model || !key) return '';
   const res = await fetch(u, {
     method: 'POST', redirect: 'error', signal: AbortSignal.timeout(20000),
     headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key },
@@ -5420,7 +5437,7 @@ function failReason(err, lang = 'zh') {
   // look permanent, e.g. a 503/429 body that also quotes "unrecognized_model" (dev group #521).
   if (TEMPORARY_5XX.test(e)) return T('模型服务暂时不可用（网关返回 5xx），稍后会自动重试', 'The model service is temporarily unavailable (the gateway returned 5xx); it will retry automatically later');
   if (QUOTA.test(e)) return T('模型服务额度不足或被限流（429），请 owner 检查模型网关的额度', 'The model service is out of quota or rate limited (429); the owner should check the gateway\'s quota');
-  if (/unrecognized_model|model.*not (found|exist|support)/i.test(e)) return T('模型名不被网关识别', 'The gateway does not recognise the model name');
+  if (MODEL_NAME.test(e)) return T('模型名不被网关识别', 'The gateway does not recognise the model name');
   if (/\b(401|403)\b|invalid.?api.?key|unauthorized|authentication/i.test(e)) return T('模型服务鉴权失败（key 无效或没有权限）', 'The model service rejected the credentials (invalid key or no permission)');
   if (/ECONNREFUSED|ENOTFOUND|ETIMEDOUT|Reconnecting|stream disconnected|network|fetch failed/i.test(e)) return T('连不上模型服务（网络问题）', 'Can\'t reach the model service (network problem)');
   return T('运行出错', 'The run failed');
@@ -5430,18 +5447,20 @@ function failReason(err, lang = 'zh') {
 // one retry after 5 minutes; a temporary one (gateway 5xx, 429 rate limit, network) gets up to
 // three, 5, 15 and 45 minutes apart, since a gateway outage often outlasts 5 minutes. Context,
 // credential, model-name and timeout failures are not temporary. prev is the saved retry record.
-const TRANSIENT = /\b(429|502|503|504|529)\b|rate.?limit|Service (Temporarily )?Unavailable|Bad Gateway|Gateway Time-?out|overloaded|No available accounts|ECONNREFUSED|ECONNRESET|ENOTFOUND|ETIMEDOUT|EAI_AGAIN|socket hang up|Reconnecting|stream disconnected|fetch failed/i;
-const PERMANENT = /\b(400|401|403)\b|invalid.?api.?key|unauthorized|authentication|Not logged in|unrecognized_model|model.*not (found|exist|support)|insufficient.?(balance|credit)|超过 \d+ 分钟|没有输出/i;
+const GATEWAY_5XX_SRC = String.raw`\b(502|503|504|529)\b|Service (Temporarily )?Unavailable|Bad Gateway|Gateway Time-?out|overloaded|No available accounts`;
+const MODEL_NAME_SRC = String.raw`unrecognized_model|model.*not (found|exist|support)`;
+const TRANSIENT = new RegExp(String.raw`\b429\b|rate.?limit|${GATEWAY_5XX_SRC}|ECONNREFUSED|ECONNRESET|ENOTFOUND|ETIMEDOUT|EAI_AGAIN|socket hang up|Reconnecting|stream disconnected|fetch failed`, 'i');
+const PERMANENT = new RegExp(String.raw`\b(400|401|403)\b|invalid.?api.?key|unauthorized|authentication|Not logged in|${MODEL_NAME_SRC}|insufficient.?(balance|credit)|超过 \d+ 分钟|没有输出`, 'i');
 // Named separately so failReason can put a temporary gateway error first: a 429 or 5xx body may
 // quote "unrecognized_model" from the upstream call it could not satisfy (dev group #521).
-const TEMPORARY_5XX = /\b(502|503|504|529)\b|Service (Temporarily )?Unavailable|Bad Gateway|Gateway Time-?out|overloaded|No available accounts/i;
+const TEMPORARY_5XX = new RegExp(GATEWAY_5XX_SRC, 'i');
 const QUOTA = /\b429\b|rate.?limit|quota|额度|insufficient.?(balance|credit)/i;
-const TEMPORARY = /\b(429|502|503|504|529)\b|Service (Temporarily )?Unavailable|Bad Gateway|Gateway Time-?out|overloaded|No available accounts/i;
+const TEMPORARY = new RegExp(String.raw`\b429\b|${GATEWAY_5XX_SRC}`, 'i');
 // v1.6.0 (review round 2, item A): only a model-name error yields to a gateway status quoted in
 // the same text ("503 ... unrecognized_model"). Everything else that is permanent stays permanent
 // even when the CLI's stderr also mentions 529 or overloaded: a timed-out long job must not be run
 // again for another full run limit, and a credential or balance error must not be retried.
-const MODEL_NAME = /unrecognized_model|model.*not (found|exist|support)/i;
+const MODEL_NAME = new RegExp(MODEL_NAME_SRC, 'i');
 // v1.6.1 (dev group #534 item d): Codex 0.168 reports a model the gateway group does not serve as
 // `Model "gpt-6.3-astra" is not available for this group` (codex_error_info model_not_found,
 // stock-opus 12-12 02:35-02:42, 4 runs). It fails every run the same way, so it is permanent: no
@@ -6421,9 +6440,6 @@ async function cmdAttach({ opt }) {
     await release();
     die('这个 Codex agent 还没有主会话：先让指挥者在群里 @ 它一次（后台会新建会话），再 attach。');
   }
-  // v1.6.0: agy keeps no files in this layout and attach has no `--conversation` path to resume from
-  // state.json reliably; keep the old terminal out of the way instead of risking a wrong session.
-  if (a.config.agent === 'agy') { await release(); die(ATTACH_AGY_REFUSAL); }
   if (!main?.id || main.agent !== a.config.agent || !isDir(main.cwd)) {
     const cwd = fixedCwd(a.dir, a.config, main);
     fs.mkdirSync(cwd, { recursive: true, mode: 0o700 });

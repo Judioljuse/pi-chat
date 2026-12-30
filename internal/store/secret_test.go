@@ -130,8 +130,12 @@ func TestFTSBackfillAndTriggers(t *testing.T) {
 		t.Fatalf("cascade delete: %v", got)
 	}
 	var n int
-	db.R.QueryRow(`SELECT COUNT(*) FROM tool_settings`).Scan(&n)
-	db.R.QueryRow(`SELECT COUNT(*) FROM mcp_servers`).Scan(&n)
+	if err := db.R.QueryRow(`SELECT COUNT(*) FROM tool_settings`).Scan(&n); err != nil {
+		t.Fatalf("tool_settings table missing: %v", err)
+	}
+	if err := db.R.QueryRow(`SELECT COUNT(*) FROM mcp_servers`).Scan(&n); err != nil {
+		t.Fatalf("mcp_servers table missing: %v", err)
+	}
 	db.Close()
 	db2, err := Open(dir) // reopening keeps the index
 	if err != nil || !db2.FTS {

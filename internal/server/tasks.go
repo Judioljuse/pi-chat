@@ -1245,23 +1245,13 @@ func (s *Server) runTasks(agent, gid string) ([]obj, error) {
 
 // taskGroup: the group a task tool works in. Run tokens default to their group.
 func (s *Server) taskGroup(a *actor, gid string) (string, error) {
-	gid = strings.TrimSpace(gid)
-	if a.TokenKind == "run" {
-		if gid == "" {
-			gid = a.RunLabel
-		}
-		// Run tokens only work in the group the run is for, even at commander tiers.
-		if gid != a.RunLabel {
-			return "", errf(403, "forbidden", "run token 只能处理它所属的群的任务")
-		}
-	}
-	if gid == "" {
-		return "", badRequest("缺少 groupId（用 agent 长期 token 时必须指定群）")
-	}
-	if _, err := s.role(s.db.R, a, gid); err != nil {
-		return "", errf(404, "not_found", "群 %s 不存在、你不是成员，或这个 token 不能访问它", gid)
-	}
-	return gid, nil
+	return s.resolveGroup(a, gid,
+		errf(403, "forbidden", "run token 只能处理它所属的群的任务"),
+		badRequest("缺少 groupId（用 agent 长期 token 时必须指定群）"),
+		func(id string, _ error) error {
+			return errf(404, "not_found", "群 %s 不存在、你不是成员，或这个 token 不能访问它", id)
+		},
+	)
 }
 
 func toolErrFrom(lang string, err error) obj {
