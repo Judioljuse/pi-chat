@@ -610,9 +610,14 @@ test('only upstream service errors trip the model circuit, including versioned A
   for (const msg of ['GET /api/v1/events -> 503', 'POST /mcp 503 no available accounts', 'line 503: invalid field', 'read 429 records', 'task #503', 'tool returned 503 rows']) {
     assert.equal(m.gatewayFailure(msg), '', msg);
   }
-  for (const msg of ['server returned HTTP 503','unexpected status 503','http/2 502', 'Bad Gateway', 'status code: 504']) {
+  for (const msg of ['server returned HTTP 503','unexpected status 503','http/2 502', 'Bad Gateway', 'status code: 504', 'HTTP 529 overloaded', 'upstream overloaded']) {
     assert.equal(m.gatewayFailure(msg), 'unavailable', msg);
   }
+  assert.equal(m.failErrorCode('HTTP 503 unrecognized_model'), 'gateway');
+  assert.equal(m.failErrorCode('model_not_found'), 'model');
+  assert.equal(m.failErrorCode('HTTP 429 rate limit'), 'ratelimit');
+  assert.equal(m.failErrorCode('Not logged in'), 'auth');
+  assert.equal(m.failErrorCode('超过 30 分钟'), 'timeout');
   assert.equal(m.gatewayFailure('Reconnecting... 503 no available accounts'), 'exhausted');
   assert.equal(m.modelPlan({kind:'text',text:'风险：高。先说方案',author:{canCommandYou:true}}, {complexEffort:'high'},'project').effort,'high');
 });

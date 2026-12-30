@@ -1,11 +1,13 @@
 package server
 
 import (
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -166,18 +168,42 @@ func (s *Server) restartInto(path, boot string) {
 	}
 }
 
-// snapshotDB writes <data>/bin/pre-<ver>.db (VACUUM INTO) before a newer release migrates the schema,
-// so a rollback to the builtin version can restore it. Only the latest snapshot is kept.
+// snapshotDB writes <data>/bin/pre-<ver>.db.gz (VACUUM INTO a temp file, gzip, remove temp)
+// before a newer release migrates the schema. Only the latest snapshot is kept.
 func (s *Server) snapshotDB(ver string) {
 	dir := filepath.Join(s.cfg.Data, "bin")
-	old, _ := filepath.Glob(filepath.Join(dir, "pre-*.db"))
-	for _, f := range old {
-		os.Remove(f)
+	_ = os.MkdirAll(dir, 0o700)
+	for _, pat := range []string{"pre-*.db", "pre-*.db.gz"} {
+		old, _ := filepath.Glob(filepath.Join(dir, pat))
+		for _, f := range old {
+			os.Remove(f)
+		}
 	}
-	out := filepath.Join(dir, "pre-"+ver+".db")
-	if _, err := s.db.W.Exec(`VACUUM INTO ?`, out); err != nil {
+	tmp := filepath.Join(dir, "pre-"+ver+".db.tmp")
+	out := filepath.Join(dir, "pre-"+ver+".db.gz")
+	defer os.Remove(tmp)
+	if _, err := s.db.W.Exec(`VACUUM INTO ?`, tmp); err != nil {
 		s.log.Warn("更新前备份数据库失败（继续更新）", "path", out, "err", err)
+		return
+	}
+	in, err := os.Open(tmp)
+	if err != nil {
+		s.log.Warn("更新前读取备份失败（继续更新）", "path", tmp, "err", err)
+		return
+	}
+	defer in.Close()
+	dst, err := os.OpenFile(out, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		s.log.Warn("更新前创建压缩备份失败（继续更新）", "path", out, "err", err)
+		return
+	}
+	gw := gzip.NewWriter(dst)
+	_, copyErr := io.Copy(gw, in)
+	closeGzErr := gw.Close()
+	closeDstErr := dst.Close()
+	if copyErr != nil || closeGzErr != nil || closeDstErr != nil {
 		os.Remove(out)
+		s.log.Warn("更新前压缩备份失败（继续更新）", "path", out, "copyErr", copyErr, "gzErr", closeGzErr, "dstErr", closeDstErr)
 		return
 	}
 	s.log.Info("更新前已备份数据库", "path", out)
