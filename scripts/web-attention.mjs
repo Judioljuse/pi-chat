@@ -241,6 +241,15 @@ await runViews(async ({ page, engine, gid, api, post, base, messages, screenshot
   await part.getByText(/金额以财务确认的发票为准/).waitFor()
   await part.getByText(/#987 · 已核完差旅费/).waitFor()
   await button(part, '原始说明').click()
+  const summary = '差旅费已核对，还缺两张发票，暂时算不出总额。'
+  const raw = 'reconcile.py invoice_batch=42 · 12/14'
+  await api('/tasks/' + task.id, { summary, progress: raw }, true, 'PATCH')
+  await part.getByText(/暂时算不出总额/).first().waitFor()
+  assert.doesNotMatch(await part.innerText(), /invoice_batch|财务确认/)
+  await button(part, '原始说明').click()
+  await part.getByText(raw, { exact: true }).waitFor()
+  await part.getByText(/金额以财务确认的发票为准/).waitFor()
+  await button(part, '原始说明').click()
   const evidence = goal.getByRole('button', { name: '#' + seq, exact: true })
   await evidence.click()
   await row(seq).waitFor()

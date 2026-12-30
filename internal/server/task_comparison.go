@@ -33,7 +33,7 @@ func (r taskReading) current(t *taskRow, cards map[string]*taskRow) bool {
 		return true
 	}
 	p := cards[r.Related.ID]
-	return p != nil && p.ID != t.ID && p.GroupID == t.GroupID && taskDigest(p) == r.Related.Digest
+	return p != nil && p.ID != t.ID && p.GroupID == t.GroupID && matchesTaskDigest(p, r.Related.Digest)
 }
 
 // One finished input does not resolve other dependencies. A missing one

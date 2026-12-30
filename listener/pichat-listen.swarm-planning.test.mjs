@@ -148,11 +148,14 @@ test('human-facing guidance stays on warm turns, respecting tools, permissions a
   const opts = { group: enabled, bridge: true, decisionBrief: true, seen };
   for (const text of [prompt(request, opts), prompt(request, opts), prompt(request, { ...opts, bridge: false, tools: true, agent: 'claude' })]) {
     assert.match(text, /每张卡只问一件事/);
+    assert.match(text, /先单独核实过去的授权.*不附带 taskId 或 changes/);
+    assert.match(text, /直接修正后重试/);
     assert.match(text, /给人看的消息、日报和报告附件/);
     assert.match(text, /核查依据/);
   }
   const english = prompt(request, { ...opts, lang: 'en' });
   assert.match(english, /One plain question per decision/);
+  assert.match(english, /Verify past authorization separately/);
   assert.match(english, /Technical evidence/);
   const old = prompt(request, { ...opts, decisionBrief: false });
   assert.match(old, /question 分行写风险/);

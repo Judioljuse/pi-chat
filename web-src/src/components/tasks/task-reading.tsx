@@ -7,7 +7,7 @@ const relation = {
   review: tk('审核与返工'),
   handoff: tk('可能已转交'),
   duplicate: tk('可能重复'),
-  superseded: tk('可能已被替代'),
+  superseded: tk('与另一项工作的关系'),
   conflict: tk('两处记录不一致'),
   followup: tk('后续工作'),
 }
@@ -45,30 +45,52 @@ export function ReadingDetails({
   omit?: string[]
   submitted?: boolean
 }) {
-  const seen = new Set([reading.title, ...omit])
-  const rows = [
-    [t('主题'), reading.topic],
-    [t('背景'), reading.background],
-    [submitted ? t('要做什么') : t('原定要求'), reading.description],
-    [t('最近进展'), reading.progress],
-    [t('受阻原因'), reading.blocker],
-    [submitted ? t('已提交') : t('完成事项'), reading.delivery],
-    [t('下一步'), reading.next],
-  ].filter((row): row is [string, string] => {
-    if (!row[1] || seen.has(row[1])) return false
-    seen.add(row[1])
+  const key = (s: string) => s.trim().replace(/[。.!！]+$/, '')
+  const seen = new Set([reading.title, ...omit].map(key))
+  const unique = (entries: [string, string | undefined][]) => entries.filter((row): row is [string, string] => {
+    if (!row[1] || seen.has(key(row[1]))) return false
+    seen.add(key(row[1]))
     return true
   })
-  if (!rows.length && !reading.related) return null
+  // Show what changed and what someone can act on. Keep source material
+  // accessible, without making people read topic, background and scope first.
+  const primary = unique([
+    [t('受阻原因'), reading.blocker],
+    [submitted ? t('已提交') : t('完成事项'), reading.delivery],
+    [t('目前知道什么'), reading.progress],
+    [t('下一步'), reading.next],
+  ])
+  const background = unique([
+    [t('为什么做'), reading.background],
+    [submitted ? t('要做什么') : t('原定要求'), reading.description],
+    [t('主题'), reading.topic],
+  ])
+  if ((!primary.length || !reading.progress) && background.length && background[0][0] !== t('主题'))
+    primary.push(background.shift()!)
+  const related = reading.related
+  const important = related?.kind === 'checkReceipt' || related?.kind === 'conflict'
+  if (!primary.length && !background.length && !related) return null
+  const rows = (items: [string, string][]) => items.map(([label, value]) => (
+    <div key={label}>
+      <dt className="mr-2 inline text-xs text-muted-foreground">{label}</dt>
+      <dd className="inline text-body">{value}</dd>
+    </div>
+  ))
   return (
-    <dl className="my-1.5 space-y-1 text-[13px] leading-[1.65] [overflow-wrap:anywhere]">
-      {rows.map(([label, value]) => (
-        <div key={label}>
-          <dt className="mr-2 inline text-xs text-muted-foreground">{label}</dt>
-          <dd className="inline text-body">{value}</dd>
-        </div>
-      ))}
-      {reading.related && <Comparison item={reading.related} />}
-    </dl>
+    <div className="my-1.5 space-y-1 text-[13px] leading-[1.65] [overflow-wrap:anywhere]">
+      <dl className="space-y-1">
+        {rows(primary)}
+        {important && <Comparison item={related} />}
+      </dl>
+      {(!!background.length || (related && !important)) && (
+        <details className="text-muted-foreground">
+          <summary className="cursor-pointer py-1 text-xs">{t('查看背景和关联记录')}</summary>
+          <dl className="space-y-1">
+            {rows(background)}
+            {related && !important && <Comparison item={related} />}
+          </dl>
+        </details>
+      )}
+    </div>
   )
 }

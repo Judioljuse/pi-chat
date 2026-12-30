@@ -173,7 +173,7 @@ func (s *Server) builtinToolDefs(a *actor) []obj {
 				"additionalProperties": false},
 			"annotations": obj{"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false}},
 		{"name": "ask_decision", "title": s.ta(a, "请人做决定"),
-			"description": s.ta(a, "仅缺授权、关键信息或重大取舍时使用。先核对已有决定。一次只问一件事，用 brief 解释影响、替代方案、风险及建议。不要重复申请。"),
+			"description": s.ta(a, "仅缺授权、关键信息或重大取舍时使用。先查已有决定。一次只问一件事，先核实过去的授权，再单独申请新操作。用 brief 讲清实际影响、风险、建议和不回复的后果。技术依据用 refs。如提示改写，直接修正后重试。"),
 			"inputSchema": obj{"type": "object", "properties": obj{
 				"question": obj{"type": "string", "minLength": 1, "maxLength": maxDecisionQ, "description": s.ta(a, "用一句白话问具体动作和范围。后果写在 brief，证据放到 refs。旧客户端可另起行写「风险：」「建议：」，固定选项加「批准：」「不批准：」说明后果，避免重复。")},
 				"brief":    s.briefSchema(a),

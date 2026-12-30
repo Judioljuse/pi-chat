@@ -1,4 +1,4 @@
-import { decisionBrief } from './decision-brief.ts'
+import { decisionHeadline } from './decision-brief.ts'
 import { t, tk, tp } from './t.ts'
 import { idleForWeek, quietHistory, STATUS_LABEL, type Task } from './tasks.ts'
 import type { Decision } from './types.ts'
@@ -216,8 +216,7 @@ function workSummary(g: WorkGoal, now: number) {
   )[0]
   if (g.decisions.length) {
     const d = g.decisions[0]
-    const brief = decisionBrief({ ...d, options: d.options ?? [] })
-    return { phase: 'decision' as const, summary: brief.title }
+    return { phase: 'decision' as const, summary: decisionHeadline({ ...d, options: d.options ?? [] }) }
   }
   if (!focus) {
     if (g.roots.length && g.roots.every((r) => r.state === 'cancelled'))

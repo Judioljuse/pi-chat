@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { decisionBrief } from './decision-brief.ts'
+import { authorityQuotes, decisionBrief, decisionCues, decisionHeadline } from './decision-brief.ts'
 
 test('ordinary choices separate the request, a risk inside a paragraph and the proposed timing', () => {
   const d = {
@@ -174,4 +174,52 @@ test('avoid duplicated headings in a structured brief without weakening a warnin
   assert.equal(card('风险尚未排除。','不建议更新。').risk,'风险尚未排除。')
   assert.equal(card('风险尚未排除。','不建议更新。').advice,'不建议更新。')
   assert.equal(card('Risk: Undelivered.','I recommend waiting.').advice,'waiting.')
+})
+
+test('legacy questions surface a cited revision without implying a default choice or release permission', () => {
+  const question = '更新网站，未确认即顺延：① 新的提交 12cd000 还在审核。② 网站页面回退。③ 提交 31cafe0 是否你本人授权？'
+  const options = ['不授权', '确认并发布']
+  assert.deepEqual(decisionCues({question, options, brief: { risk: '有双写风险' }}), {
+    revision: '31cafe0', plan: undefined, silence: '未确认即顺延', release: true, rollback: true, missingSource: false, writers: true,
+  })
+  assert.equal(decisionHeadline({ question, options, clarity: 'authority' }), '这次改动是你授权的吗？（31cafe0）')
+  assert.equal(decisionHeadline({ question: '要现在发货吗？', options, clarity: 'technical' }), '要现在发货吗？')
+  assert.deepEqual(options, ['不授权', '确认并发布'])
+  const uncertain = decisionCues({question: '提交 12cd000 是否你本人授权？提交 31cafe0 是否你本人授权？不回复可能顺延。', options})
+  assert.equal(uncertain.revision, undefined)
+  assert.equal(uncertain.silence, undefined)
+})
+
+test('only an explicit schedule heads a legacy request, never a code time or conditional deadline', () => {
+  const cues = question => decisionCues({ question, options: ['Yes', 'No'] })
+  const d = cues('@user 04-15 14:00 发布窗（等待复核），未确认即顺延。昨天 17:33 构建，源码缺失。')
+  assert.equal(d.plan, '04-15 14:00 发布')
+  assert.equal(d.silence, '未确认即顺延')
+  assert.equal(d.missingSource, true)
+  for (const q of ['已于 20:14 发布。', '不要 12:30 付款。', '如果今天 16:00 发货，谁能签收？', '12:30 发布失败。', '原定 28:90 发布。'])
+    assert.equal(cues(q).plan, undefined)
+})
+
+test('repeat only verbatim authorization clauses for one unambiguous change and every option', () => {
+  const options = ['更新，31cafe0 授权。', '保留（31cafe0 授权）', '31cafe0 非我授权：先核实']
+  assert.deepEqual(authorityQuotes(options, '31cafe0'), [
+    { quote: '31cafe0 授权', indices: [1, 2] },
+    { quote: '31cafe0 非我授权', indices: [3] },
+  ])
+  assert.deepEqual(authorityQuotes(options), [])
+  for (const extra of ['不是 31cafe0 授权', '若选此项，31cafe0 授权', '暂不确定', '31cafe1 授权', '31cafe0 授权，但指另一份 31cafe0']) {
+    assert.deepEqual(authorityQuotes([...options, extra], '31cafe0'), [])
+  }
+})
+
+test('disambiguate a scheduled release and its earlier change in Chinese lists', () => {
+  const question = '@owner 04-15 14:00 发布窗（等核对），未确认即顺延：①提交 1812abc（基 344cbf0）。②昨天 19:12 提交 344cbf0（署名核对）是否你本人授权？'
+  const options = ['更新；344cbf0 授权；归档', '等一天（保留、344cbf0 授权、归档）', '回退（保留、344cbf0 授权）', '344cbf0 非我授权：核实来源']
+  const cues = decisionCues({question, options})
+  assert.equal(cues.plan, '04-15 14:00 发布')
+  assert.equal(cues.revision, '344cbf0')
+  assert.deepEqual(authorityQuotes(options, cues.revision), [
+    { quote: '344cbf0 授权', indices: [1, 2, 3] },
+    { quote: '344cbf0 非我授权', indices: [4] },
+  ])
 })

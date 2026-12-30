@@ -103,34 +103,34 @@ func tidyBatch(tx *sql.Tx, job *tidyJob, state, lease string, limit int) ([]tidy
 }
 
 func finishTidyBatch(tx *sql.Tx, id, problem string) error {
-	state := "running"
-	if problem != "" {
-		state = "paused"
-		if _, err := tx.Exec(`UPDATE task_tidy_items SET state='queued',lease='',expires=0 WHERE job_id=? AND state='active'`, id); err != nil {
-			return err
-		}
-	} else {
-		var more bool
-		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM task_tidy_items WHERE job_id=? AND state IN ('queued','active'))`, id).Scan(&more); err != nil {
-			return err
-		}
-		if !more {
-			state = "review"
-		}
-	}
-	if state != "running" {
-		if err := reconcileTidy(tx, id); err != nil {
-			return err
-		}
-	}
-	if state == "running" {
-		var activeLease string
-		var activeExp int64
-		_ = tx.QueryRow(`SELECT lease,expires FROM task_tidy_items WHERE job_id=? AND state='active' ORDER BY expires DESC LIMIT 1`, id).Scan(&activeLease, &activeExp)
-		_, err := tx.Exec(`UPDATE task_tidy SET state=?,error='',lease=?,expires=?,updated_at=? WHERE id=?`, state, activeLease, activeExp, now(), id)
+	// Stop new claims on a terminal error, but let other paid in-flight
+	// requests commit their results. The last one closes the job.
+	var lease string
+	var expires int64
+	err := tx.QueryRow(`SELECT lease,expires FROM task_tidy_items WHERE job_id=? AND state='active' ORDER BY expires DESC LIMIT 1`, id).Scan(&lease, &expires)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	_, err := tx.Exec(`UPDATE task_tidy SET state=?,error=?,lease='',expires=0,updated_at=? WHERE id=?`, state, problem, now(), id)
+	state := "running"
+	if errors.Is(err, sql.ErrNoRows) {
+		if problem != "" {
+			state = "paused"
+		} else {
+			var queued bool
+			if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM task_tidy_items WHERE job_id=? AND state='queued')`, id).Scan(&queued); err != nil {
+				return err
+			}
+			if !queued {
+				state = "review"
+			}
+		}
+		if state != "running" {
+			if err := reconcileTidy(tx, id); err != nil {
+				return err
+			}
+		}
+	}
+	_, err = tx.Exec(`UPDATE task_tidy SET state=?,error=?,lease=?,expires=?,updated_at=? WHERE id=?`, state, problem, lease, expires, now(), id)
 	return err
 }
 
@@ -176,32 +176,32 @@ func (s *Server) tidyClaim(c *ctx) (any, error) {
 			return err
 		}
 		at := now()
-		if concurrent {
-			if _, err = tx.Exec(`UPDATE task_tidy_items SET state='queued',lease='',expires=0 WHERE job_id=? AND state='active' AND expires>0 AND expires<=?`, j.ID, at); err != nil {
-				return err
-			}
-			var activeLeases int
-			if err = tx.QueryRow(`SELECT count(DISTINCT lease) FROM task_tidy_items WHERE job_id=? AND state='active' AND lease<>'' AND expires>?`, j.ID, at).Scan(&activeLeases); err != nil {
-				return err
-			}
-			if activeLeases >= tidyMaxConcurrent {
-				out["pending"] = true
-				return nil
-			}
-		} else {
-			if j.Expires > at {
-				out["pending"] = true
-				return nil
-			}
-			if j.Lease != "" {
-				if _, err = tx.Exec(`UPDATE task_tidy_items SET state='queued',lease='',expires=0 WHERE job_id=? AND state='active'`, j.ID); err != nil {
-					return err
-				}
-			}
+		// v1.20 tracked a single lease on the job. After upgrading, those
+		// active items have no per-batch lease and must be reclaimed too.
+		expiredLease := ""
+		if j.Expires <= at {
+			expiredLease = j.Lease
+		}
+		if _, err = tx.Exec(`UPDATE task_tidy_items SET state='queued',lease='',expires=0
+ WHERE job_id=? AND state='active' AND (lease='' OR expires<=? OR lease=?)`, j.ID, at, expiredLease); err != nil {
+			return err
+		}
+		var activeLeases int
+		if err = tx.QueryRow(`SELECT count(DISTINCT lease) FROM task_tidy_items WHERE job_id=? AND state='active'`, j.ID).Scan(&activeLeases); err != nil {
+			return err
+		}
+		if activeLeases >= tidyMaxConcurrent || (activeLeases > 0 && (!concurrent || j.Error != "")) {
+			out["pending"] = true
+			return nil
+		}
+		if j.Error != "" {
+			s.tidySignal(after, j.Owner, "task_tidy_progress")
+			return finishTidyBatch(tx, j.ID, j.Error)
 		}
 		s.tidySignal(after, j.Owner, "task_tidy_progress")
 		group := ""
 		size := 0
+		attempts, batchCap := 0, limit
 		payload := []obj{}
 		var positions []int
 		for len(payload) == 0 {
@@ -210,21 +210,15 @@ func (s *Server) tidyClaim(c *ctx) (any, error) {
 				return err
 			}
 			if len(items) == 0 {
-				if concurrent {
-					var active bool
-					if err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM task_tidy_items WHERE job_id=? AND state='active' AND expires>?)`, j.ID, at).Scan(&active); err != nil {
-						return err
-					}
-					if active {
-						out["pending"] = true
-						return nil
-					}
+				if activeLeases > 0 {
+					out["pending"] = true
+					return nil
 				}
 				return finishTidyBatch(tx, j.ID, "")
 			}
 			for _, item := range items {
 				t := index[item.id]
-				if t == nil || taskDigest(t) != item.digest {
+				if !matchesTaskDigest(t, item.digest) {
 					if _, err = tx.Exec(`UPDATE task_tidy_items SET state='skipped',lease='',expires=0 WHERE job_id=? AND pos=?`, j.ID, item.pos); err != nil {
 						return err
 					}
@@ -241,6 +235,17 @@ func (s *Server) tidyClaim(c *ctx) (any, error) {
 						return err
 					}
 					continue
+				}
+				// Another concurrent worker can still have the old batch size.
+				// Never mix a retry with untouched work or undo a size reduction.
+				if len(payload) > 0 && (item.attempts != attempts || len(payload) >= batchCap) {
+					break
+				}
+				if len(payload) == 0 {
+					attempts = item.attempts
+					if concurrent && attempts > 0 {
+						batchCap = min(batchCap, max(1, 4>>attempts))
+					}
 				}
 				x, err := readTaskExcerpts(tx, t)
 				if err != nil {
@@ -312,6 +317,15 @@ func (s *Server) tidyResult(c *ctx) (any, error) {
 		if err != nil {
 			return err
 		}
+		if leaseExpires == 0 && j.Lease == req.Lease && j.Expires > at {
+			// A still-running v1.20 listener may submit before the next claim.
+			// Accept its unexpired job lease only for unmigrated active rows.
+			if _, err = tx.Exec(`UPDATE task_tidy_items SET lease=?,expires=?
+ WHERE job_id=? AND state='active' AND lease='' AND expires=0`, req.Lease, j.Expires, j.ID); err != nil {
+				return err
+			}
+			leaseExpires = j.Expires
+		}
 		if leaseExpires <= at {
 			return historyChanged()
 		}
@@ -335,44 +349,14 @@ func (s *Server) tidyResult(c *ctx) (any, error) {
 			}
 			results[r.Pos] = r
 		}
-		// Adaptive batch shrinking: if a multi-item batch times out or returns
-		// malformed JSON, re-queue its items so the listener halves batch size
-		// instead of halting the whole job.
-		if req.Recoverable && (problem == "timeout" || problem == "invalid") && len(items) > 1 {
-			requeued := 0
-			for _, item := range items {
-				nextState := "queued"
-				if item.attempts >= tidyMaxAttempts {
-					nextState = "failed"
-				} else {
-					requeued++
-				}
-				if _, err = tx.Exec(`UPDATE task_tidy_items SET state=?,lease='',expires=0 WHERE job_id=? AND pos=?`, nextState, j.ID, item.pos); err != nil {
-					return err
-				}
-			}
-			shrink = requeued > 0
-			nextProblem := ""
-			if requeued == 0 {
-				var readyCount, failCount int
-				_ = tx.QueryRow(`SELECT
- (SELECT count(*) FROM task_tidy_items WHERE job_id=? AND state='ready'),
- (SELECT count(*) FROM task_tidy_items WHERE job_id=? AND state='failed')`, j.ID, j.ID).Scan(&readyCount, &failCount)
-				if readyCount == 0 && failCount >= 5 {
-					nextProblem = problem
-				}
-			}
-			if err = finishTidyBatch(tx, j.ID, nextProblem); err != nil {
-				return err
-			}
-			s.tidySignal(after, j.Owner, "task_tidy_progress")
-			return tx.QueryRow(`SELECT state='running' FROM task_tidy WHERE id=?`, j.ID).Scan(&more)
-		}
+		// Validate each result before deciding to shrink. A well-formed
+		// envelope may contain omissions or unusable per-task answers.
+		recoverable := req.Recoverable && (problem == "" || problem == "timeout" || problem == "invalid")
 		failed := 0
 		for _, item := range items {
 			t := index[item.id]
 			state, content, reason := "failed", "", ""
-			if t == nil || taskDigest(t) != item.digest || item.sources != item.sourceIDs() {
+			if !matchesTaskDigest(t, item.digest) || item.sources != item.sourceIDs() {
 				state = "skipped"
 			} else if r, ok := results[item.pos]; ok && problem == "" {
 				x, err := readTaskExcerpts(tx, t)
@@ -401,25 +385,37 @@ func (s *Server) tidyResult(c *ctx) (any, error) {
 			}
 			if state == "failed" {
 				failed++
+				// A task that started alone gets one retry. A single already
+				// retried after splitting a larger batch has had its chance.
+				if recoverable && (len(items) > 1 || item.attempts == 1) && item.attempts < tidyMaxAttempts {
+					state = "queued"
+					shrink = true
+				}
 			}
 			if _, err = tx.Exec(`UPDATE task_tidy_items SET state=?,content=?,reason=?,lease='',expires=0 WHERE job_id=? AND pos=?`, state, content, reason, j.ID, item.pos); err != nil {
 				return err
 			}
 		}
-		// Do not keep spending tokens if the selected provider is returning
-		// an incompatible response. For recoverable single-item failures, skip
-		// the isolated item unless the model fails 5+ items with zero successes.
-		if len(items) > 0 && failed == len(items) && problem == "" {
+		if problem == "" && failed == len(items) {
 			problem = "invalid"
 		}
-		if req.Recoverable && (problem == "timeout" || problem == "invalid") && len(items) == 1 {
-			var readyCount, failCount int
-			_ = tx.QueryRow(`SELECT
- (SELECT count(*) FROM task_tidy_items WHERE job_id=? AND state='ready'),
- (SELECT count(*) FROM task_tidy_items WHERE job_id=? AND state='failed')`, j.ID, j.ID).Scan(&readyCount, &failCount)
-			if readyCount > 0 || failCount < 5 {
-				problem = ""
+		if recoverable && failed > 0 {
+			// Five failed records in a row should stop a broken model even
+			// when it returned a good result at the start of a large job.
+			var tailFailures int
+			if err = tx.QueryRow(`SELECT count(*) FROM (
+ SELECT state FROM task_tidy_items WHERE job_id=? AND state IN ('ready','failed') ORDER BY pos DESC LIMIT 5
+) WHERE state='failed'`, j.ID).Scan(&tailFailures); err != nil {
+				return err
 			}
+			if tailFailures < 5 {
+				problem = ""
+			} else if problem == "" {
+				problem = "invalid"
+			}
+		}
+		if j.Error != "" {
+			problem = j.Error
 		}
 		if err = finishTidyBatch(tx, j.ID, problem); err != nil {
 			return err

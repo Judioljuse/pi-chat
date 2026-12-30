@@ -81,7 +81,7 @@ func (s *Server) loadTidy(q querier, owner string) (*tidyJob, error) {
  j.created_at,j.updated_at,j.lease,j.expires,j.applied,j.removed,
  (SELECT count(*) FROM task_tidy_items WHERE job_id=j.id AND state='ready'),
  (SELECT count(*) FROM task_tidy_items WHERE job_id=j.id AND state='failed'),
- (SELECT count(*) FROM task_tidy_items WHERE job_id=j.id AND state='skipped'),
+ (SELECT count(*) FROM task_tidy_items WHERE job_id=j.id AND state='skipped' AND pos<=j.total),
  (SELECT count(*) FROM task_tidy_items WHERE job_id=j.id AND state='active'),
  EXISTS(SELECT 1 FROM task_readings WHERE user_id=j.owner)
  FROM task_tidy j LEFT JOIN principals p ON p.id=j.agent WHERE j.owner=?`, owner).
@@ -99,28 +99,7 @@ func (s *Server) loadTidy(q querier, owner string) (*tidyJob, error) {
 
 const tidyVisible = ` WHERE coalesce(sl.archived,0)=0 AND t.group_id IN (SELECT group_id FROM members WHERE principal_id=?1)`
 
-func (s *Server) tidyReadingDigests(q querier, user string) (map[string]string, error) {
-	rows, err := q.Query(`SELECT task_id,digest FROM task_readings WHERE user_id=?`, user)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	digests := map[string]string{}
-	for rows.Next() {
-		var id, digest string
-		if err = rows.Scan(&id, &digest); err != nil {
-			return nil, err
-		}
-		digests[id] = digest
-	}
-	return digests, rows.Err()
-}
-
 func (s *Server) tidyCounts(q querier, user string) (total, openCount, pendingOpen, pendingAll int, err error) {
-	digests, err := s.tidyReadingDigests(q, user)
-	if err != nil {
-		return 0, 0, 0, 0, err
-	}
 	done := 0
 	group, last := "", ""
 	var lastTime int64
@@ -129,10 +108,14 @@ func (s *Server) tidyCounts(q querier, user string) (total, openCount, pendingOp
 		if err != nil {
 			return 0, 0, 0, 0, err
 		}
+		readings, err := currentTaskReadings(q, user, ts)
+		if err != nil {
+			return 0, 0, 0, 0, err
+		}
 		for i := range ts {
 			t := &ts[i]
 			total++
-			fresh := digests[t.ID] != "" && digests[t.ID] == taskDigest(t)
+			_, fresh := readings[i]
 			if t.Status != "done" {
 				openCount++
 				if !fresh {
@@ -206,12 +189,7 @@ func (s *Server) startTidy(tx *sql.Tx, c *ctx, req tidyRequest) error {
 	if req.Total < 1 || utf8.RuneCountInString(req.Instruction) > 600 {
 		return badRequest("请求参数无效")
 	}
-	var existing map[string]string
-	if scope == "pending" || scope == "pending-open" {
-		if existing, err = s.tidyReadingDigests(tx, user); err != nil {
-			return err
-		}
-	}
+	incremental := scope == "pending" || scope == "pending-open"
 	id := store.NewID("tidy_")
 	at := now()
 	if _, err = tx.Exec(`DELETE FROM task_tidy WHERE owner=?`, user); err != nil {
@@ -236,20 +214,30 @@ func (s *Server) startTidy(tx *sql.Tx, c *ctx, req tidyRequest) error {
 	group, last := "", ""
 	var lastTime int64
 	onlyOpen := scope == "open" || scope == "pending-open"
+	// Other visible tasks can explain the selected work. Give them positions
+	// outside the editable range; only actually referenced peers are stored.
+	peerPos := req.Total
 	for {
-		extra := ""
-		if onlyOpen {
-			extra = ` AND t.status<>'done'`
-		}
-		ts, err := scanTasks(tx.Query(taskSelect+tidyVisible+extra+` AND ((t.status='done'),t.group_id,-t.updated_at,t.id)>(?2,?3,?4,?5) ORDER BY t.status='done',t.group_id,t.updated_at DESC,t.id LIMIT 300`, user, done, group, lastTime, last))
+		ts, err := scanTasks(tx.Query(taskSelect+tidyVisible+` AND ((t.status='done'),t.group_id,-t.updated_at,t.id)>(?2,?3,?4,?5) ORDER BY t.status='done',t.group_id,t.updated_at DESC,t.id LIMIT 300`, user, done, group, lastTime, last))
 		if err != nil {
 			return err
+		}
+		var existing map[int]taskReading
+		if incremental {
+			if existing, err = currentTaskReadings(tx, user, ts); err != nil {
+				return err
+			}
 		}
 		for i := range ts {
 			t := &ts[i]
 			digest := taskDigest(t)
 			done, group, lastTime, last = b2i(t.Status == "done"), t.GroupID, -t.UpdatedAt, t.ID
-			if existing != nil && existing[t.ID] == digest {
+			_, fresh := existing[i]
+			if fresh || (onlyOpen && t.Status == "done") {
+				peerPos++
+				d := tidyDoc(t, peerPos)
+				d.contextDigest = digest
+				groups[t.GroupID] = append(groups[t.GroupID], d)
 				continue
 			}
 			pos++
@@ -326,7 +314,7 @@ func (s *Server) tidyAction(c *ctx) (any, error) {
 			if epoch != job.Epoch {
 				return authorityChanged()
 			}
-			if _, err = tx.Exec(`UPDATE task_tidy_items SET state='queued',attempts=0,lease='',expires=0 WHERE job_id=? AND state IN ('queued','active','failed')`, job.ID); err != nil {
+			if _, err = tx.Exec(`UPDATE task_tidy_items SET state='queued',attempts=CASE WHEN state='failed' AND ? THEN 1 ELSE 0 END,lease='',expires=0 WHERE job_id=? AND state IN ('queued','active','failed')`, job.Error == "invalid" || job.Error == "timeout", job.ID); err != nil {
 				return err
 			}
 			if _, err = tx.Exec(`UPDATE task_tidy SET state='running',lease='',expires=0,error='',updated_at=? WHERE id=?`, now(), job.ID); err != nil {

@@ -1,3 +1,4 @@
+import { deferPageRead } from './page-read.ts'
 import { draftKey, tabStore } from './storage.ts'
 import { useSyncExternalStore } from 'react'
 import { toast } from 'sonner'
@@ -104,15 +105,15 @@ export function resetState() {
   decisionFetch++
   if (state.me) tabStore.clearPrefix(draftKey(state.me.id))
   groupsRequest++
-  cancelGroupRefresh()
-  for (const p of pendingReads.values()) clearTimeout(p.timer)
+  cancelGroupRefresh?.()
+  for (const p of pendingReads.values()) p.cancel?.()
   pendingReads.clear()
   chatLoads.clear()
   catchUps.clear()
   groupVersions.clear()
   taskLoads.clear()
-  clearTimeout(taskRefresh)
-  taskRefresh = undefined
+  taskRefresh?.()
+  refreshOrigins?.()
   resetApiSession()
   setState(initial())
 }
@@ -356,7 +357,7 @@ function forgetGroup(id: string) {
   groupVersions.set(id, (groupVersions.get(id) ?? 0) + 1)
   chatLoads.delete(id)
   catchUps.delete(id)
-  clearTimeout(pendingReads.get(id)?.timer)
+  pendingReads.get(id)?.cancel?.()
   pendingReads.delete(id)
   forgetGets()
   const without = <T>(map: Record<string, T>) => {
@@ -405,24 +406,13 @@ export async function loadGroups() {
   })
 }
 
-let groupsTimer: ReturnType<typeof setTimeout> | undefined
-function cancelGroupRefresh() {
-  clearTimeout(groupsTimer)
-  groupsTimer = undefined
-  if (typeof window !== 'undefined') window.removeEventListener('beforeunload', cancelGroupRefresh)
-}
+let cancelGroupRefresh: (() => void) | undefined
 
 export function refreshGroupsSoon() {
-  // WebKit can reject a new fetch between beforeunload and pagehide. Listen
-  // only while this read is queued. Never delay navigation or cancel writes.
-  if (groupsTimer === undefined && typeof window !== 'undefined') {
-    window.addEventListener('beforeunload', cancelGroupRefresh)
-  }
-  clearTimeout(groupsTimer)
-  groupsTimer = setTimeout(() => {
-    cancelGroupRefresh()
+  cancelGroupRefresh?.()
+  cancelGroupRefresh = deferPageRead(300, () => { cancelGroupRefresh = undefined }, () => {
     loadGroups().catch(() => {})
-  }, 300)
+  })
 }
 
 export async function loadInfo(id: string): Promise<Group> {
@@ -615,13 +605,13 @@ export function loadQuote(gid: string, seq: number) {
 
 // Keep the largest actually seen cursor if a read receipt is lost. A
 // reconnect may retry that number only, never the head of the conversation.
-type PendingRead = { seq: number; timer?: ReturnType<typeof setTimeout>; retry: number; busy: boolean }
+type PendingRead = { seq: number; cancel?: () => void; retry: number; busy: boolean }
 const pendingReads = new Map<string, PendingRead>()
 
 function queueReceipt(id: string, p: PendingRead, delay: number) {
   if (p.busy) return
-  clearTimeout(p.timer)
-  p.timer = setTimeout(async () => {
+  p.cancel?.()
+  p.cancel = deferPageRead(delay, () => { p.cancel = undefined }, async () => {
     if (pendingReads.get(id) !== p || !state.me) return
     const seq = p.seq
     p.busy = true
@@ -641,7 +631,7 @@ function queueReceipt(id: string, p: PendingRead, delay: number) {
       p.busy = false
       if (pendingReads.get(id) === p && p.retry <= 2) queueReceipt(id, p, [400, 1500, 5000][p.retry])
     }
-  }, delay)
+  })
 }
 
 export function markRead(id: string, seq: number) {
@@ -667,7 +657,9 @@ export function softSync() {
       .catch(() => {})
   }
   // Task and decision events may have been missed while disconnected.
-  if (id && state.tasks[id]) loadTasks(id).catch(() => {})
+  // A pending cleanup refresh may have dropped the old list before
+  // pagehide. Reload the panel on restore even when its cache is empty.
+  if (id && (state.tasks[id] || taskLoads.has(id))) loadTasks(id).catch(() => {})
   loadDecisions()
   setState((s) => ({ taskTick: s.taskTick + 1, lastTaskEvent: null }))
 }
@@ -688,7 +680,7 @@ export function fullSync() {
 
 const taskLoads = new Map<string, number>()
 /** Invalidate stale reads and coalesce group-wide cleanup notifications. */
-let taskRefresh: ReturnType<typeof setTimeout> | undefined
+let taskRefresh: (() => void) | undefined
 export function refreshTaskViews(groupId?: string) {
   const changed = groupId ? [groupId] : [...new Set([...Object.keys(state.tasks), ...taskLoads.keys()])]
   const tasks = { ...state.tasks }
@@ -698,12 +690,11 @@ export function refreshTaskViews(groupId?: string) {
   }
   setState((s) => ({ tasks, taskTick: s.taskTick + 1, lastTaskEvent: null }))
   if (!taskRefresh) {
-    taskRefresh = setTimeout(() => {
-      taskRefresh = undefined
+    taskRefresh = deferPageRead(100, () => { taskRefresh = undefined }, () => {
       const gid = routeGid()
       if (gid) loadTasks(gid).catch(() => {})
       refreshGroupsSoon()
-    }, 100)
+    })
   }
 }
 
@@ -731,15 +722,14 @@ export function dropTask(gid: string, id: string) {
 
 // Private origins are not part of shared events. Coalesce the follow-up
 // read and only refresh the open board or task panel for this viewer.
-let refreshOrigins: ReturnType<typeof setTimeout> | undefined
+let refreshOrigins: (() => void) | undefined
 function refreshTaskOrigins() {
   if (refreshOrigins) return
-  refreshOrigins = setTimeout(() => {
-    refreshOrigins = undefined
+  refreshOrigins = deferPageRead(250, () => { refreshOrigins = undefined }, () => {
     const gid = routeGid()
     if (gid && state.tasks[gid]) loadTasks(gid).catch(() => {})
     if (state.route.name === 'tasks') setState(s => ({ taskTick: s.taskTick + 1, lastTaskEvent: null }))
-  }, 250)
+  })
 }
 
 /** SSE 'task' {groupId, task}; a delete carries `deleted: true` (or only a taskId). */

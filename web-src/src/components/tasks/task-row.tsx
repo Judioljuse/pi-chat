@@ -154,7 +154,8 @@ export function TaskRow({
   const shown = (text: string) => !!text && (header?.text === text || header?.text.endsWith(text))
   const extraProgress = task.progress !== progress || (!shown(progress) && (progress.length > 48 || task.status === 'done'))
   const hasDetails = !!(reading || task.summary || task.historyHint || task.note || (task.progress && extraProgress))
-  const visibleProgress = reading || (brief && brief === task.summary) ? '' : open && extraProgress ? task.progress : shown(progress) || quietCard ? '' : progress
+  const visibleProgress = reading || brief ? '' : open && !task.summary && extraProgress ? task.progress : shown(progress) || quietCard ? '' : progress
+  const hasOriginal = reading || (task.summary && (task.note || (task.progress && task.progress !== task.summary)))
   return (
     <li className="group/task rounded-control px-2 py-1.5 hover:bg-accent/60">
       <div className="flex min-w-0 items-start gap-2">
@@ -339,7 +340,7 @@ export function TaskRow({
           {open && !reading && !!task.blockedBy && task.blockedBy !== blocker && task.status === 'blocked' && (
             <p className="text-xs text-muted-foreground [overflow-wrap:anywhere]">{task.blockedBy}</p>
           )}
-          {open && reading && (
+          {open && hasOriginal && (
             <details
               open={header ? true : undefined}
               className="mt-1.5 space-y-1 rounded-control bg-accent/70 px-2.5 py-2 text-[12.5px] leading-relaxed text-body [overflow-wrap:anywhere]"
@@ -347,14 +348,15 @@ export function TaskRow({
               <summary className={cn('cursor-pointer text-xs text-muted-foreground', header && 'hidden')}>
                 {t('原始说明')}
               </summary>
-              <p className="font-medium">{task.title}</p>
-              {task.goal && <p>{task.goal}</p>}
+              {reading && <p className="font-medium">{task.title}</p>}
+              {reading && task.goal && <p>{task.goal}</p>}
               {task.note && <p className="whitespace-pre-wrap">{task.note}</p>}
-              {task.progress && <p>{task.progress}</p>}
+              {reading && task.summary && <p>{task.summary}</p>}
+              {task.progress && task.progress !== task.summary && <p>{task.progress}</p>}
               {task.status === 'blocked' && task.blockedBy && <p>{task.blockedBy}</p>}
             </details>
           )}
-          {open && !reading && task.note && (
+          {open && !hasOriginal && task.note && (
             <p className="mt-1.5 rounded-control bg-accent/70 px-2.5 py-2 text-[12.5px] leading-relaxed break-words whitespace-pre-wrap text-body">
               {task.note}
             </p>

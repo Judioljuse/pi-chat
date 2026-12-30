@@ -181,6 +181,8 @@ export interface Message {
 }
 
 export interface Decision {
+  /** Presentation only. A legacy card may combine multiple decisions. */
+  clarity?: 'authority' | 'combined' | 'technical' | 'long'
   clarification?: { seq: number; question: string; replySeq?: number | null; reply?: string | null }
   brief?: { impact?: string; alternative?: string; risk?: string; recommendation?: string }
   refs?: number[]

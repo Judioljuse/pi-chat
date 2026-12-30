@@ -462,3 +462,55 @@ test('concurrent tidy pool runs batches in parallel and shrinks batch size on re
   assert.ok(peak >= 2, 'expected concurrent batches, peak=' + peak);
   assert.ok(claimQueries.some((q) => q.includes('concurrent=1')));
 });
+
+test('a dropped result acknowledgement resubmits one lease, without asking the model again', async () => {
+  const agent = fixture('claude', { PICHAT_TIDY_BATCH_SIZE: '1' });
+  let runs = 0;
+  const posts = [];
+  agent.spawnAgent = async () => {
+    runs++;
+    return { ok: true, text: '{"items":[{"pos":4,"title":"Check the receipt"}]}' };
+  };
+  agent.call = async (_method, path, data) => {
+    if (path.endsWith('/claim?limit=1')) return { ...batch, timeoutSeconds: 540 };
+    posts.push(data);
+    return posts.length === 1 ? '<html>' : { more: false };
+  };
+  await agent.drainTidy();
+  assert.equal(posts.length, 2);
+  assert.deepEqual(posts[0], posts[1]);
+  assert.equal(runs, 1);
+  assert.equal(agent.state.tidyDaily.count, 1);
+});
+
+test('a stale lease or rejected upload does not resubmit results or spend a second model call', async () => {
+  for (const status of [401, 403, 409, 429]) {
+    const agent = fixture('claude', { PICHAT_TIDY_BATCH_SIZE: '1' });
+    agent.spawnAgent = async () => ({ ok: true, text: '{"items":[{"pos":4,"title":"Confirm payment"}]}' });
+    let uploads = 0;
+    agent.call = async (_method, path) => {
+      if (path.includes('/claim')) return batch;
+      uploads++;
+      throw Object.assign(Error('request rejected'), { status });
+    };
+    await agent.drainTidy();
+    clearTimeout(agent.tidyRetry);
+    assert.equal(uploads, 1);
+    assert.equal(agent.state.tidyDaily.count, 1);
+  }
+});
+
+test('the cleanup worker recognizes timeouts without retrying credentials, quota errors, or exposing diagnostics', async () => {
+  const agent = fixture('claude', { PICHAT_TIDY_CLAUDE_CLI: '1' });
+  for (const [stderr, error] of [
+    ['gateway timeout 504', 'timeout'],
+    ['API request timed out', 'timeout'],
+    ['HTTP 401 Invalid API key, request timeout', 'provider'],
+    ['quota exhausted, gateway timeout', 'provider'],
+    ['429 Too many requests', 'provider'],
+  ]) {
+    agent.spawnAgent = async () => ({ ok: false, stderr: stderr + ' token=hidden' });
+    const report = await agent.runTidyBatch(batch, new AbortController());
+    assert.deepEqual(report, { id: batch.id, lease: batch.lease, error });
+  }
+});

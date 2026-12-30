@@ -1,6 +1,7 @@
+import { t } from './t.ts'
 import type { Decision } from './types'
 
-type Request = Pick<Decision, 'question' | 'options' | 'changes' | 'taskApproval' | 'taskId' | 'brief' | 'scope'>
+type Request = Pick<Decision, 'question' | 'options' | 'changes' | 'taskApproval' | 'taskId' | 'brief' | 'scope' | 'clarity'>
 
 // Presentation only. Keep the original option indices, never infer a system
 // approval or a recommendation from free text, and preserve the full source.
@@ -60,7 +61,7 @@ export function decisionBrief(d: Request) {
   const source = d.scope?.question ?? (prefix ? d.question.slice(prefix[0].length) : d.question)
   const lines = source.trim().split(/\r?\n/).map(line => line.trim()).filter(Boolean)
   const first = lines.shift() || d.question
-  const { title, rest } = lead(first, !d.brief && !d.scope)
+  const { title, rest } = lead(first, d.clarity === 'long' || (!d.brief && !d.scope))
   if (rest) lines.unshift(rest)
   const context: string[] = [], risks: string[] = [], advice: string[] = []
   for (const line of lines) {
@@ -104,4 +105,60 @@ export function decisionBrief(d: Request) {
     }
   }
   return { title, task: d.scope?.title ?? (prefix ? prefix[2] : undefined), context: context.join('\n'), risk: risks.join('\n'), advice: advice.join('\n'), choices }
+}
+
+// A reading aid for older cards. Only repeat an identifier if the original
+// question unambiguously asks about that revision. Do not guess the answer,
+// what silence means, or what any of the numbered choices will do.
+export function decisionCues(d: Request) {
+  const source = d.scope?.question ?? d.question
+  const text = [source, ...Object.values(d.brief ?? {}), ...d.options].join('\n')
+  const commits = [...source.matchAll(/(?:提交|commit)\s+([a-f\d]{7,40})\b(?:(?!提交|commit)[^。！？?\n]){0,70}?(?:(?:你|您)(?:本人)?(?:的)?(?:授权|批准)|authori[sz]ed by you)/gi)]
+  const revision = commits.length === 1 ? commits[0][1] : undefined
+  // An explicit opening schedule is useful. Other times can be past
+  // builds, source timestamps or checks, and must never become deadlines.
+  const plan = /^(?:@\S+\s+)?(?:原定|计划|定于)?\s*((?:(?:今天|明天|(?:\d{4}-)?\d{1,2}[-月]\d{1,2}日?)\s*)?(?:[01]?\d|2[0-3]):[0-5]\d\s*(?:发布|上线|发货|付款|停机|开会))(?:窗口?)?(?=$|[\s，,。（(：:])/.exec(source.trim())?.[1]
+  const silence = /(?:^|[，,。；;\s])((?:未确认|不回复|未回复)(?:即|就|则)(?:顺延|延期|暂缓|不发布))(?=$|[，,。；;：:\s])/.exec(source)?.[1]
+  return {
+    revision,
+    plan,
+    silence,
+    release: /发布|上线|部署|\b(?:release|deploy)\b/i.test(text),
+    rollback: /(?:页面|网站|网页).{0,12}(?:回退|退回)|(?:page|site).{0,25}roll(?:s|ed)? back/i.test(text),
+    missingSource: /源码(?:还没找到|未找到|找不到|缺失)|(?:找不到|没找到)(?:原始)?源码|missing source code/i.test(text),
+    writers: /双写|第二\s*writer|two writers|concurrent writes/i.test(text),
+  }
+}
+
+// Quote only self-contained clauses about the SAME identifier, including
+// any negation. An unmatched or conditional option means no shortcut at all.
+// Never derive a vote, default, or permission from these labels.
+export function authorityQuotes(options: string[], revision?: string) {
+  if (!revision || options.length < 2) return []
+  const groups = new Map<string, number[]>()
+  for (const [i, option] of options.entries()) {
+    if (/如果|除非|假设|尚未|并非|若|待核|不确定|\b(?:if|unless|uncertain)\b/i.test(option)) return []
+    const clauses = option.split(/[、，,；;：:。()（）\n]/).map(s => s.trim()).filter(s => s.includes(revision))
+    if (clauses.length !== 1) return []
+    const quote = clauses[0]
+    const match = /^([a-f0-9]{7,40})\s*(?:(?:非我|不是我|我已|我|未|已)?授权|(?:not )?authori[zs]ed by me)$/i.exec(quote)
+    if (match?.[1] !== revision) return []
+    groups.set(quote, [...(groups.get(quote) ?? []), i + 1])
+  }
+  if (groups.size > 2) return []
+  return Array.from(groups, ([quote, indices]) => ({ quote, indices }))
+}
+
+// A mixed question can also appear as the first line of a work goal.
+// For ordinary decisions keep the agent's actual wording.
+export function decisionHeadline(d: Request) {
+  if (d.clarity === 'authority') {
+    const { revision } = decisionCues(d)
+    return revision
+      ? t('这次改动是你授权的吗？（{id}）', { id: revision })
+      : t('先核实之前的操作是谁做的、谁同意的')
+  }
+  const title = decisionBrief(d).title
+  if (!d.clarity || d.clarity === 'long' || (title.length <= 78 && /[?？]$/.test(title))) return title
+  return d.clarity === 'combined' ? t('这份申请把几件事放在了一起') : t('先问清这项操作会影响谁')
 }

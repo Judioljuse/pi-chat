@@ -18,6 +18,7 @@ type tidyRef struct {
 }
 
 type tidyDocument struct {
+	contextDigest              string // non-empty for read-only peers
 	pos                        int
 	id, line, subject, swarm   string
 	source, delivery, updated  int64
@@ -141,7 +142,7 @@ func tidyCandidates(docs []tidyDocument) map[int][]tidyRef {
 	}
 	found := make(map[int]map[int]match)
 	link := func(i, j, score int, via string) {
-		if i == j {
+		if i == j || docs[i].contextDigest != "" {
 			return
 		}
 		if found[i] == nil {
@@ -199,6 +200,9 @@ func tidyCandidates(docs []tidyDocument) map[int][]tidyRef {
 		}
 	}
 	for i, d := range docs {
+		if d.contextDigest != "" {
+			continue
+		}
 		shared := make(map[int]int)
 		codeMatches := make(map[int]bool)
 		for _, word := range all[i].words {
@@ -282,7 +286,24 @@ func saveTidyContext(tx *sql.Tx, job string, groups map[string][]tidyDocument) e
 		if len(docs) < 2 {
 			continue
 		}
+		peers := make(map[int]tidyDocument)
+		for _, d := range docs {
+			if d.contextDigest != "" {
+				peers[d.pos] = d
+			}
+		}
+		if len(peers) == len(docs) {
+			continue
+		}
 		for pos, refs := range tidyCandidates(docs) {
+			for _, ref := range refs {
+				if d, ok := peers[ref.Pos]; ok {
+					if _, err = tx.Exec(`INSERT INTO task_tidy_items(job_id,pos,task_id,digest,state) VALUES(?,?,?,?,'context')`, job, d.pos, d.id, d.contextDigest); err != nil {
+						return err
+					}
+					delete(peers, ref.Pos)
+				}
+			}
 			if _, err = stmt.Exec(mustJSON(refs), job, pos); err != nil {
 				return err
 			}
@@ -368,7 +389,7 @@ func loadTidyPeers(tx *sql.Tx, j *tidyJob, items []tidyItem, index map[string]*t
 			}
 			p, ok := cache[ref.Pos]
 			if !ok {
-				if taskDigest(other) != a.digest {
+				if !matchesTaskDigest(other, a.digest) {
 					continue
 				}
 				excerpt := func(s string) string { return tidyExcerpt(maskTidySecrets(s), 140) }

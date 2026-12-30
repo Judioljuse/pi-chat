@@ -2,10 +2,11 @@ import { afterEach, beforeEach, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { getEventListeners } from 'node:events'
 import { setImmediate } from 'node:timers/promises'
+import { prefetchAfterLogin, resetPrefetch } from './prefetch.ts'
 import { api, getAndKeep, lastGet, setUnauthorizedHandler } from './api.ts'
 import {
   applyDecisionEvent, applyTaskEvent, catchUp, chatOf, getState, loadAgents, loadDecisions, loadGroups, loadInfo, loadOlder, loadQuote, loadTasks, markRead, patchChat, prefetchChat,
-  receiveMessage, receiveRecall, refreshGroupsSoon, resetState, setState,
+  receiveMessage, receiveRecall, refreshGroupsSoon, refreshTaskViews, resetState, setState, softSync,
 } from './store.ts'
 
 const gid = 'g_one'
@@ -265,4 +266,84 @@ test('malformed decision snapshots are unknown, and late reads never reopen a cl
   await setImmediate()
   assert.equal(getState().decisions.length, 0)
   assert.equal(getState().decisionsState, 'fresh')
+})
+
+for (const event of ['beforeunload', 'pagehide']) {
+  test(`queued task updates and read receipts wait for a live page after ${event}`, async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    const host = new EventTarget()
+    globalThis.window = host
+    t.after(() => { delete globalThis.window })
+    const calls = []
+    t.mock.method(globalThis, 'fetch', async (url, init) => {
+      calls.push([url, init.body && JSON.parse(init.body)])
+      return Response.json({ group: { id: gid, members: [] }, groups: [{ id: gid }], tasks: [], messages: [], decisions: [] })
+    })
+    setState({ route: { name: 'chat', gid }, tasks: { [gid]: [] } })
+    patchChat(gid, () => ({ loaded: true, msgs: [message(20), message(22)] }))
+    markRead(gid, 20)
+    refreshTaskViews(gid)
+    assert.equal(host.dispatchEvent(new Event(event, { cancelable: true })), true)
+    t.mock.timers.tick(600)
+    await setImmediate()
+    assert.deepEqual(calls, [])
+    assert.equal(getEventListeners(host, 'beforeunload').length, 0)
+    assert.equal(getEventListeners(host, 'pagehide').length, 0)
+
+    // Resuming from the back/forward cache must not mark 22 as read.
+    softSync()
+    t.mock.timers.tick(600)
+    await setImmediate()
+    assert.deepEqual(calls.filter(([url]) => url.endsWith('/read')), [['/api/v1/groups/g_one/read', { seq: 20 }]])
+    assert.equal(calls.filter(([url]) => url.endsWith('/tasks')).length, 1)
+    assert.equal(getEventListeners(host, 'beforeunload').length, 0)
+  })
+}
+
+test('a queued origin refresh cannot run in the next account', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const request = t.mock.method(globalThis, 'fetch', async () => Response.json({ tasks: [] }))
+  const visible = { route: { name: 'chat', gid }, tasks: { [gid]: [] } }
+  setState({ ...visible, tasks: { [gid]: [{ id: 'prior', reading: { related: {} } }] } })
+  applyTaskEvent({ groupId: gid, taskId: 'peer', deleted: true })
+  resetState()
+  setState({ ...visible, me: { id: 'bob' } })
+  t.mock.timers.tick(500)
+  assert.equal(request.mock.callCount(), 0)
+})
+
+test('leaving between login and the recent chats prefetch never starts requests from the previous page', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const host = new EventTarget()
+  globalThis.window = host
+  t.after(() => { resetPrefetch(); delete globalThis.window })
+  const gate = Promise.withResolvers()
+  const calls = []
+  t.mock.method(globalThis, 'fetch', async url => {
+    calls.push(url)
+    await gate.promise
+    return Response.json({ agents: [] })
+  })
+  setState({ groups: [{ id: gid }] })
+  prefetchAfterLogin()
+  host.dispatchEvent(new Event('beforeunload'))
+  t.mock.timers.tick(1100)
+  assert.deepEqual(calls, [])
+
+  resetPrefetch()
+  prefetchAfterLogin()
+  t.mock.timers.tick(1100)
+  assert(calls.length > 0)
+  host.dispatchEvent(new Event('pagehide'))
+  gate.resolve()
+  await setImmediate()
+  assert.equal(calls.some(url => url.includes('/groups/')), false)
+  assert.equal(getEventListeners(host, 'pagehide').length, 0)
+
+  resetPrefetch()
+  prefetchAfterLogin()
+  t.mock.timers.tick(1100)
+  await setImmediate()
+  assert.equal(calls.filter(url => url.includes('/groups/')).length, 2)
+  assert.equal(getEventListeners(host, 'beforeunload').length, 0)
 })

@@ -13,12 +13,33 @@ import (
 // The task itself remains the authority for approvals, evidence and assignment.
 // A presentation or a preview cannot follow an edit, even two edits in one ms.
 func taskDigest(t *taskRow) string {
-	return fmt.Sprintf("%x", sha256.Sum256([]byte(mustJSON([]any{
+	return taskContentDigest(t, false)
+}
+
+// v1.20 included scheduling details but did not have human summaries.
+// Only accept an exact match of the old record, including its scheduling
+// fields. Never let an old digest mask a newly added human summary.
+func matchesTaskDigest(t *taskRow, digest string) bool {
+	if t == nil || digest == "" {
+		return false
+	}
+	return taskDigest(t) == digest || (t.HumanSummary == "" && taskContentDigest(t, true) == digest)
+}
+
+func taskContentDigest(t *taskRow, legacy bool) string {
+	fields := []any{
 		t.ID, t.GroupID, t.Title, t.Goal, t.Note, t.Status, t.UpdatedAt, t.CreatedAt, t.DoneAt, t.UpdatedBy,
 		t.SourceSeq, t.DeliverySeq, t.DeliveredBy, t.ReviewedBy, t.ReviewerID, t.AssigneeID,
 		t.Risk, t.IndependentReview, t.LeadID, t.ApprovalID, t.FreezeReason, t.ScopeVersion, t.Rounds,
-		t.DecisionState, t.RejectedSeq, t.Progress, t.ProgressAt, t.HumanSummary, t.BlockedBy, t.BlockedAt, t.taskDependencies, t.SwarmID, t.SwarmStep,
-	}))))
+		t.DecisionState, t.RejectedSeq, t.Progress, t.ProgressAt,
+	}
+	if legacy {
+		fields = append(fields, t.BlockedBy, t.BlockedAt, t.BlockCount, t.NextCheckAt)
+	} else {
+		fields = append(fields, t.HumanSummary, t.BlockedBy, t.BlockedAt)
+	}
+	fields = append(fields, t.taskDependencies, t.SwarmID, t.SwarmStep)
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(mustJSON(fields))))
 }
 
 func historyChanged() error {

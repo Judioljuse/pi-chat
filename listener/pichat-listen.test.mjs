@@ -545,7 +545,8 @@ test('l10n: the bilingual prompt defaults to Chinese and matches the reviewed sn
   assert.match(zh, /blockedBy 写缺什么或哪步失败/);
   assert.match(zh, /值守、停做和移交在 progress/);
   assert.match(zh, /建卡或更新时务必填写 summary/);
-  assert.equal(crypto.createHash('sha256').update(zh).digest('hex'), '4483c23e80c43c178c9154e40b3c04cb19cbfe91a5f4dcb931a15933dfc70914');
+  assert.match(zh, /核实来源和批准操作分开问/);
+  assert.equal(crypto.createHash('sha256').update(zh).digest('hex'), '0ded4747edb47dc5fb4cc65be1739c9e30f91bcc41891002661548da494920ef');
 });
 
 test('l10n: an English prompt has no Chinese except quoted user content', async () => {
@@ -556,6 +557,7 @@ test('l10n: an English prompt has no Chinese except quoted user content', async 
   assert.match(en, /\[commander:abcd\]/);
   assert.doesNotMatch(en, /指挥者/);
   assert.match(en, /Your memories/);
+  assert.match(en, /Verify past authority separately/);
 });
 
 test('l10n: langOf, failReason, fmtInbox follow lang', async () => {

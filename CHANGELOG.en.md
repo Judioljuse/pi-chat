@@ -2,6 +2,22 @@
 
 **English** · [简体中文](CHANGELOG.md)
 
+## Unreleased
+
+### Task history and cleanup
+
+- Restore unchanged personal summaries and drafts that became stale after upgrading from v1.20. Compatibility requires an exact match against the previous record. New human summaries or edited task content still invalidate old drafts. The database stays at schema 59.
+- Default to open tasks with missing or stale summaries. An empty selection no longer expands to a full rerun. Related tasks in the same conversation, including completed ones, can supply read-only context. These references cannot be rewritten or removed in that pass and do not increase progress totals. Changes to cited work invalidate dependent comparisons.
+- Count usable summaries and distinguish queued, failed and skipped tasks. Resuming preserves successful work. Applying only the completed portion asks for confirmation before ending the pass. The preview shows update times, blockers, findings, deliverables and next steps before optional context and original text.
+- Reclaim batches interrupted during an upgrade. Keep valid responses and retry missing or unusable records in smaller batches. On a quota or configuration error, stop issuing new work and accept other outstanding results before pausing. Persistent failures stop automatic retries.
+- Recognize gateway and CLI timeouts. A missing or malformed acknowledgement can trigger one resubmission with the same lease, avoiding a second inference for that result. Keep the v1.21.0 concurrency settings and separate cleanup allowance. Update the listener alongside the server.
+
+### Decisions and task descriptions
+
+- Separate questions about past authorization from requests to act. A source check cannot grant task approval or change settings. Agents receive guidance to rewrite lengthy, bundled or overly technical requests, including choices and risk explanations.
+- Preserve original wording and option order on older open requests. Flag ambiguous approvals, make it easy to ask for separate questions, and confirm the original choice before sending. Asking for clarification leaves the decision open.
+- Lead with known facts, remaining uncertainty and next steps. Clarify which task replaced another. Prefer personal readings and human-facing summaries while keeping raw progress available on demand. Cancel scheduled background reads when leaving a page to avoid unnecessary mobile requests.
+
 ## v1.21.0
 
 **Read tasks and decisions in plain language at a glance, and run scoped, incremental task cleanup over direct HTTP with 4-way concurrency instead of stalling on slow CLI timeouts.**

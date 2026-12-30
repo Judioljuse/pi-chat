@@ -39,15 +39,30 @@ type tidySuggestion struct {
 }
 
 func attachTaskReadings(q querier, user string, ts []taskRow, out []obj) {
-	if len(ts) == 0 {
+	readings, err := currentTaskReadings(q, user, ts)
+	if err != nil {
 		return
+	}
+	for i, r := range readings {
+		out[i]["reading"] = r.public()
+		if r.Category != "" {
+			out[i]["historyHint"] = r.Category
+		}
+	}
+}
+
+// The list and both sides of incremental cleanup must agree about freshness,
+// including the evidence supplied by a second task.
+func currentTaskReadings(q querier, user string, ts []taskRow) (map[int]taskReading, error) {
+	if len(ts) == 0 {
+		return nil, nil
 	}
 	rows, err := q.Query(`SELECT r.task_id,r.digest,r.content FROM task_readings r
  JOIN principals p ON p.id=r.user_id AND p.kind='human'
  JOIN tasks t ON t.id=r.task_id JOIN members m ON m.group_id=t.group_id AND m.principal_id=r.user_id
  WHERE r.user_id=? AND r.task_id IN (SELECT value FROM json_each(?))`, user, mustJSON(historyIDs(ts)))
 	if err != nil {
-		return
+		return nil, err
 	}
 	defer rows.Close()
 	index := map[string]int{}
@@ -58,11 +73,11 @@ func attachTaskReadings(q querier, user string, ts []taskRow, out []obj) {
 	}
 	for rows.Next() {
 		var id, digest, raw string
-		if rows.Scan(&id, &digest, &raw) != nil {
-			return
+		if err = rows.Scan(&id, &digest, &raw); err != nil {
+			return nil, err
 		}
 		i, ok := index[id]
-		if ok && taskDigest(&ts[i]) == digest {
+		if ok && matchesTaskDigest(&ts[i], digest) {
 			var reading taskReading
 			if json.Unmarshal([]byte(raw), &reading) == nil && reading.Title != "" {
 				pending[i] = reading
@@ -73,14 +88,14 @@ func attachTaskReadings(q querier, user string, ts []taskRow, out []obj) {
 		}
 	}
 	rows.Close()
-	if rows.Err() != nil {
-		return
+	if err = rows.Err(); err != nil {
+		return nil, err
 	}
 	cards := map[string]*taskRow{}
 	if len(ids) > 0 {
 		peers, err := scanTasks(q.Query(taskSelect+tidyVisible+` AND t.id IN (SELECT value FROM json_each(?2))`, user, mustJSON(ids)))
 		if err != nil {
-			return
+			return nil, err
 		}
 		for i := range peers {
 			cards[peers[i].ID] = &peers[i]
@@ -88,13 +103,10 @@ func attachTaskReadings(q querier, user string, ts []taskRow, out []obj) {
 	}
 	for i, r := range pending {
 		if !r.current(&ts[i], cards) {
-			continue
-		}
-		out[i]["reading"] = r.public()
-		if r.Category != "" {
-			out[i]["historyHint"] = r.Category
+			delete(pending, i)
 		}
 	}
+	return pending, nil
 }
 
 func tidyText(s string, n int) string {

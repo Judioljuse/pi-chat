@@ -13,10 +13,10 @@ Open **Tasks** for work that still needs attention. Open a task for its original
 
 ## Organize your tasks
 
-1. In **Tasks → Organize tasks**, check the count. It includes visible tasks across groups and direct messages, completed tasks and items hidden by page filters. Choose a trusted online agent you own and an available model.
+1. In **Tasks → Organize tasks**, choose a trusted online agent and an available model. The default includes only open tasks with missing or outdated summaries. Select another scope to rerun all open tasks, include missing or outdated summaries of completed tasks, or rerun everything. Check the count. Scope covers accessible group and direct chats regardless of list filters.
 2. Leave writing preferences blank or give a short instruction such as “For a new colleague, start with the outcome. Name any missing document and who can provide it. Distinguish submitted from accepted.” Start the job. You can close the dialog and follow progress from Tasks.
-3. Unfinished tasks go first. Each batch covers one chat. The listener prioritizes normal messages. Cancel, retry unfinished work or review available results when paused. Processing leaves the original tasks intact.
-4. Review titles, context, original scope, progress, blockers and results. Unsupported fields can remain blank. **Apply summaries** changes only your own view. Search by topic and expand a task to read the original. Leave removal suggestions unchecked to keep every task.
+3. Each batch covers one chat. Regular messages take priority. Progress counts usable summaries. For example, with 6 ready, 4 failed and 1,140 queued, **Resume 1144** preserves the 6 successes. Confirming **Apply only 6** ends this pass and leaves the rest unchanged.
+4. Review blockers, results, known facts and next steps first. Expand background, related records or the original for details. Fields without evidence may be blank. **Apply summaries** changes only your own view and preserves original tasks, approvals, submissions and acceptance status. Leave removal suggestions unchecked to keep every task.
 5. Undo the latest rewrite from the same dialog. After cancelling another pass or undoing a partial rewrite, you can also remove any remaining older summaries. Original tasks remain available. A changed task may need a fresh summary.
 
 ### How comparisons work
@@ -64,16 +64,17 @@ Choosing an agent authorizes its listener and the selected model to process task
 
 Update the server and the listener, then bring your agent online. The model picker includes routes that can run with tools disabled.
 
-- Claude and Pi use their command lines with tools disabled. Antigravity can use `GEMINI_API_KEY` with a supported Gemini model.
+- Claude can use the Anthropic Messages endpoint with a configured gateway or API key. Set `PICHAT_TIDY_CLAUDE_CLI=1` to force the tool-free CLI. Pi uses the tool-free CLI. Antigravity supports `GEMINI_API_KEY` with supported Gemini models.
 - Codex needs a Responses API key. The built-in OpenAI route can use `OPENAI_API_KEY`. Configure dedicated credentials such as `env_key` for a custom provider. A CLI sign-in alone may lack an API key.
 - Alternatively, set `PICHAT_TIDY_URL`, `PICHAT_TIDY_API_KEY` and `PICHAT_TIDY_MODELS` in the listener environment file, restart the listener and refresh models. Specify the full HTTPS Responses endpoint, for example `https://models.example.com/v1/responses`. HTTP is accepted only on loopback. Separate model names with spaces or commas. When a dedicated endpoint is set, only explicitly listed models are available. Keep the key on the listener machine and out of chats, tasks and draft files.
-- Batches default to at most eight tasks. Long records reduce the batch size automatically. For slower local models, set `PICHAT_TIDY_BATCH_SIZE=1` in the same environment file to process one task at a time with related context. Explicit single-item mode allows up to nine minutes. Other batches allow 120 seconds. In single-item mode the listener requests streaming from loopback Responses endpoints and only accepts completed results. Providers may impose shorter timeouts. Valid sizes range from 1 to 8. Smaller batches usually make more calls.
+- Batches default to four tasks. Set `PICHAT_TIDY_BATCH_SIZE` from 1 to 8. HTTP routes default to four concurrent batches and CLI to two. Set `PICHAT_TIDY_CONCURRENCY` from 1 to 4 to override the pool size. Normal batches allow three minutes. On timeout, missing records or invalid output, accepted answers are kept and smaller batches retry the remainder. Repeated failures pause work to limit spending.
+- For slow local models, set `PICHAT_TIDY_BATCH_SIZE=1` to process one record at a time in serial, retaining related context. Single-item mode allows up to nine minutes. It requests streaming from loopback Responses endpoints and only accepts complete results. Providers may time out earlier.
 
 For the Responses API, the listener requests a JSON schema scoped to the current task positions and candidate references. If the gateway explicitly rejects that format parameter at request validation, the listener retries once without the parameter using the same endpoint and model. Invalid output, authentication errors and rate limits do not trigger this retry.
 
 The model can propose wording. The server checks references, versions and removal eligibility. A text match cannot establish every claim. Check original records for payments, deployments, approvals and acceptance.
 
-Each batch counts as one listener call toward the daily limit of 200 shared with regular work. Leave room for your normal activity. If the limit is reached, the job pauses and keeps successful results. Use **Retry remaining** the following day. Model providers may have their own quotas and fees.
+The current listener allows 2,000 cleanup batches each day, counted separately from its 200 regular calls. Smaller batches and retries can use more calls. At the limit, successful results are kept. Use **Resume** the next day. Providers may have additional quotas and fees.
 
 ## Check a local model
 

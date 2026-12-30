@@ -3,7 +3,7 @@ import { CircleAlert, LoaderCircle, Pencil, X } from 'lucide-react'
 import { useConfirm } from '@/components/pichat/confirm'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { decisionBrief } from '@/lib/decision-brief'
+import { authorityQuotes, decisionBrief, decisionCues, decisionHeadline } from '@/lib/decision-brief'
 import { fmtTime, randId } from '@/lib/format'
 import { answerDecision, cancelDecision, clarifyDecision, fail, loadDecisions, notify, setState, useStore } from '@/lib/store'
 import type { Decision } from '@/lib/types'
@@ -58,6 +58,53 @@ type DecisionCardProps = {
   canAnswer: boolean
   source?: ReactNode
   original?: ReactNode
+}
+
+// Let people understand an ambiguous old request before confronting
+// technical details. The only option buttons are inside the full request.
+function ReviewFirst({ d, children, explain, tag }: {
+  d: Decision
+  children: ReactNode
+  explain: ReactNode
+  tag: ReactNode
+}) {
+  if (!d.clarity || d.clarity === 'long') return children
+  const authority = d.clarity === 'authority'
+  const cues = decisionCues(d)
+  const quotes = authority ? authorityQuotes(d.options, cues.revision) : []
+  return (
+    <>
+      <div className="space-y-1.5">
+        {tag}
+        <h3 className="text-[15px] leading-snug font-semibold text-foreground">
+          {decisionHeadline(d)}
+        </h3>
+        {quotes.length > 0 && <p>{quotes.map(({ quote, indices }) => (
+          <span className="block" key={quote}>{t('第 {items} 项含「{quote}」。', { items: indices.join(t('、')), quote })}</span>
+        ))}</p>}
+        {authority && <p>{cues.release
+          ? t('核实来源和同意发布要分开。还不确定就先追问。')
+          : t('核实之前的操作和批准下一步要分开。还不确定就先追问。')}</p>}
+        {!authority && <p>{t('请对方说明每个选择的实际后果，再决定。')}</p>}
+        {(cues.plan || cues.silence) && <p className="font-medium text-foreground">
+          {cues.plan && t('原计划 {plan}。', { plan: cues.plan })}
+          {cues.silence && t('申请里写明「{text}」。', { text: cues.silence })}
+        </p>}
+        {(cues.rollback || cues.writers || cues.missingSource) && (
+          <ul className="list-disc space-y-1 rounded-control bg-warning/10 py-2 pr-2 pl-6 text-foreground">
+            {cues.rollback && <li>{t('如果网页退回旧版，大家就用不上现在的页面了。')}</li>}
+            {cues.missingSource && <li>{t('缺少源代码，可能无法重新做出相同的版本。')}</li>}
+            {cues.writers && <li>{t('两个程序同时改同一份数据，可能相互覆盖。')}</li>}
+          </ul>
+        )}
+        {explain}
+      </div>
+      <details className="group">
+        <summary className="cursor-pointer py-2 font-medium text-foreground">{t('查看完整申请、风险和 {n} 个选项', { n: d.options.length })}</summary>
+        <div className="space-y-2">{children}</div>
+      </details>
+    </>
+  )
 }
 
 export function DecisionCard({ d, canAnswer, source, original }: DecisionCardProps) {
@@ -128,6 +175,7 @@ export function DecisionCard({ d, canAnswer, source, original }: DecisionCardPro
 
   const brief = decisionBrief(d)
   const effects = approvalEffects(d)
+  const compact = !!d.clarity && d.clarity !== 'long'
   const high = d.taskApproval === 'pending'
   const refs = [...new Set([d.scope?.deliverySeq, ...(d.refs ?? [])])].filter((n): n is number => !!n && Number.isSafeInteger(n) && n > 0)
   const choose = async (i: number) => {
@@ -148,6 +196,20 @@ export function DecisionCard({ d, canAnswer, source, original }: DecisionCardPro
         ),
       })
       if (!confirmed) return
+    } else if (d.clarity && !effects) {
+      if (!await ask({
+        title: t('确认按原文选择第 {n} 项吗？', { n: i + 1 }),
+        confirmText: t('确认并回复'),
+        destructive: true,
+        description: (
+          <span className="block max-h-[45dvh] space-y-2 overflow-y-auto text-left [overflow-wrap:anywhere]">
+            <span className="block font-medium text-foreground">{d.options[i]}</span>
+            <span className="block">{t('这会提交整项内容，不能只同意其中一部分。')}</span>
+            {brief.risk && <span className="block">{t('风险')} {brief.risk}</span>}
+            {note.trim() && <span className="block">{t('补充说明')} {note.trim()}</span>}
+          </span>
+        ),
+      })) return
     }
     await pick(i)
   }
@@ -167,16 +229,32 @@ export function DecisionCard({ d, canAnswer, source, original }: DecisionCardPro
             {source}
           </div>
         )}
+        <ReviewFirst d={d} tag={!source && tag} explain={
+          mayAnswer && !d.clarification && !asking && (
+            <div className="space-y-1 pt-1">
+              <Button type="button" size="sm" variant="outline" className="h-auto max-w-full whitespace-normal pointer-coarse:min-h-10" disabled={busy !== null}
+                onClick={() => clarify(t('请一次只讲一件事。先说明需要我核实什么、依据在哪里。再用日常用语说明各选项的影响和不回复的后果。只解释，不执行。'))}>
+                {t('请对方分开说明')}
+              </Button>
+              <p className="text-xs text-muted-foreground">{t('只向原对话发追问，不提交决定。')}</p>
+            </div>
+          )
+        }>
         <div className="space-y-1">
           <h3 className="text-sm leading-[21px] font-semibold text-foreground">
-            {!source && <span className="mr-1.5">{tag}</span>}
+            {!source && !compact && <span className="mr-1.5">{tag}</span>}
             {!source && d.askTo.id !== meId && <span className="mr-1.5 text-xs font-normal text-muted-foreground">{recipient}</span>}
-            {brief.title}
+            {compact && !effects ? <span className="whitespace-pre-wrap font-normal">{d.question}</span> : brief.title}
           </h3>
           {brief.task && <p>{t('关联任务「{title}」', { title: brief.task })}</p>}
           {d.scope?.assignee && <p>{t('负责人 {name}', { name: d.scope.assignee })}</p>}
           {d.scope?.goal && d.scope.goal !== brief.task && <p className="whitespace-pre-wrap">{t('任务目标 {goal}', { goal: d.scope.goal })}</p>}
-          {brief.context && <p className="whitespace-pre-wrap">{brief.context}</p>}
+          {(!compact || effects) && brief.context && (d.clarity === 'long' && brief.context.length > 100 ? (
+            <details>
+              <summary className="cursor-pointer py-1 text-xs text-muted-foreground">{t('查看申请背景')}</summary>
+              <p className="whitespace-pre-wrap">{brief.context}</p>
+            </details>
+          ) : <p className="whitespace-pre-wrap">{brief.context}</p>)}
         </div>
         {!effects && d.brief?.impact && <p className="whitespace-pre-wrap"><span className="mr-2 font-medium text-foreground">{t('影响')}</span>{d.brief.impact}</p>}
         {!effects && d.brief?.alternative && <p className="whitespace-pre-wrap"><span className="mr-2 font-medium text-foreground">{t('其他选择')}</span>{d.brief.alternative}</p>}
@@ -210,7 +288,7 @@ export function DecisionCard({ d, canAnswer, source, original }: DecisionCardPro
           {(mayAnswer || effects) && (
             <div className="flex flex-wrap justify-between gap-x-2 gap-y-1 pt-2 text-xs text-muted-foreground">
               {effects && <span>{t('只有 {name} 能批准，文字回复不算批准。', { name: d.askTo.name })}</span>}
-              {mayAnswer && !effects && <span>{t('点选后立即回复到原对话。')}</span>}
+              {mayAnswer && !effects && <span>{d.clarity ? t('选中后还需确认，才会发回原对话。') : t('点选后立即回复到原对话。')}</span>}
             </div>
           )}
           <ol className="divide-y divide-border">
@@ -219,7 +297,7 @@ export function DecisionCard({ d, canAnswer, source, original }: DecisionCardPro
               // text next to a numbered button, preserving the original option index.
               const shortAction = (detail || explanation) && title.length <= 12 &&
                 brief.choices.filter(c => c.title === title).length === 1
-              const label = effects ? d.options[i] : shortAction ? t('选「{action}」', { action: title }) : ''
+              const label = effects ? d.options[i] : shortAction && !d.clarity ? t('选「{action}」', { action: title }) : ''
               return (
                 <li key={i} className="grid items-center gap-2 py-2 @min-[270px]:grid-cols-[minmax(0,1fr)_auto] @min-[480px]:gap-4">
                   <div id={`${id}-option-${i}`} className="min-w-0 space-y-0.5">
@@ -242,6 +320,7 @@ export function DecisionCard({ d, canAnswer, source, original }: DecisionCardPro
             })}
           </ol>
         </div>
+        </ReviewFirst>
         {d.clarification && (
           <section className="space-y-1 rounded-control bg-muted/60 p-2">
             <p className="text-muted-foreground">
@@ -282,7 +361,7 @@ export function DecisionCard({ d, canAnswer, source, original }: DecisionCardPro
           <div className="float-right flex max-w-full flex-wrap justify-end gap-x-1">
             {mayAnswer && (
               <>
-                {!asking && !d.clarification && <Button type="button" size="xs" variant="ghost" className="px-1.5 text-brand pointer-coarse:h-8" disabled={busy !== null}
+                {!compact && !asking && !d.clarification && <Button type="button" size="xs" variant="ghost" className="px-1.5 text-brand pointer-coarse:h-8" disabled={busy !== null}
                   title={t('向原对话发送解释请求，不提交决定')} onClick={() => clarify('')}>
                   {t('请解释一下')}
                 </Button>}
@@ -305,7 +384,7 @@ export function DecisionCard({ d, canAnswer, source, original }: DecisionCardPro
               </Button>
             )}
           </div>
-          <details>
+          {(!compact || effects || original) && <details>
             <summary className="w-max max-w-full cursor-pointer overflow-hidden leading-6 hover:text-foreground pointer-coarse:leading-8">{original ? t('查看原消息') : t('查看原申请')}</summary>
             <div className="mt-3 text-[13px] leading-relaxed text-body">
               {original ?? <>
@@ -318,7 +397,7 @@ export function DecisionCard({ d, canAnswer, source, original }: DecisionCardPro
                 <ol className="mt-2 list-decimal pl-4">{d.options.map((o, i) => <li key={i}>{o}</li>)}</ol>
               </>}
             </div>
-          </details>
+          </details>}
         </div>
       </div>
     </article>

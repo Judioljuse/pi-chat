@@ -4,8 +4,8 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { useConfirm } from '@/components/pichat/confirm'
-import { api, errorText } from '@/lib/api'
 import { fmtDateTime } from '@/lib/format'
+import { api, errorText } from '@/lib/api'
 import { getState, notify, refreshTaskViews, useStore } from '@/lib/store'
 import { phaseLabels } from '@/lib/work-goals'
 import { type HistoryHint, STATUS_LABEL, type TaskReading, type TaskStatus } from '@/lib/tasks'
@@ -75,7 +75,7 @@ const errors: Record<string, string> = {
   timeout: tk('模型回复超时，已完成的部分还在。'),
   unavailable: tk('这个 Agent 当前无法使用所选模型，请检查本机模型配置。'),
 }
-const done = (j: Job) => j.ready + j.failed + j.skipped
+const remaining = (j: Job) => Math.max(0, j.total - j.ready - j.skipped)
 function progressText(j: Job) {
   if (!j.online) return t('Agent 已离线，重新上线后继续')
   if (j.active) return tp('正在整理 {n} 个任务', j.active)
@@ -104,16 +104,13 @@ function Start({
   const [id, choose] = useState('')
   const [model, pick] = useState('')
   const [instruction, write] = useState('')
-  const defaultScope: TidyScope =
-    pendingOpenCount > 0 ? 'pending-open' : openCount > 0 ? 'open' : pendingCount > 0 ? 'pending' : 'all'
-  const [scope, setScope] = useState<TidyScope>(defaultScope)
+  const [activeScope, setScope] = useState<TidyScope>('pending-open')
   const scopeCounts: Record<TidyScope, number> = {
     'pending-open': pendingOpenCount,
     open: openCount,
     pending: pendingCount,
     all: count,
   }
-  const activeScope: TidyScope = scopeCounts[scope] > 0 ? scope : defaultScope
   const scopeTotal = scopeCounts[activeScope]
   const scopeOptions: { value: TidyScope; label: string; count: number }[] = (
     [
@@ -122,7 +119,7 @@ function Start({
       { value: 'pending', label: t('全部待更新（含已完成）'), count: pendingCount },
       { value: 'all', label: t('全部任务重跑'), count: count },
     ] satisfies { value: TidyScope; label: string; count: number }[]
-  ).filter((o) => o.count > 0)
+  ).filter((o) => o.value === 'pending-open' || o.count > 0)
   const draftInput = useRef<HTMLInputElement>(null)
   const [draftError, setDraftError] = useState('')
   const owner = useStore((s) => s.me?.id)
@@ -166,7 +163,7 @@ function Start({
       <div className={scroll}>
         <div className="space-y-1 rounded-control bg-muted/60 px-3 py-2.5">
           <p className="font-medium">{tp('整理 {n} 个任务', scopeTotal)}</p>
-          <p className="text-body">{t('默认只整理未完成或有变动的任务，已有未变动的历史改写会自动保留。')}</p>
+          <p className="text-body">{t('默认只处理未完成的任务。已有摘要且内容没变的会跳过。')}</p>
           <p className="text-body">{t('只建议清除原文明确作废或停止的旧安排。长期未更新、受阻或已完成的任务不会因此被清除。')}</p>
         </div>
         {scopeOptions.length > 1 && (
@@ -249,7 +246,7 @@ function Start({
         </label>
         <p className={muted}>
           {t(
-            '范围包含你可见的全部群聊和私聊任务，包括已完成和筛选外的记录。所选 Agent 和模型会收到任务内容、同一会话的相关任务和消息摘录，可能消耗额度。不含附件和整段聊天。',
+            '按所选范围整理你可见的群聊和私聊任务，不受列表筛选影响。所选 Agent 和模型会收到任务内容、同一会话的相关任务（含已完成）和消息摘录，可能消耗额度。不含附件和整段聊天。',
           )}
         </p>
         <details className="border-t border-border pt-2 text-xs text-muted-foreground">
@@ -294,27 +291,34 @@ function Start({
 }
 
 function Progress({ job: j }: { job: Job }) {
+  const pending = Math.max(0, remaining(j) - j.failed - j.active)
+  const recovering = ['timeout', 'expired', 'invalid'].includes(j.error || '')
   return (
     <div className="space-y-2 rounded-control bg-muted/60 p-3" role="status">
       <div className="flex items-baseline justify-between gap-2">
         <span className="text-sm font-medium">{j.state === 'paused' ? t('整理已暂停') : progressText(j)}</span>
         <span className="shrink-0 font-medium tabular-nums">
-          {done(j)} / {j.total}
+          {t('已整理 {ready}/{total}', { ready: j.ready, total: j.total })}
         </span>
       </div>
       <progress
         aria-label={t('整理进度')}
         className="block h-1.5 w-full accent-brand"
-        value={done(j)}
+        value={j.ready}
         max={Math.max(j.total, 1)}
       />
       <p className={muted}>
-        {tp('已改写 {n} 项', j.ready)}
+        {tp('还剩 {n} 项', remaining(j))}
+        {j.failed > 0 && pending > 0 && <> · {tp('{n} 项排队中', pending)}</>}
         {j.skipped > 0 && <> · {tp('已跳过 {n} 项', j.skipped)}</>}
         {j.failed > 0 && <> · {tp('{n} 项未成功', j.failed)}</>}
       </p>
-      {j.state === 'running' && <p>{t('可以关闭窗口，稍后从任务页查看进度。清除前会让你核对原文。')}</p>}
-      {j.error && <p className="text-mention-me">{t(errors[j.error] || errors.provider)}</p>}
+      {j.state === 'running' && (
+        <p>{t('可以关闭窗口，稍后从任务页查看进度。清除前会让你核对原文。')}</p>
+      )}
+      {j.state === 'paused' && j.error && <p className="text-mention-me">{t(errors[j.error] || errors.provider)}</p>}
+      {j.state === 'paused' && recovering && <p>{t('继续时会分小批处理，不会重跑已整理的任务。')}</p>}
+      {j.state === 'paused' && !j.online && <p>{t('请先让这个 Agent 上线。')}</p>}
     </div>
   )
 }
@@ -407,16 +411,26 @@ function Review({ job: j, busy, act, cancel }: { job: Job; busy: boolean; act: A
     }
   }
   const paused = j.state === 'paused'
-  const submit = () => act('apply', { removeIds: remove })
+  const { ask, dialog } = useConfirm()
+  const left = remaining(j)
+  const applyText = remove.length ? tp('应用改写并清除 {n} 项', remove.length) : left ? tp('只应用 {n} 项', j.ready) : t('应用改写')
+  const submit = async () => {
+    if (left && !await ask({
+      title: t('现在结束这次整理吗？'),
+      description: tp('剩下 {n} 项会保留原文。本轮结束后，不能再从这里继续。', left),
+      confirmText: applyText,
+    })) return
+    await act('apply', { removeIds: remove })
+  }
   return (
     <>
       <div key={view} className={scroll}>
         {paused && <Progress job={j} />}
         <div className="space-y-1">
-          <p className="text-[15px] font-medium">
-            {tp('已整理 {n} 个任务', j.ready)}
-            {count > 0 && <> · {tp('建议清除 {n} 项', count)}</>}
-          </p>
+          {(!paused || count > 0) && <p className="text-[15px] font-medium">
+            {!paused && tp('已整理 {n} 个任务', j.ready)}
+            {count > 0 && <>{!paused && ' · '}{tp('建议清除 {n} 项', count)}</>}
+          </p>}
           {!!j.skipped && <p className={muted}>{tp('{n} 项原记录或访问权限有变化，已跳过。', j.skipped)}</p>}
           {!!j.failed && !paused && <p className={muted}>{tp('{n} 项未成功，可单独重试。', j.failed)}</p>}
           <p className="text-body">
@@ -486,17 +500,18 @@ function Review({ job: j, busy, act, cancel }: { job: Job; busy: boolean; act: A
         <Button variant="ghost" size="sm" disabled={busy} onClick={cancel}>
           {t('放弃结果')}
         </Button>
-        {(paused || j.failed > 0) && (
-          <Button size="sm" variant="outline" disabled={busy || !j.online} onClick={() => act('retry')}>
-            {t('重试剩余')}
+        {j.ready > 0 && (
+          <Button variant={left ? 'outline' : 'default'} disabled={busy || loading || !page || !!error} onClick={submit}>
+            {applyText}
           </Button>
         )}
-        {j.ready > 0 && (
-          <Button disabled={busy || loading || !page || !!error} onClick={submit}>
-            {remove.length ? tp('应用改写并清除 {n} 项', remove.length) : t('应用改写')}
+        {left > 0 && (
+          <Button disabled={busy || !j.online} onClick={() => act('retry')}>
+            {tp('继续整理 {n} 项', left)}
           </Button>
         )}
       </DialogFooter>
+      {dialog}
     </>
   )
 }
@@ -525,7 +540,10 @@ export function TaskTidy({ openTrash }: { openTrash: () => void }) {
       timer = window.setTimeout(update, 250)
     }
     if (!busy) {
-      api<Status>('GET', path + (open ? '' : '?brief=1'), undefined, { signal: ac.signal }).then(
+      // Counting stale readings scans task history. Progress and review
+      // only need the job, even while this dialog is visible.
+      const needCounts = open && !running && !reviewing
+      api<Status>('GET', path + (needCounts ? '' : '?brief=1'), undefined, { signal: ac.signal }).then(
         (r) => {
           if (!ac.signal.aborted) {
             setStatus(r)
@@ -549,7 +567,7 @@ export function TaskTidy({ openTrash }: { openTrash: () => void }) {
       window.removeEventListener('online', refresh)
       document.removeEventListener('visibilitychange', refresh)
     }
-  }, [version, open, running, busy])
+  }, [version, open, running, reviewing, busy])
 
   const act: Action = async (action, extra) => {
     if (busy) return
@@ -557,7 +575,9 @@ export function TaskTidy({ openTrash }: { openTrash: () => void }) {
     setError('')
     try {
       const r = await api<Status>('POST', path, { action, id: job?.id, ...extra })
-      setStatus((s) => ({ ...s, job: r.job }))
+      // After applying or undoing a pass, never let the start form use
+      // the previous counts before the fresh scope response arrives.
+      setStatus({ job: r.job })
       const reset = action === 'reset' || action === 'reset-prior'
       if (action === 'apply' || reset) refreshTaskViews()
       if (reset) notify(t('已恢复原文'))
@@ -582,7 +602,7 @@ export function TaskTidy({ openTrash }: { openTrash: () => void }) {
     await act('cancel')
   }
   const label = running
-    ? t('整理 {done}/{total}', { done: done(job), total: job.total })
+    ? t('整理 {done}/{total}', { done: job.ready, total: job.total })
     : job?.state === 'paused'
       ? t('整理已暂停')
       : reviewing

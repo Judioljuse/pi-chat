@@ -738,6 +738,9 @@ func (s *Server) createDecision(a *actor, r decisionReq) (obj, error) {
 		if err := checkDecisionReadability(q, opts); err != nil {
 			return nil, err
 		}
+		if err := checkDecisionClarity(q, opts, details.Brief); err != nil {
+			return nil, err
+		}
 	}
 	to := a.OwnerID
 	if w := strings.TrimSpace(r.To); w != "" {
@@ -798,6 +801,11 @@ func (s *Server) createDecision(a *actor, r decisionReq) (obj, error) {
 				q += "\n" + s.t("交付 #%d，作者 %s", t.DeliverySeq, t.DeliveredName)
 			}
 		}
+	}
+	// Fixed choices actually change settings or approve work. They cannot
+	// be used to answer a question about who authorized an earlier act.
+	if (approvalTask != nil || changesJSON != "") && pastAuthority.MatchString(r.Question) {
+		return nil, badRequest("核实先前的授权不能同时批准任务或修改设置。请先单独核实来源，用 refs 引用依据。确认后再单独申请操作。")
 	}
 	var open int
 	s.db.R.QueryRow(`SELECT COUNT(*) FROM decisions WHERE agent_id=? AND status='open'`, a.ID).Scan(&open)
@@ -945,6 +953,22 @@ func scanDecisions(rows *sql.Rows, err error) ([]obj, error) {
 			"askTo": obj{"id": to, "name": toName}, "question": q, "options": ol, "status": st, "answer": nil, "answeredBy": nil,
 			"answerSeq": nil, "createdAt": created, "answeredAt": nil, "changes": nil}
 		addDecisionDetails(d, details)
+		if st == "open" {
+			brief, _ := d["brief"].(*decisionBrief)
+			original := q
+			if scope, ok := d["scope"].(*decisionScope); ok {
+				original = scope.Question
+			}
+			hint := decisionClarity(original, ol, brief)
+			// On a legacy card, even a short factual question can hide a
+			// real task approval or settings change behind the first option.
+			if (approval == "pending" || changes != "") && pastAuthority.MatchString(original) {
+				hint = "authority"
+			}
+			if hint != "" {
+				d["clarity"] = hint
+			}
+		}
 		if clarification.Valid {
 			d["clarification"] = json.RawMessage(clarification.String)
 		}

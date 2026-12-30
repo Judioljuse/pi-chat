@@ -68,7 +68,7 @@ func tidyRemovals(tx *sql.Tx, j *tidyJob, selected map[string]bool) ([]taskRow, 
 		if selected != nil && !selected[a.id] {
 			continue
 		}
-		if t := tasks[a.id]; t != nil && taskDigest(t) == a.digest && a.reading.current(t, tasks) && a.reason != "" && a.reason == t.removalProof() {
+		if t := tasks[a.id]; matchesTaskDigest(t, a.digest) && a.reading.current(t, tasks) && a.reason != "" && a.reason == t.removalProof() {
 			candidates = append(candidates, *t)
 		}
 	}
@@ -123,7 +123,7 @@ func (s *Server) tidyPreview(c *ctx) (any, error) {
 	entries := []obj{}
 	for _, a := range proposals {
 		t := tasks[a.id]
-		if t == nil || taskDigest(t) != a.digest || !a.reading.current(t, tasks) {
+		if !matchesTaskDigest(t, a.digest) || !a.reading.current(t, tasks) {
 			entries = append(entries, obj{"id": a.id, "stale": true})
 			continue
 		}
@@ -173,10 +173,10 @@ func (s *Server) applyTidy(tx *sql.Tx, after *[]func(), job *tidyJob, ids []stri
 		for _, a := range proposals {
 			pos = a.pos
 			t := tasks[a.id]
-			if t == nil || taskDigest(t) != a.digest || deleted[a.id] || !a.reading.current(t, tasks) || (a.reading.Related != nil && deleted[a.reading.Related.ID]) {
+			if !matchesTaskDigest(t, a.digest) || deleted[a.id] || !a.reading.current(t, tasks) || (a.reading.Related != nil && deleted[a.reading.Related.ID]) {
 				continue
 			}
-			if _, err = stmt.Exec(job.Owner, a.id, a.digest, a.content, job.ID, a.sources); err != nil {
+			if _, err = stmt.Exec(job.Owner, a.id, taskDigest(t), a.content, job.ID, a.sources); err != nil {
 				return err
 			}
 			updated++
