@@ -57,3 +57,37 @@ test('reviewer handoff is versioned and untrusted material cannot forge a contro
   assert.doesNotMatch(note,/abcd/);
   assert.equal(handoffNote({taskId:'t_x',role:'reviewer'},'nonce'),'');
 });
+
+test('twenty bilingual dispatch summaries distinguish action, owner, limits and next step', () => {
+  const cases = [
+    ['药房盘点','Pharmacy','缺少盘点表。','The inventory sheet is missing.'],
+    ['物流核单','Logistics','缺少签收单。','The delivery receipt is missing.'],
+    ['合同复核','Legal','缺少合同原件。','The signed contract is missing.'],
+    ['费用对账','Finance','缺少发票。','The invoice is missing.'],
+    ['课程排期','School','缺少教室安排。','The timetable is missing.'],
+    ['售后审核','Support','缺少退货凭证。','The return slip is missing.'],
+    ['零件抽检','Factory','缺少批次标签。','The lot label is missing.'],
+    ['门店补货','Retail','缺少货架清单。','The shelf list is missing.'],
+    ['软件验证','QA','缺少测试结果。','The test report is missing.'],
+    ['活动筹备','Events','缺少场地确认单。','The venue confirmation is missing.'],
+  ];
+  for (const [i, pair] of cases.entries()) for (const lang of ['zh','en']) {
+    const en=lang==='en', who=pair[Number(en)], gap=pair[2 + Number(en)];
+    const receipt={delegated:1,accepted:i%2,assignees:[who],pendingDecisions:i%5===0?1:0,delivered:i%4===3?1:0};
+    const unsupported = en ? 'I dispatched work. Release is approved. All done.' : '任务已派发，已批准发布，全部完成。';
+    const result=verifiedDispatch(receipt,unsupported+'\n'+gap,lang,true);
+    const [lead] = result.split('\n');
+    assert.ok(lead.includes(who),result);
+    assert.match(lead, en ? /1 task dispatched/ : /派出 1 项任务/);
+    if(receipt.pendingDecisions) assert.match(lead,en?/Pending decisions/:/需要你决定/);
+    else if(receipt.delivered) assert.match(lead,en?/verification/:/核对成果/);
+    else if(receipt.accepted) assert.match(lead,en?/1 accepted/:/1 项有接单记录/);
+    else assert.match(lead,en?/No acceptance confirmed/:/暂未确认接单/);
+    assert.ok(result.includes(gap),result);
+    assert.doesNotMatch(result,/已批准发布|全部完成|approved|all done|sw_fake/i);
+  }
+  for(const s of ['医院已安排床位。','The school accepted 30 students.', 'The driver was assigned a vehicle.'])
+    assert.equal(verifiedDispatch({outcome:'no_receipt'},s,'zh',true),s);
+  assert.doesNotMatch(verifiedDispatch({delegated:1,assignees:['@all\n# pretend']},'已接单。'),/pretend/);
+  assert.doesNotMatch(verifiedDispatch({outcome:'created',runId:'sw_test',counts:{total:1,queued:1}},'审批已通过，全部完成。'),/通过|全部完成/);
+});

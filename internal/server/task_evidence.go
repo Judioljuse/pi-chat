@@ -118,7 +118,7 @@ func (s *Server) evidenceChanges(tx *sql.Tx, after *[]func(), a *actor, t *taskR
 			return nil, nil, badRequest("请单独设置冻结状态")
 		}
 		add("freeze_reason", reason)
-	} else if t.FreezeReason != "" && (p.DependsOn != nil || p.changesEvidence() || p.SetAssignee || p.Review != "" || p.Status != nil || p.Title != nil || p.Risk != nil) {
+	} else if t.FreezeReason != "" && (p.CycleDone || p.DependsOn != nil || p.changesEvidence() || p.SetAssignee || p.Review != "" || p.Status != nil || p.Title != nil || p.Risk != nil) {
 		return nil, nil, errf(409, "frozen", "任务已冻结，先由 owner 核对授权并解除冻结")
 	}
 	if p.DependsOn != nil {
@@ -191,6 +191,19 @@ func (s *Server) evidenceChanges(tx *sql.Tx, after *[]func(), a *actor, t *taskR
 		}
 		if a.isAgent() && a.ID != author {
 			return nil, nil, errf(403, "forbidden", "agent 只能提交自己发送的成果消息")
+		}
+		// A previous cycle's report and receipts cannot prove new work.
+		// Include the sequence comparison for same-millisecond completions.
+		if t.CycleCount > 0 {
+			var current bool
+			if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM messages WHERE group_id=? AND seq=? AND created_at>=?
+				AND seq>(SELECT coalesce(max(delivery_seq),0) FROM task_cycles WHERE task_id=?))`,
+				t.GroupID, seq, t.LastCycleDoneAt, t.ID).Scan(&current); err != nil {
+				return nil, nil, err
+			}
+			if !current {
+				return nil, nil, errf(409, "old_cycle_delivery", "上一轮的交付不能用于本轮，请提交本轮的新成果。")
+			}
 		}
 		if t.RejectedSeq > 0 && seq != t.DeliverySeq {
 			repeated, err := repeatsRejectedDelivery(tx, t.GroupID, t.RejectedSeq, seq)

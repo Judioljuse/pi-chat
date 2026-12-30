@@ -45,3 +45,17 @@ test('scoped context is data only. Full instructions fit or are omitted. No forw
   assert.match(bounded,/three/);
   assert.match(bounded,/Conflicting/);
 });
+
+test('owner resets drop room and reviewer resume IDs while preserving queued work', () => {
+  for (const active of [0,1]) {
+    const state={sessions:{'room:one:assignee':{id:'old'},'swarm:two:reviewer':{id:'prior'}},pending:['w1']};
+    let resets=0;
+    const stub={state,active,scope:'agent',log(){},saveState(){},newMain(){resets++},free:()=>false};
+    Listener.prototype.onEvent.call(stub,'reset_session','{}');
+    assert.deepEqual(state.sessions,{});
+    assert.deepEqual(state.pending,['w1']);
+    assert.equal(resets,active?0:1);
+    assert.equal(!!stub.resetPending,!!active);
+    assert.equal(stub.clearRoomSessionsAtIdle,!!active);
+  }
+});

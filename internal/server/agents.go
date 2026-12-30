@@ -565,6 +565,7 @@ func (s *Server) createRunToken(c *ctx) (any, error) {
 	}
 	commander := false
 	dispatchTaskID, dispatchRole := "", ""
+	requestedStart, requestedEnd := req.FromSeq, req.UntilSeq
 	if req.WakeID != "" {
 		var cmd int
 		var commandSeq int64
@@ -582,8 +583,19 @@ func (s *Server) createRunToken(c *ctx) (any, error) {
 		commander = cmd != 0
 	}
 	if dispatchTaskID != "" && commander {
-		// Server-verified task dispatch wake (assignee or reviewer) already checked authorized_by -> target.
-	} else if req.WakeID == "" || commander {
+		seq := req.UntilSeq
+		if req.ExecutionID == "" {
+			seq = 0
+		}
+		if !s.validDispatch(tx, req.GroupID, c.a.ID, dispatchTaskID, dispatchRole, req.ExecutionID, seq) {
+			// A simultaneous, newer human request can still qualify below
+			// via normal unread pickup, never via this obsolete wake.
+			dispatchTaskID, dispatchRole, commander = "", "", false
+			req.FromSeq, req.UntilSeq = requestedStart, requestedEnd
+			req.WakeID = ""
+		}
+	}
+	if dispatchTaskID == "" && (req.WakeID == "" || commander) {
 		// Inbox-discovered job (e.g. after a reconnect): commander if an unread
 		// mention/reply/dm of this agent was written by someone who can command it.
 		// v1.4.4: a retry whose wake has expired names its range instead: its first attempt already
@@ -598,7 +610,7 @@ func (s *Server) createRunToken(c *ctx) (any, error) {
 			JOIN messages m ON m.group_id=mn.group_id AND m.seq=mn.seq
 			WHERE mn.target_id=?1 AND mn.group_id=?2 AND `+inRange+` AND m.recalled_at IS NULL
 			AND ((m.author_id IS NOT NULL AND `+viaCommandsSQL("m")+` AND `+strings.ReplaceAll(strings.ReplaceAll(strings.ReplaceAll(canCommandSQL, "?1", "m.author_id"), "?2", "?1"), "?3", "?2")+`)
-			OR (m.author_id IS NULL AND json_extract(m.meta,'$.agentId')=?1 AND json_extract(m.meta,'$.commander')=1 AND m.authority_version=(SELECT handoff_note_seq FROM principals WHERE id=?1)))`,
+			OR (m.author_id IS NULL AND json_extract(m.meta,'$.agentId')=?1 AND json_extract(m.meta,'$.commander')=1 AND m.authority_version=(SELECT handoff_note_seq FROM principals WHERE id=?1))) ORDER BY mn.seq DESC`,
 			c.a.ID, req.GroupID, lo, hi, now()-24*time.Hour.Milliseconds())
 		if err != nil {
 			return nil, err
@@ -613,6 +625,13 @@ func (s *Server) createRunToken(c *ctx) (any, error) {
 			}
 			if pingPongStopAt(tx, req.GroupID, author, c.a.ID, seq) > 0 {
 				continue
+			}
+			if kind == "task_dispatch" {
+				id, role, current := s.dispatchAt(tx, req.GroupID, c.a.ID, req.ExecutionID, seq)
+				if !current {
+					continue
+				}
+				dispatchTaskID, dispatchRole = id, role
 			}
 			if kind != "swarm" || s.swarmCommand(tx, req.GroupID, seq, c.a.ID) {
 				commander = true
@@ -763,7 +782,11 @@ func (s *Server) reportRun(c *ctx) (any, error) {
 	}
 	s.finishRun(req.GroupID, c.a.ID)
 	if err == nil {
-		s.onRunFinishedForDispatch(c.a.ID, req.GroupID, c.a.DispatchTaskID, req.OK)
+		if req.ExecutionID != "" {
+			s.finishListenerDispatch(c.a.ID, req.GroupID, req.ExecutionID, req.OK)
+		} else {
+			s.onRunFinishedForDispatch(c.a.ID, req.GroupID, c.a.DispatchTaskID, req.OK)
+		}
 		s.failureAlerts(c.a.ID, req.GroupID, req.OK, req.Detail, req.ErrorCode)
 	}
 	return obj{}, err

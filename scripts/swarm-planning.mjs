@@ -264,6 +264,7 @@ console.log(JSON.stringify({event:'result', result:{conversation_id:'${randomUUI
   });
   const reply = (await messages(buyerDm)).find(m=>m.replyTo===ordinary.seq);
   assert.match(reply.text,/已派出 1 项任务，暂未确认接单/);
+  assert.match(reply.text,/StockCheck/);
   assert.doesNotMatch(reply.text,/已经接单|马上下单/);
   const assigned = (await call('GET','/groups/'+room+'/tasks?status=all')).tasks;
   assert.equal(assigned.length,1);

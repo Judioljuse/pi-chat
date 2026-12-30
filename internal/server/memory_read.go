@@ -121,8 +121,8 @@ func memoryRole(q querier, a *actor) (string, error) {
 	}
 	if a.ExecutionID != "" {
 		var review bool
-		if err := q.QueryRow(`SELECT EXISTS(SELECT 1 FROM run_task_briefs
-          WHERE agent_id=? AND execution_id=? AND group_id=? AND role='reviewer')`,
+		if err := q.QueryRow(`SELECT EXISTS(SELECT 1 FROM run_task_briefs b LEFT JOIN tasks t ON t.id=b.task_id
+          WHERE b.agent_id=? AND b.execution_id=? AND b.group_id=? AND (b.role='reviewer' OR coalesce(t.review_of,'')<>''))`,
 			a.ID, a.ExecutionID, a.RunLabel).Scan(&review); err != nil {
 			return "", err
 		}
@@ -254,6 +254,7 @@ func selectMemories(ms []memory, subject string, at int64) []memory {
 // Topic is an optional, explicit convention key. Different live values
 // for the same key are ambiguous. Never let recency resolve a contradiction.
 func consistentMemories(ms []memory) ([]memory, bool) {
+	at := now()
 	values := map[string]string{}
 	conflicts := map[string]bool{}
 	key := func(m memory) string {
@@ -264,7 +265,7 @@ func consistentMemories(ms []memory) ([]memory, bool) {
 	}
 	for _, m := range ms {
 		k := key(m)
-		if k == "" || m.State != "active" {
+		if k == "" || m.status(at) != "active" {
 			continue
 		}
 		if v, ok := values[k]; ok && v != m.Content {

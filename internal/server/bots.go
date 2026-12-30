@@ -8,9 +8,11 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -311,6 +313,12 @@ func (s *Server) toolDelegate(a *actor, args toolArgs) obj {
 	}
 	var t obj
 	var duplicate string
+	// Compare the original request, not the mutable assignee, title or
+	// status. A retry with a different reviewer or input is a conflict.
+	briefKey := fmt.Sprintf("%x", sha256.Sum256([]byte(mustJSON([]any{hid, task}))))
+	requirements := fmt.Sprintf("%x", sha256.Sum256([]byte(mustJSON([]any{
+		args.taskDependencies, text, taskReviewerArg(args), args.NotBefore, args.ParentTaskID, args.SourceSeq, args.Summary,
+	}))))
 	req := sendReq{Text: text, Mentions: []string{hid}, IgnoreNew: true}
 	req.saveDelegation = func(tx *sql.Tx, after *[]func(), seq int64) error {
 		if s.workspaceBot(tx, ws) != a.ID || !directBoss(tx, hid, a.ID) {
@@ -322,19 +330,26 @@ func (s *Server) toolDelegate(a *actor, args toolArgs) obj {
 		if a.TokenKind == "run" && a.ExecutionID != "" {
 			// Roll back the new post as well as its wake if a retry raced a
 			// successful delegation. Different briefs can share a worker.
-			err := tx.QueryRow(`SELECT t.id FROM run_effects e JOIN tasks t ON t.id=e.ref
+			var previous string
+			var same bool
+			err := tx.QueryRow(`SELECT t.id,coalesce(d.requirements=? AND t.assignee_id=?
+				AND t.status!='cancelled' AND m.recalled_at IS NULL,0)
+				FROM run_effects e JOIN tasks t ON t.id=e.ref JOIN task_assignments d ON d.task_id=t.id
 				JOIN messages m ON m.group_id=t.group_id AND m.seq=t.source_seq
 				WHERE e.agent_id=? AND e.execution_id=? AND e.kind='delegated'
-				AND t.group_id=? AND t.assignee_id=? AND m.body=? LIMIT 1`, a.ID, a.ExecutionID, ws, hid, text).Scan(&duplicate)
+				AND t.group_id=? AND d.brief_key=? LIMIT 1`, requirements, hid, a.ID, a.ExecutionID, ws, briefKey).Scan(&previous, &same)
 			if err == nil {
-				return swarmConflict()
+				if same {
+					duplicate = previous
+				}
+				return changedAssignment()
 			}
 			if err != sql.ErrNoRows {
 				return err
 			}
 			var started bool
-			if err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM swarm_intents i
-				WHERE i.lead_id=? AND i.execution=? AND (i.relay_seq>0 OR EXISTS(
+			if err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM run_effects WHERE agent_id=?1 AND execution_id=?2 AND kind='swarm') OR EXISTS(SELECT 1 FROM swarm_intents i
+				WHERE i.lead_id=?1 AND i.execution=?2 AND (i.relay_seq>0 OR EXISTS(
 				SELECT 1 FROM swarm_runs r WHERE r.lead_id=i.lead_id AND r.origin=i.group_id AND r.source_seq=i.source_seq)))`, a.ID, a.ExecutionID).Scan(&started); err != nil {
 				return err
 			}
@@ -356,7 +371,12 @@ func (s *Server) toolDelegate(a *actor, args toolArgs) obj {
 		if err != nil {
 			return err
 		}
-		if _, err = tx.Exec(`INSERT INTO task_assignments(task_id,limits,acceptance) VALUES(?,?,?)`, t["id"], strings.TrimSpace(args.Limits), strings.TrimSpace(args.Acceptance)); err != nil {
+		if _, err = tx.Exec(`INSERT INTO task_assignments(task_id,limits,acceptance,brief_key,requirements) VALUES(?,?,?,?,?)`, t["id"], strings.TrimSpace(args.Limits), strings.TrimSpace(args.Acceptance), briefKey, requirements); err != nil {
+			return err
+		}
+		// The @ above already wakes this worker. Reserve the card so the
+		// periodic queue cannot send a second wake before the first pickup.
+		if _, err = tx.Exec("UPDATE tasks SET dispatch_lease_run=?,dispatch_lease_until=? WHERE id=?", messageLease(seq), now()+dispatchLeaseMs, t["id"]); err != nil {
 			return err
 		}
 		return recordEffect(tx, a, "delegated", t["id"].(string))

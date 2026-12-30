@@ -394,6 +394,18 @@ func (s *Server) swarmStart(a *actor, req swarmRequest) (*swarmRun, error) {
 			if err != sql.ErrNoRows {
 				return err
 			}
+			// Don't send the same work down both routes if the model
+			// delegated it before deciding to open a plan.
+			if a.ExecutionID != "" {
+				var delegated bool
+				if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM run_effects WHERE agent_id=? AND execution_id=? AND kind='delegated')`,
+					a.ID, a.ExecutionID).Scan(&delegated); err != nil {
+					return err
+				}
+				if delegated {
+					return swarmConflict()
+				}
+			}
 			if handled, plan, err := s.resolveIntent(tx, after, a, &req); handled || err != nil {
 				r = plan
 				return err

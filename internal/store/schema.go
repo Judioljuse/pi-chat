@@ -1380,9 +1380,16 @@ CREATE INDEX ix_task_cycles_task ON task_cycles(task_id, cycle_no DESC);
 	// chat text or file content. Directions expire after seven days.
 	`
 ALTER TABLE task_deliverables ADD COLUMN bound_seq INTEGER NOT NULL DEFAULT 0;
+-- v1.23 kept the preceding cycle's delivery on low-risk open cards.
+-- Only detach exact copies already present in the immutable cycle history.
+UPDATE tasks SET delivery_seq=0, delivered_by=NULL, reviewed_by=NULL
+ WHERE cycle_count>0 AND delivery_seq>0 AND status IN ('todo','doing','blocked') AND
+ EXISTS(SELECT 1 FROM task_cycles c WHERE c.task_id=tasks.id AND c.cycle_no=tasks.cycle_count
+   AND c.delivery_seq=tasks.delivery_seq AND c.completed_at=tasks.last_cycle_done_at);
 CREATE TABLE task_assignments (
  task_id TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
- limits TEXT NOT NULL, acceptance TEXT NOT NULL
+ limits TEXT NOT NULL, acceptance TEXT NOT NULL,
+ brief_key TEXT NOT NULL, requirements TEXT NOT NULL
 ) STRICT, WITHOUT ROWID;
 CREATE TABLE run_task_briefs (
  agent_id TEXT NOT NULL, execution_id TEXT NOT NULL, group_id TEXT NOT NULL,

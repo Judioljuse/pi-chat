@@ -39,7 +39,7 @@ func TestWorkDelegateReceiptAndScope(t *testing.T) {
 	task := cards[0].(obj)
 	input["finish"] = true
 	receipt := first.ok("POST", intentPath, input)
-	if receipt["delegated"] != float64(1) || receipt["accepted"] != float64(0) || strings.Contains(mustJSON(receipt), l.ws) {
+	if receipt["delegated"] != float64(1) || receipt["accepted"] != float64(0) || strings.Contains(mustJSON(receipt), l.ws) || receipt["assignees"] != nil || receipt["pendingDecisions"] != nil {
 		t.Fatal(receipt)
 	}
 	w := planningRun(t, l.agents["A"], l.ws, task["sourceSeq"], "assigned-ordinary-first")
@@ -94,6 +94,17 @@ func TestWorkSwarmReviewAndInput(t *testing.T) {
 	if h["role"] != "reviewer" || !strings.Contains(mustJSON(h), old) {
 		t.Fatal(h)
 	}
+	file := func(h obj) obj {
+		return h["files"].(obj)[h["taskId"].(string)].([]any)[0].(obj)
+	}
+	if file(h)["receipt"] != "none" {
+		t.Fatal("false receipt")
+	}
+	l.receipt("C", "downloaded", []string{old}, nil)
+	_, withReceipt := review("review-receipt-first")
+	if file(withReceipt)["receipt"] != "downloaded" {
+		t.Fatal("missing reader's receipt")
+	}
 	path := "/tasks/" + h["taskId"].(string)
 	c.ok("PATCH", path, obj{"review": "reject", "scopeVersion": h["scopeVersion"], "note": "Missing expenses for day 3"})
 	aSeq := l.current().step("A").Task
@@ -111,7 +122,7 @@ func TestWorkSwarmReviewAndInput(t *testing.T) {
 		t.Fatal("old review reused", res.status)
 	}
 	again, rev := review("review-receipt-second")
-	if !strings.Contains(mustJSON(rev), next) || strings.Contains(mustJSON(rev), old) {
+	if file(rev)["receipt"] != "none" || !strings.Contains(mustJSON(rev), next) || strings.Contains(mustJSON(rev), old) {
 		t.Fatal(rev)
 	}
 	again.ok("PATCH", path, obj{"review": "pass", "scopeVersion": rev["scopeVersion"]})

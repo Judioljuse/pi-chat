@@ -518,7 +518,10 @@ func isClosedRecordPrereq(t *taskRow) bool {
 func (s *Server) taskDepsReady(q querier, t *taskRow) (bool, string, *taskRow) {
 	if t.ReviewOf != "" {
 		target, err := s.loadTask(q, t.ReviewOf)
-		if err != nil || target.Status == "cancelled" {
+		if err != nil || target.GroupID != t.GroupID || target.FreezeReason != "" {
+			return false, "upstream_unavailable", nil
+		}
+		if target.Status == "cancelled" {
 			return false, "upstream_cancelled", target
 		}
 		if target.DeliverySeq == 0 || target.ReviewedBy != "" {
@@ -528,7 +531,10 @@ func (s *Server) taskDepsReady(q querier, t *taskRow) (bool, string, *taskRow) {
 	}
 	if t.ReworkOf != "" {
 		target, err := s.loadTask(q, t.ReworkOf)
-		if err != nil || target.Status == "cancelled" {
+		if err != nil || target.GroupID != t.GroupID || target.FreezeReason != "" {
+			return false, "upstream_unavailable", nil
+		}
+		if target.Status == "cancelled" {
 			return false, "upstream_cancelled", target
 		}
 		if target.Status == "blocked" || target.RejectedSeq > 0 || target.Rounds > 0 {
@@ -541,8 +547,8 @@ func (s *Server) taskDepsReady(q querier, t *taskRow) (bool, string, *taskRow) {
 			continue
 		}
 		dep, err := s.loadTask(q, depID)
-		if err != nil {
-			continue
+		if err != nil || dep.FreezeReason != "" {
+			return false, "upstream_unavailable", nil
 		}
 		if dep.Status == "cancelled" {
 			return false, "upstream_cancelled", dep
@@ -566,7 +572,7 @@ func (s *Server) hasUnreadyDependency(q querier, t *taskRow) bool {
 }
 
 func taskDispatchDigest(t *taskRow, role string) string {
-	fields := []any{t.ID, role, t.Status, t.DeliverySeq, t.ReviewedBy, t.RejectedSeq, t.AssigneeID, t.ReviewerID, t.ScopeVersion, t.AuthorizedBy, t.NotBefore}
+	fields := []any{t.ID, role, t.Status, t.CycleCount, t.DeliverySeq, t.ReviewedBy, t.RejectedSeq, t.AssigneeID, t.ReviewerID, t.ScopeVersion, t.AuthorizedBy, t.NotBefore}
 	return fmt.Sprintf("%x", sha256.Sum256([]byte(mustJSON(fields))))[:16]
 }
 
@@ -829,7 +835,7 @@ func (s *Server) onRunFinishedForDispatch(agentID, gid, runTaskID string, ok boo
 	} else {
 		_, _ = s.db.W.Exec(`UPDATE tasks SET dispatch_lease_run='', dispatch_lease_until=0,
 			next_dispatch_at=CASE WHEN dispatch_attempts>0 AND dispatch_attempts<? AND next_dispatch_at<? THEN ? ELSE next_dispatch_at END
-			WHERE (assignee_id=? OR reviewer_id=?) AND dispatch_lease_until>0`, dispatchSoftCap, coolUntil, coolUntil, agentID, agentID)
+			WHERE group_id=? AND (assignee_id=? OR reviewer_id=?) AND dispatch_lease_run='pending' AND dispatch_lease_until>0`, dispatchSoftCap, coolUntil, coolUntil, gid, agentID, agentID)
 	}
 	if ok {
 		go s.dispatchHint(agentID)
@@ -980,8 +986,7 @@ func (s *Server) tryDispatchTask(agentID string, t *taskRow, role string) bool {
 	// Authority check: both assignee and reviewer wakes require an authorized_by that canCommand agentID.
 	// A supervisor who created/authorized a task for a direct report may also be woken as its reviewer.
 	commander := false
-	reviewerSelfAuthorized := role == "reviewer" && t.AuthorizedBy == agentID && t.AssigneeID != "" && t.AssigneeID != agentID && s.canCommand(s.db.R, agentID, t.AssigneeID, t.GroupID)
-	if t.AuthorizedBy == "" || (!s.canCommand(s.db.R, t.AuthorizedBy, agentID, t.GroupID) && !reviewerSelfAuthorized) {
+	if !s.taskCommand(s.db.R, t, agentID, role) {
 		if s.getDispatchMode() == "shadow" {
 			s.logShadow(t.ID, t.GroupID, agentID, role, "skip", "unauthorized", false)
 			return false
@@ -1025,11 +1030,36 @@ func (s *Server) tryDispatchTask(agentID string, t *taskRow, role string) bool {
 	digest := taskDispatchDigest(t, role)
 	var seq int64
 	err := s.tx(func(tx *sql.Tx, after *[]func()) error {
+		live, err := s.loadTask(tx, t.ID)
+		if err != nil {
+			return err
+		}
+		if !s.validAssignment(tx, live, agentID, role) || live.NextDispatchAt > tsNow || taskDispatchDigest(live, role) != digest {
+			return changedAssignment()
+		}
+		// An eligible supervisor can join after the delivery. Bind the
+		// reviewer and the new scope atomically with this dispatch. A failed
+		// lease claim rolls both back.
+		if role == "reviewer" && live.ReviewerID == "" {
+			if _, err := tx.Exec("UPDATE tasks SET reviewer_id=? WHERE id=?", agentID, live.ID); err != nil {
+				return err
+			}
+			if live, err = s.loadTask(tx, live.ID); err != nil {
+				return err
+			}
+			if err := logTaskEvent(tx, live, live.AuthorizedBy, "reviewer", agentID); err != nil {
+				return err
+			}
+			if err := s.emitTask(tx, after, live, false); err != nil {
+				return err
+			}
+			digest = taskDispatchDigest(live, role)
+		}
 		res, err := tx.Exec(`UPDATE tasks SET dispatch_lease_run=?, dispatch_lease_until=?, dispatch_attempts=dispatch_attempts+1, dispatch_total_count=dispatch_total_count+1, dispatch_digest=?, last_dispatched_at=?, next_dispatch_at=0
 			WHERE id=? AND dispatch_state='active' AND (dispatch_lease_until=0 OR dispatch_lease_until<?)
 			AND NOT EXISTS(SELECT 1 FROM swarm_links WHERE task_id=tasks.id)
 			AND scope_version=? AND status=? AND cycle_count=? AND freeze_reason=''`,
-			"pending", tsNow+dispatchLeaseMs, digest, tsNow, t.ID, tsNow, t.ScopeVersion, t.Status, t.CycleCount)
+			"pending", tsNow+dispatchLeaseMs, digest, tsNow, live.ID, tsNow, live.ScopeVersion, live.Status, live.CycleCount)
 		if err != nil {
 			return err
 		}
@@ -1052,6 +1082,10 @@ func (s *Server) tryDispatchTask(agentID string, t *taskRow, role string) bool {
 		text := s.t("📋 任务派发：%s", t.Title) + "\n" + body
 		meta := obj{"type": "task_dispatch", "taskId": t.ID, "role": role, "agentId": agentID, "reason": reason, "commander": commander}
 		seq, err = s.systemMessageFor(tx, after, t.GroupID, text, meta, agentID)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec("UPDATE tasks SET dispatch_lease_run=? WHERE id=?", messageLease(seq), t.ID)
 		return err
 	})
 	if err != nil || seq == 0 {

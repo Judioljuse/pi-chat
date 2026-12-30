@@ -3,6 +3,7 @@ package server
 import (
 	"database/sql"
 	"errors"
+	"slices"
 	"strings"
 )
 
@@ -28,6 +29,9 @@ func (s *Server) workContext(c *ctx) (any, error) {
 	}
 	out := obj{}
 	err := s.tx(func(tx *sql.Tx, _ *[]func()) error {
+		if err := currentActor(tx, a); err != nil {
+			return err
+		}
 		if _, err := s.role(tx, a, a.RunLabel); err != nil {
 			return err
 		}
@@ -92,21 +96,18 @@ func (s *Server) pickupTask(tx *sql.Tx, a *actor, x workTrigger) (*taskRow, stri
 		}
 		role = ""
 	case x.kind == "system" && x.event == "task_dispatch":
-		if id == "" {
-			return nil, "", nil
+		target, roleNow, current := s.dispatchAt(tx, a.RunLabel, a.ID, a.ExecutionID, x.seq)
+		if !current || id != "" && (target != id || roleNow != role) {
+			return nil, "", changedAssignment()
 		}
-		var same bool
-		if err := tx.QueryRow(`SELECT json_extract(meta,'$.taskId')=? AND json_extract(meta,'$.agentId')=?
-           FROM messages WHERE group_id=? AND seq=?`, id, a.ID, a.RunLabel, x.seq).Scan(&same); err != nil || !same {
-			return nil, "", err
-		}
+		id, role = target, roleNow
 	case x.kind == "text" && x.author != "" && x.author != a.ID && opsCommander(a):
 		// The post and the card are created atomically by delegate.
 		if !directBoss(tx, a.ID, x.author) || s.workspaceBot(tx, a.RunLabel) != x.author {
 			return nil, "", nil
 		}
-		err := tx.QueryRow(`SELECT id FROM live_tasks WHERE group_id=? AND source_seq=? AND assignee_id=? AND created_by=?
-           AND status NOT IN ('done','cancelled') ORDER BY created_at DESC LIMIT 1`, a.RunLabel, x.seq, a.ID, x.author).Scan(&id)
+		err := tx.QueryRow(`SELECT t.id FROM live_tasks t JOIN task_assignments ta ON ta.task_id=t.id
+            WHERE t.group_id=? AND t.source_seq=? AND t.created_by=? LIMIT 1`, a.RunLabel, x.seq, x.author).Scan(&id)
 		if err == sql.ErrNoRows {
 			return nil, "", nil
 		}
@@ -130,15 +131,26 @@ func (s *Server) pickupTask(tx *sql.Tx, a *actor, x workTrigger) (*taskRow, stri
 	switch {
 	case a.ID == t.AssigneeID && (role == "" || role == "assignee"):
 		role = "assignee"
-	case a.ID == t.ReviewerID && t.DeliveredBy != a.ID && t.DeliverySeq > 0 && (role == "" || role == "reviewer"):
+	case (a.ID == t.ReviewerID || role == "reviewer" && t.ReviewerID == "" && fallbackReviewerInGroup(tx, t) == a.ID) && t.DeliveredBy != a.ID && t.DeliverySeq > 0 && (role == "" || role == "reviewer"):
 		role = "reviewer"
 	case a.ID == t.CreatedBy && (role == "" || role == "supervisor"):
 		role = "supervisor"
 	default:
+		if x.kind == "text" || x.event == "task_dispatch" {
+			return nil, "", changedAssignment()
+		}
 		return nil, "", nil
 	}
 	if !opsCommander(a) && !(role == "reviewer" && a.isReviewerScope(t.ID)) {
 		return nil, "", nil
+	}
+	if x.kind == "text" || x.event == "task_dispatch" {
+		if err := checkDirections(tx, a); err != nil {
+			return nil, "", err
+		}
+		if err := claimAssignment(tx, a, t, x.seq, role, x.event == "task_dispatch"); err != nil {
+			return nil, "", err
+		}
 	}
 	return t, role, nil
 }
@@ -146,12 +158,13 @@ func (s *Server) pickupTask(tx *sql.Tx, a *actor, x workTrigger) (*taskRow, stri
 // Store only identity/version information. The file list on the task page
 // is historical and can span revisions. A worker must see the exact batch.
 type inputVersion struct {
-	Task   string `json:"taskId"`
-	Scope  int64  `json:"scopeVersion"`
-	Seq    int64  `json:"deliverySeq"`
-	Cycle  int    `json:"cycle"`
-	Status string `json:"status"`
-	Ready  bool   `json:"ready"`
+	Task     string `json:"taskId"`
+	Scope    int64  `json:"scopeVersion"`
+	Seq      int64  `json:"deliverySeq"`
+	Cycle    int    `json:"cycle"`
+	Status   string `json:"status"`
+	Ready    bool   `json:"ready"`
+	External bool   `json:"external,omitempty"`
 }
 
 func briefInputs(q querier, t *taskRow) ([]inputVersion, error) {
@@ -162,8 +175,9 @@ func briefInputs(q querier, t *taskRow) ([]inputVersion, error) {
 	rows, err := q.Query(`SELECT x.value,coalesce(p.scope_version,0),coalesce(p.delivery_seq,0),coalesce(p.cycle_count,0),
       coalesce(p.status,'missing'),coalesce(p.freeze_reason='' AND p.status='done' AND
         (p.delivery_seq=0 OR m.author_id=p.delivered_by) AND (p.independent_review=0 OR
-         (p.reviewed_by IS NOT NULL AND p.reviewed_by<>p.delivered_by)),0)
-      FROM json_each(?1) x LEFT JOIN live_tasks p ON p.id=x.value AND p.group_id=?2
+         (p.reviewed_by IS NOT NULL AND p.reviewed_by<>p.delivered_by)),0),
+      coalesce(p.group_id<>?2,0)
+      FROM json_each(?1) x LEFT JOIN live_tasks p ON p.id=x.value
       LEFT JOIN messages m ON m.group_id=p.group_id AND m.seq=p.delivery_seq AND m.recalled_at IS NULL
       ORDER BY x.key`, mustJSON(t.DependsOn), t.GroupID)
 	if err != nil {
@@ -172,7 +186,7 @@ func briefInputs(q querier, t *taskRow) ([]inputVersion, error) {
 	defer rows.Close()
 	for rows.Next() {
 		var v inputVersion
-		if err := rows.Scan(&v.Task, &v.Scope, &v.Seq, &v.Cycle, &v.Status, &v.Ready); err != nil {
+		if err := rows.Scan(&v.Task, &v.Scope, &v.Seq, &v.Cycle, &v.Status, &v.Ready, &v.External); err != nil {
 			return nil, err
 		}
 		inputs = append(inputs, v)
@@ -180,32 +194,37 @@ func briefInputs(q querier, t *taskRow) ([]inputVersion, error) {
 	return inputs, rows.Err()
 }
 
-func briefFiles(q querier, gid, id string, seq int64) ([]obj, error) {
+func briefFiles(q querier, gid, id string, seq int64, reader string) ([]obj, error) {
 	if seq <= 0 {
 		return nil, nil
 	}
 	// Files from other groups are not inferred from project links. Only
 	// same-room originals or an explicit, live forward are eligible.
-	rows, err := q.Query(`SELECT DISTINCT f.id,f.name FROM files f JOIN (
+	rows, err := q.Query(`SELECT DISTINCT f.id,f.name,f.version,
+        CASE WHEN rc.used_at>=m.created_at THEN 'used' WHEN rc.verified_at>=m.created_at THEN 'verified'
+             WHEN rc.downloaded_at>=m.created_at THEN 'downloaded' ELSE 'none' END
+      FROM files f JOIN (
         SELECT id AS fid FROM files WHERE group_id=?1 AND seq=?3
         UNION SELECT file_id FROM task_deliverables WHERE group_id=?1 AND task_id=?2 AND bound_seq=?3 AND cycle_no=0
       ) b ON b.fid=f.id
-      WHERE EXISTS (SELECT 1 FROM messages m WHERE m.group_id=?1 AND m.seq=?3 AND m.recalled_at IS NULL)
-      AND (f.group_id=?1 OR EXISTS(SELECT 1 FROM forwarded_files fw JOIN messages m ON m.group_id=fw.group_id AND m.seq=fw.seq
+      JOIN messages m ON m.group_id=?1 AND m.seq=?3 AND m.recalled_at IS NULL
+      LEFT JOIN file_receipts rc ON rc.file_id=f.id AND rc.group_id=?1 AND rc.principal_id=?4
+      WHERE (f.group_id=?1 OR EXISTS(SELECT 1 FROM forwarded_files fw JOIN messages m ON m.group_id=fw.group_id AND m.seq=fw.seq
            WHERE fw.file_id=f.id AND fw.group_id=?1 AND m.recalled_at IS NULL))
       AND (f.seq=0 OR EXISTS(SELECT 1 FROM messages m WHERE m.group_id=f.group_id AND m.seq=f.seq AND m.recalled_at IS NULL))
-      ORDER BY f.id LIMIT 21`, gid, id, seq)
+      ORDER BY f.id LIMIT 21`, gid, id, seq, reader)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var out []obj
 	for rows.Next() {
-		var fid, name string
-		if err := rows.Scan(&fid, &name); err != nil {
+		var fid, name, receipt string
+		var version int
+		if err := rows.Scan(&fid, &name, &version, &receipt); err != nil {
 			return nil, err
 		}
-		out = append(out, obj{"fileId": fid, "name": truncRunes(name, 96)})
+		out = append(out, obj{"fileId": fid, "name": truncRunes(name, 96), "version": version, "receipt": receipt})
 	}
 	return out, rows.Err()
 }
@@ -215,12 +234,57 @@ func (s *Server) handoff(tx *sql.Tx, a *actor, t *taskRow, role string) (obj, er
 	if err != nil {
 		return nil, err
 	}
+	// Pin full versions on the server even when the worker cannot see a
+	// linked workspace. Its content, identifiers and progress stay private.
+	visible := slices.Clone(inputs)
+	for i, in := range visible {
+		if in.External {
+			visible[i] = inputVersion{External: true, Status: "external"}
+		}
+	}
 	h := obj{"taskId": t.ID, "scopeVersion": t.ScopeVersion, "cycle": t.CycleCount + 1, "role": role, "goal": t.Goal, "title": t.Title,
 		"owner": t.AssigneeID, "reportTo": t.CreatedBy, "reviewer": t.ReviewerID, "independentReview": t.IndependentReview,
 		"status": t.Status, "risk": t.Risk, "progress": truncRunes(t.Progress, 240), "blockedBy": truncRunes(t.BlockedBy, 240),
-		"runningJob": t.HasRunningJob, "inputs": inputs, "deliverySeq": t.DeliverySeq}
+		"runningJob": t.HasRunningJob, "inputs": visible, "deliverySeq": t.DeliverySeq}
+	if t.ReviewOf != "" {
+		h["reviewOf"] = t.ReviewOf
+	}
+	if t.ReworkOf != "" {
+		h["reworkOf"] = t.ReworkOf
+	}
+	if t.NotBefore > now() {
+		h["notBefore"] = t.NotBefore
+	}
+	if t.FreezeReason != "" {
+		h["freezeReason"] = truncRunes(t.FreezeReason, 240)
+	}
+	if t.DecisionState == "open" {
+		h["waitingFor"] = "decision"
+	}
+	if t.DeliverySeq > 0 {
+		author, err := deliveryAuthor(tx, t.GroupID, t.DeliverySeq)
+		if err != nil || author != t.DeliveredBy {
+			h["missingDelivery"], h["hold"] = true, true
+		} else {
+			h["deliveredBy"] = author
+			if t.ReviewedBy != "" && t.ReviewedBy != author {
+				h["reviewedBy"] = t.ReviewedBy
+			}
+			if needsReview(t) && role == "assignee" {
+				h["hold"], h["waitingFor"] = true, "review"
+			}
+		}
+	}
 	if t.FreezeReason != "" || t.DecisionState == "open" || t.Status == "done" || t.Status == "cancelled" || t.NotBefore > now() {
 		h["hold"] = true
+	}
+	if t.SwarmID == "" && len(inputs) > 0 {
+		if ready, reason, _ := s.taskDepsReady(tx, t); !ready {
+			h["hold"], h["waitingFor"] = true, reason
+		}
+	}
+	if t.HasRunningJob {
+		h["checkJobFirst"] = true
 	}
 	if t.SwarmID != "" {
 		r, v, err := swarmTask(tx, t.ID)
@@ -249,7 +313,7 @@ func (s *Server) handoff(tx *sql.Tx, a *actor, t *taskRow, role string) (obj, er
 					h["readFullSource"] = true
 				}
 			} else if err == sql.ErrNoRows {
-				h["missingSource"] = true
+				h["missingSource"], h["hold"] = true, true
 			} else {
 				return nil, err
 			}
@@ -273,7 +337,7 @@ func (s *Server) handoff(tx *sql.Tx, a *actor, t *taskRow, role string) (obj, er
 			h["moreFiles"] = true
 			return nil
 		}
-		list, err := briefFiles(tx, t.GroupID, id, seq)
+		list, err := briefFiles(tx, t.GroupID, id, seq, a.ID)
 		if err != nil {
 			return err
 		}
@@ -290,8 +354,8 @@ func (s *Server) handoff(tx *sql.Tx, a *actor, t *taskRow, role string) (obj, er
 	if err := add(t.ID, t.DeliverySeq); err != nil {
 		return nil, err
 	}
-	for _, in := range inputs {
-		if in.Ready || in.Task == t.ReviewOf {
+	for _, in := range visible {
+		if !in.External && (in.Ready || in.Task == t.ReviewOf || in.Task == t.ReworkOf) {
 			if err := add(in.Task, in.Seq); err != nil {
 				return nil, err
 			}
@@ -323,6 +387,15 @@ func checkBrief(q querier, a *actor, t *taskRow) error {
 	live, err := briefInputs(q, t)
 	if err != nil {
 		return err
+	}
+	if t.SourceSeq.Valid && t.SwarmID == "" {
+		var intact bool
+		if err := q.QueryRow(`SELECT EXISTS(SELECT 1 FROM messages WHERE group_id=? AND seq=? AND recalled_at IS NULL)`, t.GroupID, t.SourceSeq.Int64).Scan(&intact); err != nil {
+			return err
+		}
+		if !intact {
+			return changedAssignment()
+		}
 	}
 	if scope != t.ScopeVersion || cycle != t.CycleCount || strings.TrimSpace(inputs) != mustJSON(live) {
 		return errf(409, "stale_handoff", "任务、轮次或前置交付有变化，请先核对最新版本再继续。")

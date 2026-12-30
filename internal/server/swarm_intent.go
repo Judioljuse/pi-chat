@@ -143,18 +143,8 @@ func (s *Server) updateIntent(a *actor, in planRequest) (obj, error) {
 			}
 		}
 		if in.Finish && id == "" {
-			// Only report counts. A private workspace may contain names and
-			// materials the user did not share with the origin group.
-			var assigned, accepted int
-			if err := tx.QueryRow(`SELECT count(*),coalesce(sum(EXISTS(SELECT 1 FROM task_events te
-				WHERE te.task_id=t.id AND te.actor_id=t.assignee_id AND te.kind='status' AND te.status='doing')),0)
-				FROM run_effects e JOIN live_tasks t ON t.id=e.ref JOIN messages m ON m.group_id=t.group_id AND m.seq=t.source_seq
-				WHERE e.agent_id=? AND e.execution_id=? AND e.kind='delegated' AND t.created_by=e.agent_id
-				AND t.status!='cancelled' AND t.assignee_id IS NOT NULL AND m.recalled_at IS NULL`, a.ID, a.ExecutionID).Scan(&assigned, &accepted); err != nil {
+			if err := ordinaryReceipt(tx, a, result); err != nil {
 				return err
-			}
-			if assigned > 0 {
-				result["delegated"], result["accepted"] = assigned, accepted
 			}
 		}
 		// Routine decisions (including simple answers) do not generate board events.
@@ -172,7 +162,7 @@ func sourceInTurn(q querier, a *actor, seq int64) bool {
 	var ok bool
 	return q.QueryRow(`SELECT EXISTS(SELECT 1 FROM run_directions x
 	 JOIN messages m ON m.group_id=x.group_id AND m.seq=?4 AND m.recalled_at IS NULL
-	 WHERE x.agent_id=?1 AND x.execution_id=?2 AND x.group_id=?3 AND x.through_seq>=?4
+	 WHERE x.agent_id=?1 AND x.execution_id=?2 AND x.group_id=?3 AND x.through_seq>=?4 AND x.work_seq IN (0,?4)
 	 AND m.created_at>=?5 AND NOT EXISTS(SELECT 1 FROM direct_requests d WHERE d.agent_id=x.agent_id
 	  AND d.group_id=x.group_id AND d.seq>?4 AND d.seq<=x.through_seq))`, a.ID, a.ExecutionID, a.RunLabel, seq, now()-(24*time.Hour).Milliseconds()).Scan(&ok) == nil && ok
 }

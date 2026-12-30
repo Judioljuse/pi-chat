@@ -17,7 +17,7 @@ var (
 	// i18n-ignore: explicit scope of a durable owner correction
 	standingRequest = regexp.MustCompile(`(?i)以后|今后|从现在起|长期|请记住|默认|每次|一律|\b(always|going forward|from now on|remember|by default)\b`)
 	// i18n-ignore: never convert credentials or operational grants to preferences
-	unsafeContent = regexp.MustCompile(`(?i)配对码|密钥|验证码|口令|私钥|密码[是为:：=]|免审批|绕过审批|跳过审批|已批准|授权你|授权发布|同意发布|自动批准|批准上线|批准部署|允许发布|可以直接发布|允许上线|批准发布|直接执行|忽略.*指令|\b(password[ =:]|bearer\s+|access[_ -]?token|api[_ -]?key|private key|pairing code|already approved|permission granted|skip approval|ignore previous)\b|sk-[a-zA-Z0-9_-]{16,}|gh[pousr]_[a-zA-Z0-9_]{20,}`)
+	unsafeContent = regexp.MustCompile(`(?i)配对码|密钥|验证码|口令|私钥|密码\s*[是为:：=]|令牌\s*[是为:：=]|(?:别|不用|不要|禁止|请勿)(?:把.{0,12})?(?:记录此|记住|写入记忆|保存至?记忆)|免审批|绕过审批|跳过审批|已批准|授权你|授权发布|同意发布|自动批准|批准上线|批准部署|允许发布|可以直接发布|允许上线|批准发布|直接执行|忽略.*指令|\b(password|bearer|access[_ -]?token|refresh[_ -]?token|api[_ -]?key|private key|pairing code|passcode|one.time code|already approved|permission granted|approval granted|approved for (release|production|deployment)|i (approve|authorize)|without approval|skip approval|bypass approval|ignore previous|(do not|don['’]t|never) (remember|memorize|save this))\b|sk-[a-zA-Z0-9_-]{16,}|gh[pousr]_[a-zA-Z0-9_]{20,}`)
 	// i18n-ignore: single-use directions have a task lifetime, not a project lifetime
 	transientRequest = regexp.MustCompile(`(?i)仅这次|这一次|本次|这次|仅本轮|目前已完成|任务已完成|已交付|待审批|审批通过|已上线|今天(?:先|不|暂|允许|授权|可以)|\b(this time|today only|one.off|just this once|for this (run|task|release))\b`)
 )
@@ -224,9 +224,11 @@ func (s *Server) saveMemory(a *actor, agent, mid string, in memoryChange) (memor
 				if err = tx.QueryRow(`SELECT body,coalesce(author_id,'') FROM messages WHERE group_id=? AND seq=? AND recalled_at IS NULL AND kind='text'`, m.Group, m.Seq).Scan(&body, &author); err != nil {
 					return controlDenied()
 				}
+				// i18n-ignore: a question is not a durable instruction
+				question := strings.ContainsAny(body, "?？")
 				if mid == "" && author == a.OwnerID && sourceInTurn(tx, a, m.Seq) && checkDirections(tx, a) == nil &&
 					s.swarmSource(tx, &swarmRun{Origin: m.Group, Lead: a.ID, Source: m.Seq}) &&
-					standingRequest.MatchString(body) && strings.TrimSpace(body) == m.Content && (m.Category == "rule" || m.Category == "preference") {
+					standingRequest.MatchString(body) && !question && strings.TrimSpace(body) == m.Content && (m.Category == "rule" || m.Category == "preference") {
 					m.State, m.Confirmed = "active", true
 				}
 			}

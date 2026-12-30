@@ -46,7 +46,7 @@ func TestPrivateWorkReplay(t *testing.T) {
 		}
 		name := path.Base(h.Name)
 		switch name {
-		case "principals.json", "groups.json", "members.json", "bot_helpers.json", "tasks_full_nested.json", "task_linked_messages.json", "task_events.json", "decisions.json", "jobs.json", "swarm_runs.json", "swarm_links.json":
+		case "principals.json", "groups.json", "members.json", "bot_helpers.json", "tasks_full_nested.json", "task_linked_messages.json", "task_events.json", "decisions.json", "jobs.json", "swarm_runs.json", "swarm_links.json", "direct_requests.json":
 		default:
 			continue
 		}
@@ -60,7 +60,7 @@ func TestPrivateWorkReplay(t *testing.T) {
 		data[name] = rows
 	}
 	tasks := data["tasks_full_nested.json"]
-	if len(tasks) == 0 || len(data) < 11 {
+	if len(tasks) == 0 || len(data) < 11 || data["task_events.json"] == nil {
 		t.Fatal("missing all/ JSON tables")
 	}
 	e := newEnv(t)
@@ -203,12 +203,15 @@ func TestPrivateWorkReplay(t *testing.T) {
 			if err != nil && err != sql.ErrNoRows {
 				t.Fatal("lookup")
 			}
+			if dep.External && (dep.Task != "" || dep.Scope != 0 || dep.Status != "external") {
+				t.Fatalf("exposed private predecessor at row %d", i)
+			}
 			if group != card.GroupID && (dep.Seq != 0 || dep.Ready) {
 				t.Fatalf("invalid upstream at row %d", i)
 			}
 			counters["dependencies"]++
 		}
-		if err := checkBrief(tx, a, card); err != nil {
+		if err := checkBrief(tx, a, card); (err != nil) != (h["missingSource"] == true) {
 			t.Fatalf("receipt mismatch at row %d", i)
 		}
 		counters["handoffs"]++
@@ -219,6 +222,43 @@ func TestPrivateWorkReplay(t *testing.T) {
 			if text, _ := v["detail"].(string); lessonFor(text) != nil {
 				counters["checklist_matches"]++
 			}
+		}
+	}
+	// A separate counterfactual opt-in window in the same rollback.
+	// A matching phrase by itself never promotes a lesson. Preserve
+	// only direct requests whose source and membership are in the export.
+	for _, d := range data["direct_requests.json"] {
+		exec(`INSERT INTO direct_requests(group_id,seq,agent_id,created_at,owner_direction)
+        SELECT ?1,?2,?3,?4,?5 WHERE EXISTS(SELECT 1 FROM messages m JOIN members b ON b.group_id=m.group_id
+          WHERE m.group_id=?1 AND m.seq=?2 AND b.principal_id=?3 AND m.recalled_at IS NULL)`,
+			d["group_id"], d["seq"], d["agent_id"], d["created_at"], d["owner_direction"])
+	}
+	var since, at int64
+	if err := tx.QueryRow("SELECT coalesce(min(at),0),coalesce(max(at),0) FROM task_events").Scan(&since, &at); err != nil {
+		t.Fatal("invalid historical timeline")
+	}
+	agents, err := scanStrings(tx.Query("SELECT id FROM principals WHERE kind='agent'"))
+	if err != nil {
+		t.Fatal("agent list")
+	}
+	for _, agent := range agents {
+		if err := e.s.collectLessons(tx, agent, memoryPolicy{Read: true, Extract: true, extractSince: since}, at); err != nil {
+			t.Fatalf("lesson replay (%T)", err)
+		}
+	}
+	stats, err := readMemories(tx, "WHERE m.source='agent'")
+	if err != nil {
+		t.Fatal("replay evidence")
+	}
+	for _, m := range stats {
+		if m.Group == "" || m.Shared || m.Confirmed || m.Source != "agent" || m.status(at) == "active" && (m.Proofs < 2 || m.LessonKey == "") {
+			t.Fatal("a draft bypassed its evidence or scope")
+		}
+		if m.LessonKey != "" {
+			counters["checks_"+m.status(at)]++
+			counters["verified_proofs"] += m.Proofs
+		} else {
+			counters["draft_preferences"]++
 		}
 	}
 	if err := tx.QueryRow("SELECT count(*) FROM wakes").Scan(&wakeCount); err != nil || wakeCount != 0 {

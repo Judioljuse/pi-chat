@@ -217,13 +217,13 @@ func (s *Server) builtinToolDefs(a *actor) []obj {
 		{"name": "memory_write", "title": s.ta(a, "记下一条长期记忆"),
 			"description": s.ta(a, "只记适用本群的长期经验，不存审批、凭据或任务状态。注明来源和主题。转述先作候选，用户明确的长期规则请逐字引用并附 sourceSeq。"),
 			"inputSchema": obj{"type": "object", "properties": obj{
-				"category": obj{"type":"string","enum":[]string{"preference","rule","lesson","handoff"}},
-                "topic": obj{"type":"string","maxLength":80},
-                "taskId": obj{"type":"string"},
-                "sourceSeq": obj{"type":"integer","minimum":1},
-                "expiresAt": obj{"type":"integer","minimum":1},
-                "replacesId": obj{"type":"string"},
-                "content": obj{"type": "string", "minLength": 1, "maxLength": maxMemoryChars, "description": s.ta(a, "要记住的内容，一条一件事")}},
+				"category":   obj{"type": "string", "enum": []string{"preference", "rule", "lesson", "handoff"}},
+				"topic":      obj{"type": "string", "maxLength": 80},
+				"taskId":     obj{"type": "string"},
+				"sourceSeq":  obj{"type": "integer", "minimum": 1},
+				"expiresAt":  obj{"type": "integer", "minimum": 1},
+				"replacesId": obj{"type": "string"},
+				"content":    obj{"type": "string", "minLength": 1, "maxLength": maxMemoryChars, "description": s.ta(a, "要记住的内容，一条一件事")}},
 				"required": []string{"content"}, "additionalProperties": false},
 			"annotations": obj{"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false}},
 		{"name": "memory_list", "title": s.ta(a, "查看长期记忆"),
@@ -245,8 +245,8 @@ func (s *Server) builtinToolDefs(a *actor) []obj {
 				"reviewOf":          obj{"type": "string", "description": s.ta(a, "审核时填已交付的原任务 ID，自动加入前置任务。")},
 				"reworkOf":          obj{"type": "string", "description": s.ta(a, "返工时填已交付的审核任务 ID，自动加入原任务和审核任务。")},
 				"helper":            obj{"type": "string", "description": s.ta(a, "手下的昵称或 id")},
-				"acceptance": obj{"type":"string","maxLength":600,"description":s.ta(a,"验收条件和应交付的证据")},
-				"limits": obj{"type":"string","maxLength":600,"description":s.ta(a,"本次分工范围和禁止操作")},
+				"acceptance":        obj{"type": "string", "maxLength": 600, "description": s.ta(a, "验收条件和应交付的证据")},
+				"limits":            obj{"type": "string", "maxLength": 600, "description": s.ta(a, "本次分工范围和禁止操作")},
 				"task":              obj{"type": "string", "minLength": 1, "maxLength": 8000, "description": s.ta(a, "第一句用日常用语写要交付什么和用途。后面再写验收标准、文件和背景，下属看不到原对话。")},
 				"sourceGroupId":     obj{"type": "string", "description": s.ta(a, "来源消息所在群，跨群时使用本轮指令所在群")},
 				"sourceSeq":         obj{"type": "integer", "description": s.ta(a, "这件事来自原来群里哪条消息的 #序号")},
@@ -492,8 +492,8 @@ type toolArgs struct {
 	Limit          flexInt `json:"limit"`
 	ExceptionsOnly bool    `json:"exceptionsOnly"`
 	// task_list / task_add / task_update
-	Acceptance string `json:"acceptance"`
-	Limits string `json:"limits"`
+	Acceptance        string  `json:"acceptance"`
+	Limits            string  `json:"limits"`
 	Goal              *string `json:"goal"`
 	IndependentReview *bool   `json:"independentReview"`
 	ReviewerID        *string `json:"reviewerId"`
@@ -520,36 +520,36 @@ type toolArgs struct {
 	To        string         `json:"to"`
 	Refs      []flexInt      `json:"refs"`
 	// memory_* / delegate / send_message (v0.7.0)
-	MemoryCategory string `json:"category"`
-	MemoryTopic string `json:"topic"`
-	MemoryExpiry *int64 `json:"expiresAt"`
-	MemoryReplaces string `json:"replacesId"`
-	Content   string          `json:"content"`
-	MemoryID  string          `json:"memoryId"`
-	Helper    string          `json:"helper"`
-	Hours     flexInt         `json:"hours"`   // team_report
-	Risk      string          `json:"risk"`    // v0.9.5 task_add / task_update / delegate
-	Review    string          `json:"review"`  // task_update: pass | reject
-	Changes   []settingChange `json:"changes"` // ask_decision (v0.9.6)
-	Task      string          `json:"task"`
-	Text      string          `json:"text"`
-	ReplyTo   flexInt         `json:"replyTo"`
-	Covers    []int64         `json:"covers"`
-	Response  string          `json:"response"`
-	BlockedBy    *string         `json:"blockedBy"`
-	BlockerKind  *string         `json:"blockerKind"`
-	CancelReason *string         `json:"cancelReason"`
-	SupersededBy *string         `json:"supersededBy"`
-	NotBefore    json.RawMessage `json:"notBefore"`
-	Recurrence   *string         `json:"recurrence"`
-	CycleDone    bool               `json:"cycleDone"`
-	NextAt       json.RawMessage    `json:"nextAt"`
-	Deliverables []deliverableInput `json:"deliverables"`
-	ParentTaskID string          `json:"parentTaskId"`
-	ApprovalKind string          `json:"approvalKind"`
-	Progress     *string         `json:"progress"` // task_update (v1.3.0)
-	Summary   *string         `json:"summary"`  // task_add / task_update (v1.21.0)
-	Urgent    bool            `json:"urgent"`   // ask_decision (v1.3.0)
+	MemoryCategory string             `json:"category"`
+	MemoryTopic    string             `json:"topic"`
+	MemoryExpiry   *int64             `json:"expiresAt"`
+	MemoryReplaces string             `json:"replacesId"`
+	Content        string             `json:"content"`
+	MemoryID       string             `json:"memoryId"`
+	Helper         string             `json:"helper"`
+	Hours          flexInt            `json:"hours"`   // team_report
+	Risk           string             `json:"risk"`    // v0.9.5 task_add / task_update / delegate
+	Review         string             `json:"review"`  // task_update: pass | reject
+	Changes        []settingChange    `json:"changes"` // ask_decision (v0.9.6)
+	Task           string             `json:"task"`
+	Text           string             `json:"text"`
+	ReplyTo        flexInt            `json:"replyTo"`
+	Covers         []int64            `json:"covers"`
+	Response       string             `json:"response"`
+	BlockedBy      *string            `json:"blockedBy"`
+	BlockerKind    *string            `json:"blockerKind"`
+	CancelReason   *string            `json:"cancelReason"`
+	SupersededBy   *string            `json:"supersededBy"`
+	NotBefore      json.RawMessage    `json:"notBefore"`
+	Recurrence     *string            `json:"recurrence"`
+	CycleDone      bool               `json:"cycleDone"`
+	NextAt         json.RawMessage    `json:"nextAt"`
+	Deliverables   []deliverableInput `json:"deliverables"`
+	ParentTaskID   string             `json:"parentTaskId"`
+	ApprovalKind   string             `json:"approvalKind"`
+	Progress       *string            `json:"progress"` // task_update (v1.3.0)
+	Summary        *string            `json:"summary"`  // task_add / task_update (v1.21.0)
+	Urgent         bool               `json:"urgent"`   // ask_decision (v1.3.0)
 	// forward_messages (v1.5.0)
 	FromGroupID string    `json:"fromGroupId"`
 	Seqs        []flexInt `json:"seqs"`

@@ -688,6 +688,21 @@ func (s *Server) updateTaskUsing(a *actor, id string, p taskPatch, transact func
 			if err := checkBrief(tx, a, t); err != nil {
 				return err
 			}
+			// A direct @ can arrive before the inputs or start time. The
+			// handoff remains readable, but it cannot be used as permission
+			// to proceed while work is explicitly on hold.
+			if a.TokenKind == "run" && a.ExecutionID != "" && run == nil {
+				var bound bool
+				if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM run_task_briefs
+				 WHERE agent_id=? AND group_id=? AND execution_id=? AND task_id=?)`,
+					a.ID, t.GroupID, a.ExecutionID, t.ID).Scan(&bound); err != nil {
+					return err
+				}
+				if bound && (t.NotBefore > now() || t.FreezeReason != "" || t.DecisionState == "open" ||
+					t.Status == "done" || t.Status == "cancelled" || s.hasUnreadyDependency(tx, t)) {
+					return errf(409, "work_on_hold", "任务正在等待前置条件、审批或已结束，请先核对当前任务。")
+				}
+			}
 			if err := checkDirections(tx, a); err != nil {
 				return err
 			}
@@ -777,7 +792,12 @@ func (s *Server) updateTaskUsing(a *actor, id string, p taskPatch, transact func
 		if p.NotBefore != nil {
 			effectiveNotBefore = *p.NotBefore
 		}
-		if a.isAgent() && effectiveNotBefore > now() && (p.DeliverySeq != nil || (p.Status != nil && *p.Status == "done")) {
+		if p.CycleDone {
+			// A future notBefore supplied with cycleDone is for the next
+			// cycle. It cannot start the current cycle early.
+			effectiveNotBefore = t.NotBefore
+		}
+		if a.isAgent() && effectiveNotBefore > now() && (p.CycleDone || p.DeliverySeq != nil || (p.Status != nil && *p.Status == "done")) {
 			return errf(409, "not_before", "任务尚未到最早执行时间（notBefore），请到点后再推进")
 		}
 		// v0.9.5: a boss reviews (passes or sends back) its direct report's task.
@@ -816,6 +836,12 @@ func (s *Server) updateTaskUsing(a *actor, id string, p taskPatch, transact func
 			cycleRule = t.Recurrence
 		}
 		if p.CycleDone {
+			if t.Status == "done" || t.Status == "cancelled" || t.HasRunningJob || t.DecisionState == "open" || p.Review != "" || run != nil {
+				return changedAssignment()
+			}
+			if err := s.watchApprovalChange(tx, after, t); err != nil {
+				return err
+			}
 			if p.Status != nil && (*p.Status == "done" || *p.Status == "cancelled" || *p.Status == "blocked") {
 				return badRequest("标记本轮完成（cycleDone）时不要同时设为 done、cancelled 或 blocked")
 			}
@@ -1065,16 +1091,19 @@ func (s *Server) updateTaskUsing(a *actor, id string, p taskPatch, transact func
 				} else {
 					cycleDelivSeq = t.DeliverySeq
 				}
-				if t.IndependentReview || t.ReviewerID != "" || t.Risk == "high" {
-					if _, err := tx.Exec(`UPDATE tasks SET recurrence=?, status='todo', done_at=NULL, blocked_by='', block_count=0, blocker_kind='', blocked_at=0, not_before=?, cycle_count=cycle_count+1, last_cycle_done_at=?, dispatch_state='active', dispatch_attempts=0, dispatch_total_count=0, dispatch_lease_run='', dispatch_lease_until=0, next_dispatch_at=0, last_active_at=?, delivery_seq=0, delivered_by=NULL, reviewed_by=NULL, updated_by=?, updated_at=? WHERE id=?`,
-						cycleRule, cycleNextAt, tsNow, tsNow, a.ID, tsNow, id); err != nil {
-						return err
-					}
-				} else {
-					if _, err := tx.Exec(`UPDATE tasks SET recurrence=?, status='todo', done_at=NULL, blocked_by='', block_count=0, blocker_kind='', blocked_at=0, not_before=?, cycle_count=cycle_count+1, last_cycle_done_at=?, dispatch_state='active', dispatch_attempts=0, dispatch_total_count=0, dispatch_lease_run='', dispatch_lease_until=0, next_dispatch_at=0, last_active_at=?, updated_by=?, updated_at=? WHERE id=?`,
-						cycleRule, cycleNextAt, tsNow, tsNow, a.ID, tsNow, id); err != nil {
-						return err
-					}
+				// Keep the receipt in task_cycles only. Even a no-change round
+				// advances scope and invalidates authorizations from the last one.
+				if _, err := tx.Exec(`UPDATE tasks SET recurrence=?, status='todo', done_at=NULL, blocked_by='', block_count=0,
+					blocker_kind='', blocked_at=0, not_before=?, cycle_count=cycle_count+1, last_cycle_done_at=?,
+					dispatch_state='active', dispatch_attempts=0, dispatch_total_count=0, dispatch_lease_run='', dispatch_lease_until=0,
+					next_dispatch_at=0, last_active_at=?, delivery_seq=0, delivered_by=NULL, reviewed_by=NULL,
+					rejected_seq=0, review_rounds=0, scope_version=scope_version+1, updated_by=?, updated_at=? WHERE id=?`,
+					cycleRule, cycleNextAt, tsNow, tsNow, a.ID, tsNow, id); err != nil {
+					return err
+				}
+				if _, err := tx.Exec(`UPDATE decisions SET task_approval=NULL, status=CASE WHEN status='open' THEN 'canceled' ELSE status END
+					WHERE task_id=? AND task_approval IS NOT NULL`, id); err != nil {
+					return err
 				}
 			}
 			// Manual "run now" (clearing a future notBefore) re-activates dispatch for the assignee.
