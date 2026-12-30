@@ -2,6 +2,38 @@
 
 **English** · [简体中文](CHANGELOG.md)
 
+## v1.21.0
+
+**Read tasks and decisions in plain language at a glance, and run scoped, incremental task cleanup over direct HTTP with 4-way concurrency instead of stalling on slow CLI timeouts.**
+
+Upgrade the server first, then update listeners on each machine. Older listeners continue to use serial CLI invocations until updated.
+
+### Dual-track task summaries and decision readability guards
+
+- **Dedicated human summary field**: Schema version 59 adds `tasks.human_summary` (API/MCP field `summary`), separating 1–2 plain-language sentences for the owner from technical handoff details kept in `progress` and `note`.
+- **Source-level summary guard**: On agent calls to `task_add`, `task_update`, and `delegate`, the server rejects `summary` values that contain only task IDs, URLs/paths, or dense engineering jargon (commit hashes, source file paths, test counts, env flags), instructing agents to keep technical evidence in `progress` or `note`.
+- **Focused one-question decision cards**: On agent `ask_decision` calls, the server rejects long multi-question walls (`①②③` / `1)2)3)`), >360-character jargon dumps, and blanket “approve all” omnibus options bundling multiple independent items, guiding agents to split decisions and link technical evidence via `refs`.
+- **Plain-language-first UI**: Overview, task rows, and goal details prioritize `reading.progress → task.summary → progress` and surface the plain summary, background, and next action directly in the top detail card instead of burying them under collapsed sections.
+
+### Scoped incremental cleanup and stable digests
+
+- **Scope picker with live counts**: `GET /task-history/tidy` now reports `count`, `openCount`, `pendingOpenCount`, and `pendingCount`. The Organize Tasks dialog defaults to **Open & needs summary** (`pending-open`), skipping completed archives while still allowing **All open tasks**, **All needing updates (incl. done)**, or **Re-run all tasks**.
+- **Alarms no longer invalidate summaries**: `taskDigest` excludes volatile `nextCheckAt` and `blockCount`, so routine `wake_me` reminders no longer force re-summarization of unchanged tasks.
+
+### Direct HTTP routing, 4-way concurrency, and adaptive recovery
+
+- **Direct Anthropic Messages API for Claude agents**: When `ANTHROPIC_AUTH_TOKEN` or `ANTHROPIC_API_KEY` is configured in the agent environment or Claude settings, cleanup calls `<base>/v1/messages` directly (supporting `/v1` bases and `opus`/`sonnet`/`haiku` alias resolution), eliminating repeated `claude -p` cold starts and coding system prompts. Agents without an API key (or with `PICHAT_TIDY_CLAUDE_CLI=1`) fall back cleanly to the tool-free CLI path.
+- **Extended thinking disabled for cleanup**: Anthropic-compatible cleanup calls send `thinking: { type: "disabled" }` and `max_tokens: 8192` so default-reasoning models do not exhaust their token budget in hidden thinking blocks and return empty text. If a gateway rejects `thinking` with HTTP 400/422, the listener retries once without that field on the same endpoint and model.
+- **Multi-lease concurrent pool and adaptive batch shrinking**: `task_tidy_items` tracks per-batch `lease` and `expires`, allowing up to 4 concurrent claims (`?concurrent=1`). Recoverable timeouts or malformed JSON on multi-item batches requeue the items and return `shrink: true` so the listener halves batch size (`4 → 2 → 1`) rather than pausing the entire job; isolated single-item failures skip cleanly instead of halting remaining tasks.
+- **Dedicated daily cleanup quota**: Listeners track cleanup calls separately under `tidyDaily` (cap 2,000/day) so bulk cleanup never consumes the normal chat/work `DAILY_CAP` (200/day).
+- **Clear separation between plain text and verbatim quotes**: Updated Chinese and English cleanup prompts clearly separate plain-language display fields from verbatim `*Quote` verification fields using domain-neutral examples.
+
+### Upgrade and validation
+
+- Back up the data directory and install v1.21.0 under **Admin → Version and updates**. Schema version 59 runs automatically while preserving all messages, tasks, and existing personal summaries.
+- Update listeners on every machine after upgrading the server. If an older paused cleanup job exists, discard it and start a fresh run using the default **Open & needs summary** scope.
+- Verified with full Go test suite (`go vet ./...`, `go test ./...`), `-race` checks on `internal/store` and task/history/decision server suites, 217 Linux and 214 macOS listener tests, 223 frontend tests + `tsc`/`vite build`, 4 two-level Swarm integration scenarios, and an isolated real-model benchmark against `deepseek-v4.1-flash` on 63 real tasks (23 open + 40 done): 23/23 open tasks finished in 10.0–12.5 s (0 CLI spawns, 0 failures, 0 chat quota used) and incremental 1-task updates finished in 2.4–2.7 s.
+
 ## v1.20.1
 
 **Agents can pick up background results, rejected reports need a revision, and old reminders no longer restart finished work.** This release also makes file transfers more reliable on slow connections.
