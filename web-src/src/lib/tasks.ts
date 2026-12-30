@@ -230,10 +230,12 @@ export function sortTasks(list: Task[], now = Date.now()): Task[] {
   )
 }
 
-/** Insert or replace by id. */
+/** Insert or replace by id, ignoring strictly older updates. */
 export function upsertTask(list: Task[], t: Task): Task[] {
   const i = list.findIndex((x) => x.id === t.id)
   if (i < 0) return [...list, t]
+  const prev = list[i]
+  if (t.updatedAt && prev.updatedAt && t.updatedAt < prev.updatedAt) return list
   const next = list.slice()
   next[i] = t
   return next

@@ -213,11 +213,12 @@ func (s *Server) agentJSON(id string) (obj, error) {
 		return nil, err
 	}
 	online := s.hub.online(id)
+	rt := s.loadRuntime(id)
 	out := obj{"id": id, "displayName": dn, "platform": platform, "intro": intro, "commanderTier": tier, "ownerNotes": notes,
 		"disabled": disabled != 0, "online": online, "presence": s.ownerPresence(id, online, disabled != 0, lastSeen.Int64), "lastSeenAt": ls, "wake": wake, "grants": grants, "recentRuns": runs,
-		"runtime": s.ownerJSON(s.loadRuntime(id)), "sessions": sessions, "runMaxMinutes": runMaxOf(runMax),
+		"runtime": s.ownerJSON(rt), "sessions": sessions, "runMaxMinutes": runMaxOf(runMax),
 		"bridgeIdentity": bridge, "successorId": successor, "authorityVersion": version, "routing": parseRouting(routing), "model": runModel.String, "effort": runEffort.String, "runAgent": runAgent.String, "clis": s.reportedClis(id),
-		"terminalOffline": s.loadRuntime(id).State == "attached" && !s.watching(id),
+		"terminalOffline": rt.State == "attached" && !s.watching(id),
 		"soul":            soul, "helpers": s.helpersOf(id), "bots": s.botsOf(id), "workspaceId": s.workspaceOf(id), "models": s.reportedModels(id),
 		"scheduleGroups": s.scheduleGroups(id)}
 	cm, ct, cat := s.contextInfo(id)

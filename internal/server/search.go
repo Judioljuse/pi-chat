@@ -97,7 +97,7 @@ func (s *Server) searchMessages(gid string, q msgSearch) ([]searchHit, error) {
 		conds = append(conds, "f.messages_fts MATCH ?")
 		args = append(args, `"`+strings.ReplaceAll(q.Query, `"`, `""`)+`"`)
 	} else {
-		from = `(SELECT * FROM messages WHERE group_id=? ORDER BY seq DESC LIMIT ` + strconv.Itoa(searchScanLimit) + `) m`
+		from = `(SELECT id,group_id,seq,author_id,kind,body,created_at,recalled_at FROM messages WHERE group_id=? ORDER BY seq DESC LIMIT ` + strconv.Itoa(searchScanLimit) + `) m`
 		args = append([]any{gid}, args...)
 		conds = append(conds, `m.body LIKE ? ESCAPE '\'`)
 		args = append(args, "%"+escapeLike(q.Query)+"%")

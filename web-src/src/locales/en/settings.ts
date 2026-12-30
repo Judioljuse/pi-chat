@@ -8,6 +8,7 @@ export const settings: Record<string, string> = {
   '已保存': 'Saved',
   '刷新': 'Refresh',
   '重试': 'Retry',
+  '用量加载失败。': "Couldn't load usage data.",
   '添加': 'Add',
   '移除': 'Remove',
   '清除': 'Clear',

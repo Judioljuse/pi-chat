@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Plus, Trash2 } from 'lucide-react'
 import { CopyField } from '@/components/pichat/copy-field'
 import { Section } from '@/components/pichat/page'
@@ -37,13 +37,17 @@ export function GroupHooks({ info }: { info: Group }) {
   const [wake, setWake] = useState(NONE)
   const [cmd, setCmd] = useState(false)
   const [fresh, setFresh] = useState<{ id: string; url: string } | null>(null)
-  const load = () =>
-    api<{ hooks: Hook[] }>('GET', `/groups/${info.id}/hooks`).then(
-      (r) => setHooks(r.hooks ?? []),
-      (e) => fail(e),
+  const loadSeq = useRef(0)
+  const load = () => {
+    const seq = ++loadSeq.current
+    return api<{ hooks: Hook[] }>('GET', `/groups/${info.id}/hooks`).then(
+      (r) => { if (seq === loadSeq.current) setHooks(r.hooks ?? []) },
+      (e) => { if (seq === loadSeq.current) fail(e) },
     )
+  }
   useEffect(() => {
     load()
+    return () => { loadSeq.current++ }
   }, [info.id])
   const canCommand = wake !== NONE && myAgents.has(wake)
 

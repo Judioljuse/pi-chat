@@ -221,17 +221,31 @@ func (t *taskRow) json() obj {
 // tasksJSON renders tasks for viewer: a dm's groupName is the other member's display name.
 func (s *Server) tasksJSON(q querier, viewer string, ts []taskRow) []obj {
 	peers := map[string]string{}
+	dmIDs := []string{}
+	seenDM := map[string]bool{}
+	for i := range ts {
+		if ts[i].GroupKind == "dm" && !seenDM[ts[i].GroupID] {
+			seenDM[ts[i].GroupID] = true
+			dmIDs = append(dmIDs, ts[i].GroupID)
+		}
+	}
+	if len(dmIDs) > 0 {
+		if rows, err := q.Query(`SELECT m.group_id, p.display_name FROM members m JOIN principals p ON p.id=m.principal_id WHERE m.group_id IN (SELECT value FROM json_each(?)) AND m.principal_id<>?`, mustJSON(dmIDs), viewer); err == nil {
+			for rows.Next() {
+				var gid, name string
+				if rows.Scan(&gid, &name) == nil {
+					peers[gid] = name
+				}
+			}
+			rows.Close()
+		}
+	}
 	var sourced []obj
 	out := make([]obj, 0, len(ts))
 	for i := range ts {
 		t := &ts[i]
 		if t.GroupKind == "dm" {
-			name, ok := peers[t.GroupID]
-			if !ok {
-				q.QueryRow(`SELECT p.display_name FROM members m JOIN principals p ON p.id=m.principal_id WHERE m.group_id=? AND m.principal_id<>?`, t.GroupID, viewer).Scan(&name)
-				peers[t.GroupID] = name
-			}
-			t.GroupName = name
+			t.GroupName = peers[t.GroupID]
 		}
 		item := t.json()
 		out = append(out, item)
@@ -848,7 +862,7 @@ func (s *Server) reviewStopped(tx *sql.Tx, after *[]func(), t *taskRow) error {
 
 // ---- HTTP ----
 
-// GET /groups/{id}/tasks?status=&assignee=me|none|<id>
+// GET /groups/{id}/tasks?status=&assignee=me|none|<id>&limit=1..500&fields=summary
 func (s *Server) listGroupTasks(c *ctx) (any, error) {
 	gid := c.r.PathValue("id")
 	if _, err := s.role(s.db.R, c.a, gid); err != nil {
@@ -873,11 +887,26 @@ func (s *Server) listGroupTasks(c *ctx) (any, error) {
 			conds, args = append(conds, "t.assignee_id=?"), append(args, as)
 		}
 	}
-	ts, err := scanTasks(s.db.R.Query(taskSelect+` WHERE coalesce(sl.archived,0)=0 AND `+strings.Join(conds, " AND ")+taskOrder+` LIMIT `+strconv.Itoa(maxTaskList), args...))
+	limit := maxTaskList
+	if raw := strings.TrimSpace(v.Get("limit")); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 1 || n > maxTaskList {
+			return nil, badRequest("请求参数无效")
+		}
+		limit = n
+	}
+	ts, err := scanTasks(s.db.R.Query(taskSelect+` WHERE coalesce(sl.archived,0)=0 AND `+strings.Join(conds, " AND ")+taskOrder+` LIMIT `+strconv.Itoa(limit), args...))
 	if err != nil {
 		return nil, err
 	}
-	return obj{"groupId": gid, "tasks": s.tasksJSON(s.db.R, c.a.ID, ts)}, nil
+	items := s.tasksJSON(s.db.R, c.a.ID, ts)
+	if v.Get("fields") == "summary" {
+		for _, item := range items {
+			delete(item, "note")
+			delete(item, "goal")
+		}
+	}
+	return etagJSON(c, obj{"groupId": gid, "tasks": items})
 }
 
 // GET /tasks?assignee=me|none|<id>&status=open|all|<status>&groupId=&prefixed=1 : across the

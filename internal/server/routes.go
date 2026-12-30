@@ -205,6 +205,13 @@ func (s *Server) routes() {
 		w.Write([]byte(s.skillDoc(r)))
 	})
 	s.mux.HandleFunc("GET /pichat-listen.mjs", func(w http.ResponseWriter, r *http.Request) {
+		tag := `W/"` + s.listenerSHA()[:16] + `"`
+		w.Header().Set("ETag", tag)
+		w.Header().Set("Cache-Control", "no-cache")
+		if etagMatches(r.Header.Get("If-None-Match"), tag) {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
 		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
 		w.Write(s.assets.Listener)
 	})
@@ -297,6 +304,7 @@ func (s *Server) cleanup() {
 		arg int64
 	}{
 		{`DELETE FROM system_history WHERE sampled_at<?`, t - 7*day},
+		{`DELETE FROM events WHERE type='read' AND created_at<?`, t - day},
 		{`DELETE FROM events WHERE created_at<?`, t - 7*day},
 		{`DELETE FROM wakes WHERE created_at<?`, t - 2*time.Hour.Milliseconds()},
 		{`DELETE FROM invites WHERE expires_at<?`, t},

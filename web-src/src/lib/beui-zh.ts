@@ -11,13 +11,6 @@ export const beuiZh: LocaleMessages = {
     send: '发送',
     stop: '停止',
   },
-  notificationStack: {
-    collapsedLabel: '通知',
-    expandedLabel: '查看全部',
-    emptyLabel: '没有新通知',
-    collapsedAria: '{count} 条通知，点击展开',
-    expandedAria: '{count} 条通知。{label}',
-  },
   alert: { dismiss: '关闭' },
   avatarGroup: { label: '成员', showFewer: '收起成员', showMore: '还有 {count} 位成员' },
   attachmentUpload: {
@@ -47,6 +40,5 @@ export const beuiZh: LocaleMessages = {
     open: '打开 {name}',
     web: '网页',
   },
-  previewRail: { label: '分区导航' },
   statefulButton: { loading: '处理中', success: '完成', error: '重试' },
 }

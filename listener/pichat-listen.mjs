@@ -2997,14 +2997,7 @@ class Listener {
     // 10 minutes and before runs. Listed for the CLI this listener resolved, not config.agent, so
     // the dropdown follows the owner's pick (claude models after switching to claude, codex's after
     // switching to codex). A run passes its pinned CLI before it starts.
-    let modelsInFlight = null;
-    const refreshModels = (cli = this.cli()) => {
-      if (modelsInFlight) return modelsInFlight;
-      modelsInFlight = listModels(this.runConfig(undefined, cli), this.agentEnv()).then((m) => {
-        if (m.length && (JSON.stringify(m) !== JSON.stringify(this.models) || m.provider !== this.models?.provider)) { this.models = m; if (this.free()) this.reportRuntime(this.active ? 'running' : 'idle'); }
-      }).finally(() => { modelsInFlight = null; });
-      return modelsInFlight;
-    };
+    const refreshModels = modelRefresher(this);
     refreshModels();
     // Every 10 minutes (an hour was too slow after the owner changed models), and before runs.
     setInterval(refreshModels, 10 * 60e3).unref();
@@ -5242,6 +5235,26 @@ export default function (pi) {
     });
   }
 }
+
+// Share lookups for the pinned CLI. On a switch, a late result for the previous
+// CLI must not replace the new model list or its reported provider.
+function modelRefresher(listener, discover = listModels) {
+  let current;
+  return (cli = listener.cli()) => {
+    const config = listener.runConfig(undefined, cli);
+    if (current && current.cli === cli && current.model === config.model) return current.promise;
+    const flight = { cli, model: config.model };
+    current = flight;
+    flight.promise = discover(config, listener.agentEnv()).then((models) => {
+      if (current !== flight || !models.length) return;
+      if (JSON.stringify(models) === JSON.stringify(listener.models) && models.provider === listener.models?.provider) return;
+      listener.models = models;
+      if (listener.free()) listener.reportRuntime(listener.active ? 'running' : 'idle');
+    }).finally(() => { if (current === flight) current = undefined; });
+    return flight.promise;
+  };
+}
+
 
 // Models this agent can pick on the web page (v0.7.0 dropdown), best effort and never fatal:
 // Claude: its aliases plus the models named in every <config>/settings*.json (model and the
@@ -7609,7 +7622,7 @@ function isMain() {
   try { return import.meta.url === pathToFileURL(fs.realpathSync(process.argv[1])).href; } catch { return import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href; }
 }
 
-export { unitInfo, loginShortcut, requestStop, stopRequested, releaseRunLock, windowsService, windowsRunBusy, prepareVisuals, failErrorCode };
+export { unitInfo, loginShortcut, requestStop, stopRequested, releaseRunLock, windowsService, windowsRunBusy, prepareVisuals, failErrorCode, modelRefresher };
 export { keepRetry, READ_RETRY_DELAYS, startFileBridge, projectTransfers, transferRoot, checkedLocal, openProjectFile, reconnectDelay, modelPlan, gatewayFailure, gatewayInfo, independentRoute, Listener, pickedCli, attachCliRefusal, localCeiling, groupCliChange, isHandoffNote, agyResumeCounts, NO_MCP_CLIS, TRANSIENT, AGY_MISSING, agyResumeStale, codexResumeUnusable, CODEX_PROVIDER_MISMATCH, codexFailHint, agentKind, langOf, fmtInbox, freeMemory, parseAfter, parseSize, queueTurn, codexContext, agyCommand, agyInput, detectClis, findExe, agentKindWith, cliChangeOf, cliNoteOf, outputParser, sessionRejected, pickTrigger, extraGroupsBlock, MERGE_MAX, memoryBlock, MEMORY_FULL, pendingRetries, RETRY_MS, retryDelay, TRANSIENT_DELAYS, mdWithUploadedImages, installSkills, skillDirs, blockHash, PROMPT_FULL_EVERY, claudeContext, gatewayModels, tomlSection, splitModel, orgBlock, botBlocksKeyed, sessionFiles, retiredFromLog, SESSION_ID, CONTEXT_FULL, COMPACT_FAILED, MODEL_NOT_SERVED, isPermanent, hostlessEnv, describeTool, agentCommand, botBlocks, listModels, failReason, isSilentReply, isAckOnly, repeatsReply, fmtMessage, fmtForward, stripReplyPrefix, askerIds, rulesBlock, dispatcherLine, buildPrompt, normalizeMentions };
 
 if (isMain()) {

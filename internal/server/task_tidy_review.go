@@ -89,11 +89,11 @@ func (s *Server) tidyPreview(c *ctx) (any, error) {
 		return nil, badRequest("请求参数无效")
 	}
 	onlyRemoval := c.r.URL.Query().Get("filter") == "remove"
-	tx, err := s.db.R.BeginTx(c.r.Context(), &sql.TxOptions{ReadOnly: true})
+	tx, release, err := s.beginSnapshot(c.r.Context())
 	if err != nil {
 		return nil, err
 	}
-	defer tx.Rollback()
+	defer release()
 	user := c.a.ID
 	gids, err := scanStrings(tx.Query(workstreamGroups, user))
 	if err != nil {
@@ -134,6 +134,9 @@ func (s *Server) tidyPreview(c *ctx) (any, error) {
 		entries = append(entries, obj{"id": t.ID, "title": t.Title, "groupId": t.GroupID, "groupName": t.GroupName, "note": t.Note,
 			"goal": t.Goal, "progress": t.Progress, "blockedBy": t.BlockedBy, "historyHint": reading.hint(t), "blockedAt": t.BlockedAt, "deliverySeq": t.DeliverySeq, "updatedAt": t.UpdatedAt, "status": t.Status,
 			"reading": reading, "reason": a.reason, "protected": issues[t.ID]})
+	}
+	if err := c.r.Context().Err(); err != nil {
+		return nil, err
 	}
 	if err = s.finishWorkstreamRead(tx, user, gids); err != nil {
 		return nil, err

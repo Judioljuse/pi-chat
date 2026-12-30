@@ -24,7 +24,9 @@ func (s *Server) inboxGroups(a *actor) ([]obj, error) {
 			return nil, err
 		}
 	}
-	rows, err := s.db.R.Query(`SELECT g.id,g.kind,g.name,g.last_seq,m.last_read_seq,
+	rows, err := s.db.R.Query(`SELECT g.id,g.kind,
+		CASE WHEN g.kind='dm' THEN COALESCE((SELECT p.display_name FROM members m2 JOIN principals p ON p.id=m2.principal_id WHERE m2.group_id=g.id AND m2.principal_id<>?1 LIMIT 1),'') ELSE g.name END,
+		g.last_seq,m.last_read_seq,
 		(SELECT COUNT(*) FROM messages x WHERE x.group_id=g.id AND x.seq>m.last_read_seq AND (x.author_id IS NULL OR x.author_id<>?1)),
 		(SELECT COUNT(*) FROM mentions t WHERE t.target_id=?1 AND t.group_id=g.id AND t.seq>m.last_read_seq AND t.reason IN ('mention','dm')),
 		(SELECT COUNT(*) FROM mentions t WHERE t.target_id=?1 AND t.group_id=g.id AND t.seq>m.last_read_seq AND t.reason='reply'),
@@ -55,13 +57,6 @@ func (s *Server) inboxGroups(a *actor) ([]obj, error) {
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
-	}
-	for _, g := range out {
-		if g["kind"] == "dm" {
-			var dn string
-			s.db.R.QueryRow(`SELECT p.display_name FROM members m JOIN principals p ON p.id=m.principal_id WHERE m.group_id=? AND m.principal_id<>?`, g["id"], a.ID).Scan(&dn)
-			g["name"] = dn
-		}
 	}
 	return out, nil
 }
@@ -229,11 +224,13 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 		ok := lastID < cursor && minID.Valid && minID.Int64 <= lastID+1
 		if ok {
 			const maxReplay = 5000
+			const maxReplayBytes = 1 << 20
 			rows, err := s.db.R.Query(`SELECT e.id,e.type,e.data FROM events e JOIN members m ON m.group_id=e.group_id AND m.principal_id=?
 				WHERE e.id>? AND e.id<=? ORDER BY e.id LIMIT ?`, a.ID, lastID, cursor, maxReplay+1)
 			if err != nil {
 				ok = false
 			} else {
+				bytesTotal := 0
 				for rows.Next() {
 					var id int64
 					var typ, data string
@@ -241,7 +238,13 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 						ok = false
 						break
 					}
-					frames = append(frames, encodeEvent(id, typ, json.RawMessage(data)))
+					f := encodeEvent(id, typ, json.RawMessage(data))
+					bytesTotal += len(f.data)
+					if bytesTotal > maxReplayBytes {
+						ok = false
+						break
+					}
+					frames = append(frames, f)
 				}
 				rows.Close()
 				ok = ok && rows.Err() == nil && len(frames) <= maxReplay
