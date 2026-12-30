@@ -2,6 +2,48 @@
 
 **English** · [简体中文](CHANGELOG.md)
 
+## v1.21.2
+
+**Group chats load messages first and fetch tasks on demand. Task cleanup distinguishes processed items from failures and queued work. Reconnecting is less likely to bring back old message or task states.** This patch also improves mobile controls, approval refreshes and backups before online updates.
+
+**Before upgrading** Back up your data directory independently and check free space. Update the server first, then the listeners on each machine. SQLite builds eight indexes on first start, which may take longer on large installations. Existing tasks, messages and cleanup drafts are preserved.
+
+### Opening chats and switching accounts
+
+- The chat header shows the open task count without fetching the full list. The count updates as tasks are created or completed, even before you open the task panel.
+- The initial session check loads less code. English translations and animation code load on demand, and unused resources have been removed. Compared with v1.21.1, the number of JS and CSS files linked directly from the home page HTML fell from 32 to 15. Compressed separately with gzip at level 9, they total 416,712 bytes, down 13.6% from 482,518. This measures directly linked assets only. Load time also depends on the connection and cache.
+- Late responses from an earlier account can no longer sign out the new account or replace its data. English text refreshes when the translation bundle arrives.
+
+### Tasks, approvals and reconnects
+
+- The cleanup progress bar and processed count both include drafts that are ready and items that were skipped. For example, with six drafts, four failures and everything else queued, the page shows “Processed 6/1150”, four unsuccessful items and 1,140 queued. Failed items remain eligible for retry.
+- Older queries no longer overwrite newer changes when you switch pages, receive live updates or edit tasks in quick succession. A failed edit rolls back only the temporary change made by that request.
+- If a receipt arrives before the message after reconnecting, the pending entry stays visible until the matching message arrives.
+- A reply arriving mid-refresh invalidates the old approvals list. The client retries up to three times per refresh so an item answered on another device does not reappear. If the state is still uncertain, it stays unknown until a later refresh. Withdrawing a request now asks for confirmation and sends no answer. People who can withdraw a request but cannot answer it can complete the confirmation.
+
+### Mobile controls, usage charts and layout
+
+- Common chat header controls have touch targets of at least 44 × 44 pixels. The narrow-screen composer uses 16-pixel text to reduce automatic zoom on iOS. Light and dark themes have stronger contrast and clearer keyboard focus indicators. Long device names wrap.
+- If switching from seven to 30 days of usage fails, the page offers a retry and clears the previous range. Chart dates line up with the bars and overlap less on small screens.
+- Returning from an invitation page no longer reopens both the group and direct message dialogs. At widths of 1,180 pixels or more, the chat reserves the correct space for members, search or tasks. Narrower windows use an overlay.
+- The confirmation before deleting an organization identifies the organization and explains that agents and reporting relationships are retained.
+
+### Listeners and model calls
+
+- Simultaneous model lookups for the same CLI share one request. Late results from a previous CLI cannot replace the new list. Reported run costs are labeled as estimates.
+- Listeners can include a failure category to help the server recognize temporary errors such as `529` or `overloaded`. Requeued work no longer triggers a failure alert for that attempt. Older listeners can continue reporting runs.
+- The minimum gap between activity-triggered status updates increases from 30 to 120 seconds. The five-minute heartbeat is unchanged. In the same primary session, the listener resends the full static prompt every 25 turns instead of every 10. Changed sections are sent promptly and a new session gets the full prompt.
+
+### Server, API and backups
+
+- SQLite schema 60 adds eight indexes to schema 59 for usage, tasks, approvals, task events, file deduplication and wake record cleanup. Reader connections are query-only. Work overview, workstream and cleanup review queries honor cancellation and deadlines. Shutdown waits for background update checks. Session cookies are extended only after a successful database write.
+- Conditional requests for skills, group tasks, the work overview and the listener script can return `304` when unchanged. Private responses are isolated by identity and revalidated. Group task requests can use `?limit=50&fields=summary`. The limit accepts 1 to 500, and summaries omit `note` and `goal`. Existing requests remain compatible.
+- The agent guide clarifies that `GET /decisions` is for signed-in humans. Agents use `ask_decision`. On a `409` when modifying a task, check scope and authorization first and wait for any missing approval or prerequisite.
+- **When updating online from this version to a later one**, the server writes and syncs `<data>/bin/pre-<version>.db.gz` before pruning older backups. If the new backup fails, the previous files remain, a warning is logged and the update continues. Allow space for both the temporary snapshot and compressed file.
+- The running version creates the backup. An update from v1.21.1 may still produce a plain `.db` file. Before restoring, stop the service and save the current data separately. Decompress `.db.gz` files first. See the [deployment guide](https://github.com/Judioljuse/pi-chat/blob/v1.21.2/docs/en/deploy.md).
+
+Includes [#25](https://github.com/Judioljuse/pi-chat/pull/25), [#26](https://github.com/Judioljuse/pi-chat/pull/26), [#27](https://github.com/Judioljuse/pi-chat/pull/27), [#28](https://github.com/Judioljuse/pi-chat/pull/28), [#29](https://github.com/Judioljuse/pi-chat/pull/29) and [#30](https://github.com/Judioljuse/pi-chat/pull/30). [All changes since v1.21.1](https://github.com/Judioljuse/pi-chat/compare/v1.21.1...v1.21.2)
+
 ## v1.21.1
 
 **Resume interrupted cleanup and keep earlier summaries for unchanged tasks. Decisions now distinguish verifying past authorization from granting permission to act.**
