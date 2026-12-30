@@ -73,6 +73,7 @@ func (s *Server) routes() {
 	h("DELETE "+p+"/schedules/{id}", human, s.deleteSchedule)
 	h("POST "+p+"/schedules/{id}/run", human, s.runScheduleNow)
 	h("GET "+p+"/agents/{id}/memories", human, s.getAgentMemories)
+	h("PATCH "+p+"/agents/{id}/memory-policy", human, s.patchMemoryPolicy)
 	h("POST "+p+"/agents/{id}/memories", human, s.postAgentMemory)
 	h("PATCH "+p+"/memories/{id}", human|agentTok|runCmd, s.patchMemory)
 	h("DELETE "+p+"/memories/{id}", human|agentTok|runCmd, s.deleteMemory)
@@ -321,6 +322,7 @@ func (s *Server) cleanup() {
 		{`DELETE FROM model_circuits WHERE probe_at<?`, t - day},
 		{`DELETE FROM run_effects WHERE created_at<?`, t - 7*day},
 		{`DELETE FROM run_directions WHERE created_at<?`, t - 7*day},
+		{`DELETE FROM memory_selections WHERE selected_at<?`, t - 30*day},
 		{`DELETE FROM swarm_intents WHERE mode='adaptive' AND relay_seq=0 AND outcome<>'created' AND created_at<?`, t - 7*day},
 		{`DELETE FROM runs WHERE created_at<?`, t - 30*day},
 		{`DELETE FROM jobs WHERE ended_at IS NOT NULL AND ended_at<?`, t - 30*day},

@@ -17,6 +17,7 @@ type workTrigger struct {
 func (s *Server) workContext(c *ctx) (any, error) {
 	var in struct {
 		TriggerSeq int64 `json:"triggerSeq"`
+		External   bool  `json:"external"`
 	}
 	if err := c.decode(&in); err != nil {
 		return nil, err
@@ -41,6 +42,17 @@ func (s *Server) workContext(c *ctx) (any, error) {
 		if err != nil {
 			return err
 		}
+		// Pin the selected message and connector type across retries. The
+		// same execution cannot subsequently pose as another role.
+		result, err := tx.Exec(`UPDATE run_directions SET work_seq=?4,external_context=?5
+		  WHERE agent_id=?1 AND execution_id=?2 AND group_id=?3 AND
+		  (work_seq=0 OR (work_seq=?4 AND external_context=?5))`, a.ID, a.ExecutionID, a.RunLabel, x.seq, in.External)
+		if err != nil {
+			return err
+		}
+		if n, err := result.RowsAffected(); err != nil || n != 1 {
+			return controlDenied()
+		}
 		task, role, err := s.pickupTask(tx, a, x)
 		if err != nil {
 			return err
@@ -52,7 +64,7 @@ func (s *Server) workContext(c *ctx) (any, error) {
 			}
 			out["handoff"] = h
 		}
-		return nil
+		return s.recallWork(tx, a, x, task, role, out, in.External)
 	})
 	return out, err
 }

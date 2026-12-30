@@ -11,21 +11,18 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"pichat/internal/i18n"
-	"pichat/internal/store"
 )
 
 const (
 	maxSoulChars     = 4000
 	maxMemoryChars   = 1000
 	maxMemories      = 200
-	promptMemories   = 50
 	maxHelpers       = 10
 	maxReportedModel = 300
 )
@@ -39,145 +36,6 @@ func (s *Server) setSoul(id, soul string) error {
 	}
 	_, err := s.db.W.Exec(`UPDATE principals SET soul=? WHERE id=?`, soul, id)
 	return err
-}
-
-// ---- memories ----
-
-type memory struct {
-	ID, Content, Source  string
-	CreatedAt, UpdatedAt int64
-}
-
-func (m memory) json() obj {
-	return obj{"id": m.ID, "content": m.Content, "source": m.Source, "createdAt": m.CreatedAt, "updatedAt": m.UpdatedAt}
-}
-
-func (s *Server) memories(agent string, limit int) ([]memory, error) {
-	rows, err := s.db.R.Query(`SELECT id,content,source,created_at,updated_at FROM bot_memories WHERE agent_id=? ORDER BY updated_at DESC, id LIMIT ?`, agent, limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []memory
-	for rows.Next() {
-		var m memory
-		if err := rows.Scan(&m.ID, &m.Content, &m.Source, &m.CreatedAt, &m.UpdatedAt); err != nil {
-			return nil, err
-		}
-		out = append(out, m)
-	}
-	return out, rows.Err()
-}
-
-func cleanMemory(c string) (string, error) {
-	c = strings.TrimSpace(c)
-	if c == "" || utf8.RuneCountInString(c) > maxMemoryChars {
-		return "", badRequest("一条记忆 1 到 %d 字", maxMemoryChars)
-	}
-	return c, nil
-}
-
-func (s *Server) addMemory(a *actor, agent, content, source string) (memory, error) {
-	c, err := cleanMemory(content)
-	if err != nil {
-		return memory{}, err
-	}
-	m := memory{ID: store.NewID("mem_"), Content: c, Source: source}
-	err = s.tx(func(tx *sql.Tx, _ *[]func()) error {
-		n, err := countInt(tx, `SELECT COUNT(*) FROM bot_memories WHERE agent_id=?`, agent)
-		if err != nil {
-			return err
-		}
-		if n >= maxMemories {
-			return errf(409, "conflict", "记忆已经有 %d 条了，先删掉过时的", maxMemories)
-		}
-		m.CreatedAt = now()
-		m.UpdatedAt = m.CreatedAt
-		if _, err = tx.Exec(`INSERT INTO bot_memories(id,agent_id,content,source,created_at,updated_at) VALUES(?,?,?,?,?,?)`, m.ID, agent, m.Content, m.Source, m.CreatedAt, m.UpdatedAt); err != nil {
-			return err
-		}
-		return recordEffect(tx, a, "memory", m.ID)
-	})
-	return m, err
-}
-
-// memoryOwner returns the agent a memory belongs to, if caller may change it: the agent itself
-// (not from a restricted run) or the agent's owner.
-func (s *Server) memoryOwner(a *actor, mid string) (string, error) {
-	var agent string
-	if err := s.db.R.QueryRow(`SELECT agent_id FROM bot_memories WHERE id=?`, mid).Scan(&agent); err != nil {
-		return "", errf(404, "not_found", "没有这条记忆")
-	}
-	if a.isHuman() {
-		if err := s.ownAgent(s.db.R, a, agent); err != nil {
-			return "", errf(404, "not_found", "没有这条记忆")
-		}
-		return agent, nil
-	}
-	if a.ID != agent || opsAllowed(a) != nil {
-		return "", errf(404, "not_found", "没有这条记忆")
-	}
-	return agent, nil
-}
-
-func (s *Server) getAgentMemories(c *ctx) (any, error) {
-	id := c.r.PathValue("id")
-	if err := s.ownAgent(s.db.R, c.a, id); err != nil {
-		return nil, err
-	}
-	ms, err := s.memories(id, maxMemories)
-	if err != nil {
-		return nil, err
-	}
-	out := []obj{}
-	for _, m := range ms {
-		out = append(out, m.json())
-	}
-	return obj{"memories": out}, nil
-}
-
-func (s *Server) postAgentMemory(c *ctx) (any, error) {
-	id := c.r.PathValue("id")
-	if err := s.ownAgent(s.db.R, c.a, id); err != nil {
-		return nil, err
-	}
-	var req struct{ Content string }
-	if err := c.decode(&req); err != nil {
-		return nil, err
-	}
-	m, err := s.addMemory(c.a, id, req.Content, "owner")
-	if err != nil {
-		return nil, err
-	}
-	return obj{"memory": m.json()}, nil
-}
-
-func (s *Server) patchMemory(c *ctx) (any, error) {
-	mid := c.r.PathValue("id")
-	if _, err := s.memoryOwner(c.a, mid); err != nil {
-		return nil, err
-	}
-	var req struct{ Content string }
-	if err := c.decode(&req); err != nil {
-		return nil, err
-	}
-	content, err := cleanMemory(req.Content)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := s.db.W.Exec(`UPDATE bot_memories SET content=?,updated_at=? WHERE id=?`, content, now(), mid); err != nil {
-		return nil, err
-	}
-	return obj{}, nil
-}
-
-func (s *Server) deleteMemory(c *ctx) (any, error) {
-	mid := c.r.PathValue("id")
-	if _, err := s.memoryOwner(c.a, mid); err != nil {
-		return nil, err
-	}
-	_, err := s.db.W.Exec(`DELETE FROM bot_memories WHERE id=?`, mid)
-	return obj{}, err
 }
 
 // ---- helpers and the workspace ----
@@ -372,58 +230,6 @@ func (s *Server) workspaceBot(q querier, gid string) string {
 }
 
 // ---- MCP tools ----
-
-func (s *Server) toolMemoryWrite(a *actor, args toolArgs) obj {
-	if err := opsAllowed(a); err != nil {
-		return toolErrFrom(s.actorLang(a), err)
-	}
-	m, err := s.addMemory(a, a.ID, args.Content, "agent")
-	if err != nil {
-		return toolErrFrom(s.actorLang(a), err)
-	}
-	return toolText(s.ta(a, "已记下（%s）。以后每次运行，这条都会出现在你的提示词里。", m.ID))
-}
-
-func (s *Server) toolMemoryList(a *actor, args toolArgs) obj {
-	if err := opsAllowed(a); err != nil {
-		return toolErrFrom(s.actorLang(a), err)
-	}
-	ms, err := s.memories(a.ID, maxMemories)
-	if err != nil {
-		return toolErr(s.ta(a, "读取记忆失败"))
-	}
-	q := strings.ToLower(strings.TrimSpace(args.Query))
-	var b strings.Builder
-	n := 0
-	for _, m := range ms {
-		if q != "" && !strings.Contains(strings.ToLower(m.Content), q) {
-			continue
-		}
-		n++
-		fmt.Fprintf(&b, "\n%s [%s %s] %s", m.ID, s.ta(a, map[string]string{"agent": i18n.K("你记的"), "owner": i18n.K("owner 写的")}[m.Source]), time.UnixMilli(m.UpdatedAt).In(s.loc).Format("01-02"), m.Content)
-	}
-	if n == 0 {
-		if q != "" {
-			return toolText(s.ta(a, "没有匹配「%s」的记忆。", args.Query))
-		}
-		return toolText(s.ta(a, "没有记忆。"))
-	}
-	return toolText(s.ta(a, "你的记忆（%d 条，新→旧）：%s", n, b.String()))
-}
-
-func (s *Server) toolMemoryForget(a *actor, args toolArgs) obj {
-	if err := opsAllowed(a); err != nil {
-		return toolErrFrom(s.actorLang(a), err)
-	}
-	id := strings.TrimSpace(args.MemoryID)
-	if _, err := s.memoryOwner(a, id); err != nil {
-		return toolErrFrom(s.actorLang(a), err)
-	}
-	if _, err := s.db.W.Exec(`DELETE FROM bot_memories WHERE id=?`, id); err != nil {
-		return toolErr(s.ta(a, "删除失败"))
-	}
-	return toolText(s.ta(a, "已删除 %s", id))
-}
 
 // delegate: the bot posts the task to a helper in its workspace (with an @, which wakes the
 // helper when allowed) and records it as a todo task assigned to the helper.

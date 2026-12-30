@@ -661,7 +661,7 @@ func (s *Server) createRunToken(c *ctx) (any, error) {
 		nullStr(cleanSession(req.Session)), nullStr(cleanLabel(req.Host, 64)), tier, req.ExecutionID, dispatchTaskID, dispatchRole, store.Hash(tok)); err != nil {
 		return nil, err
 	}
-	res := obj{"authorityVersion": c.a.AuthorityVersion, "token": tok, "expiresAt": exp, "commander": commander, "tier": tier}
+	res := obj{"workContext": 1, "authorityVersion": c.a.AuthorityVersion, "token": tok, "expiresAt": exp, "commander": commander, "tier": tier}
 	if dispatchTaskID != "" {
 		res["dispatchTaskId"] = dispatchTaskID
 		res["dispatchRole"] = dispatchRole

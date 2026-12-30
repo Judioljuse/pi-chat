@@ -1393,4 +1393,63 @@ CREATE TABLE run_task_briefs (
  FOREIGN KEY(agent_id,execution_id,group_id) REFERENCES run_directions(agent_id,execution_id,group_id) ON DELETE CASCADE
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX ix_run_briefs_task ON run_task_briefs(task_id);
+`,
+	// 65: Keep old text, but never guess its room or turn it into authority.
+	`
+ALTER TABLE bot_memories ADD COLUMN category TEXT NOT NULL DEFAULT 'legacy';
+ALTER TABLE bot_memories ADD COLUMN group_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE bot_memories ADD COLUMN source_seq INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE bot_memories ADD COLUMN source_task TEXT NOT NULL DEFAULT '';
+ALTER TABLE bot_memories ADD COLUMN topic TEXT NOT NULL DEFAULT '';
+ALTER TABLE bot_memories ADD COLUMN state TEXT NOT NULL DEFAULT 'candidate';
+ALTER TABLE bot_memories ADD COLUMN expires_at INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE bot_memories ADD COLUMN revision INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE bot_memories ADD COLUMN superseded_by TEXT NOT NULL DEFAULT '';
+ALTER TABLE bot_memories ADD COLUMN memory_role TEXT NOT NULL DEFAULT '';
+ALTER TABLE bot_memories ADD COLUMN authority INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE bot_memories ADD COLUMN confirmed INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE bot_memories ADD COLUMN shared INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE bot_memories ADD COLUMN lesson_key TEXT NOT NULL DEFAULT '';
+CREATE INDEX ix_memory_scope ON bot_memories(group_id,agent_id,state);
+CREATE TABLE memory_policies (
+ agent_id TEXT PRIMARY KEY REFERENCES principals(id) ON DELETE CASCADE,
+ read_enabled INTEGER NOT NULL DEFAULT 1, extract_enabled INTEGER NOT NULL DEFAULT 0,
+ brief_enabled INTEGER NOT NULL DEFAULT 1, revision INTEGER NOT NULL DEFAULT 0,
+ generation INTEGER NOT NULL DEFAULT 0
+) STRICT, WITHOUT ROWID;
+ALTER TABLE run_directions ADD COLUMN memory_generation INTEGER NOT NULL DEFAULT -1;
+ALTER TABLE run_directions ADD COLUMN work_seq INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE run_directions ADD COLUMN external_context INTEGER NOT NULL DEFAULT 0;
+-- Only source identifiers survive deletion. An old turn or a later extractor
+-- must not regenerate a withdrawn instruction from the same message.
+CREATE TABLE retired_memory_sources (
+ agent_id TEXT NOT NULL REFERENCES principals(id) ON DELETE CASCADE,
+ group_id TEXT NOT NULL, source_seq INTEGER NOT NULL,
+ PRIMARY KEY(agent_id,group_id,source_seq)
+) STRICT, WITHOUT ROWID;
+CREATE TRIGGER retire_memory_source BEFORE DELETE ON bot_memories WHEN OLD.source_seq>0 BEGIN
+ INSERT OR IGNORE INTO retired_memory_sources VALUES(OLD.agent_id,OLD.group_id,OLD.source_seq);
+END;
+CREATE TRIGGER retire_changed_source AFTER UPDATE OF state,content,source ON bot_memories
+WHEN OLD.source_seq>0 AND (NEW.source='owner' OR NEW.state IN ('revoked','superseded')) BEGIN
+ INSERT OR IGNORE INTO retired_memory_sources VALUES(OLD.agent_id,OLD.group_id,OLD.source_seq);
+END;
+CREATE TABLE memory_selections (
+ memory_id TEXT NOT NULL REFERENCES bot_memories(id) ON DELETE CASCADE,
+ agent_id TEXT NOT NULL REFERENCES principals(id) ON DELETE CASCADE,
+ execution_id TEXT NOT NULL, revision INTEGER NOT NULL, selected_at INTEGER NOT NULL,
+ PRIMARY KEY(memory_id,agent_id,execution_id)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX ix_memory_selection_age ON memory_selections(selected_at);
+-- Leaving a room is final for its old memories, even on a later rejoin.
+CREATE TRIGGER retire_group_memory AFTER DELETE ON members BEGIN
+ UPDATE bot_memories SET state='revoked',shared=0,revision=revision+1
+  WHERE group_id=OLD.group_id AND (agent_id=OLD.principal_id OR agent_id IN
+    (SELECT id FROM principals WHERE owner_id=OLD.principal_id));
+END;
+CREATE TRIGGER retire_recalled_memory AFTER UPDATE OF recalled_at ON messages
+WHEN NEW.recalled_at IS NOT NULL AND OLD.recalled_at IS NULL BEGIN
+ UPDATE bot_memories SET state='revoked',shared=0,revision=revision+1
+  WHERE group_id=NEW.group_id AND source_seq=NEW.seq;
+END;
 `}

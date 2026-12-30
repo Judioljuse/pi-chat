@@ -248,10 +248,10 @@ func pinDirections(tx *sql.Tx, agent, key, gid string, through int64) error {
 	if key == "" {
 		return nil
 	}
-	_, err := tx.Exec(`INSERT INTO run_directions(agent_id,execution_id,group_id,through_seq,dm_seq,created_at)
+	_, err := tx.Exec(`INSERT INTO run_directions(agent_id,execution_id,group_id,through_seq,dm_seq,created_at,memory_generation)
  SELECT ?1,?2,?3,CASE WHEN ?4>0 THEN min(g.last_seq,?4) ELSE g.last_seq END,
  coalesce((SELECT max(d.seq) FROM direct_requests d JOIN groups dm ON dm.id=d.group_id
- WHERE d.agent_id=?1 AND d.owner_direction=1 AND dm.kind='dm' AND d.group_id<>?3),0),?5
+ WHERE d.agent_id=?1 AND d.owner_direction=1 AND dm.kind='dm' AND d.group_id<>?3),0),?5,coalesce((SELECT generation FROM memory_policies WHERE agent_id=?1),0)
  FROM groups g WHERE g.id=?3 ON CONFLICT DO NOTHING`, agent, key, gid, through, now())
 	return err
 }

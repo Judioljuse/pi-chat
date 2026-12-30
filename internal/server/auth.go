@@ -418,7 +418,7 @@ func (s *Server) agentMe(a *actor) (obj, error) {
 	m := obj{"id": a.ID, "kind": "agent", "displayName": a.DisplayName, "ownerId": a.OwnerID, "ownerName": ownerName.String,
 		"platform": platform.String, "intro": intro, "commanderTier": tier, "ownerNotes": notes, "runMaxMinutes": runMaxOf(runMax),
 		"routing": parseRouting(routing), "runModel": runModel.String, "runEffort": runEffort.String, "runAgent": runAgent.String, "lang": s.actorLang(a)}
-	// The bot's soul, recent memories, helpers and workspace go into every prompt.
+	// The run-bound /me/work-context supplies the current, scoped selection.
 	m["authorityVersion"], m["successorId"], m["bridgeIdentity"] = handoffSeq, successor, bridge
 	m["fileTransfer"] = 1
 	m["inlineVisuals"] = 1
@@ -427,11 +427,7 @@ func (s *Server) agentMe(a *actor) (obj, error) {
 	m["decisionBrief"] = 1
 	m["workContext"] = 1
 	m["soul"] = soul
-	mems, _ := s.memories(a.ID, promptMemories)
-	ml := []obj{}
-	for _, x := range mems {
-		ml = append(ml, obj{"id": x.ID, "content": x.Content, "source": x.Source, "updatedAt": x.UpdatedAt})
-	}
+	ml := s.legacyMemories(a)
 	m["memories"], m["helpers"], m["workspaceId"], m["bots"] = ml, s.helpersOf(a.ID), s.workspaceOf(a.ID), s.botsOf(a.ID)
 	m["contextMax"], _, _ = s.contextInfo(a.ID)
 	m["org"] = s.orgFor(a.ID)
