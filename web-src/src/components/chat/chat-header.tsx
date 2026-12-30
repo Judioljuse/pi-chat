@@ -35,7 +35,7 @@ export function ChatHeader({
   workingIds?: Set<string>
 }) {
   const [inviteOpen, setInviteOpen] = useState(false)
-  const openTasks = useStore((s) => openCount(s.tasks[gid]))
+  const openTasks = useStore((s) => (s.tasks[gid] ? openCount(s.tasks[gid]) : (info?.openTasks ?? 0)))
   const isDm = (info?.kind ?? summary?.kind) === 'dm'
   const name = summary?.name || info?.name || (isDm ? t('私聊') : '')
   const sub = isDm ? (summary?.peer?.kind === 'agent' ? t('agent 私聊') : t('私聊')) : info?.topic

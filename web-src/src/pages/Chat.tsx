@@ -27,7 +27,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { api, ApiError, errorText } from '@/lib/api'
 import { useOutbox } from '@/components/chat/use-outbox'
 import { draftKey, readDraft, writeDraft } from '@/lib/storage'
-import { agentStateOf, fail, loadTasks, loadQuote, openChat, receiveRecall, setState, useStore } from '@/lib/store'
+import { agentStateOf, fail, loadQuote, loadTasks, openChat, receiveRecall, setState, useStore } from '@/lib/store'
 import { taskTitleFrom } from '@/lib/tasks'
 import { t, tp } from '@/lib/t'
 import type { Message } from '@/lib/types'
@@ -96,8 +96,6 @@ export function Chat({ gid }: { gid: string }) {
     setErr('')
     setPanel((p) => (p === 'search' ? null : p))
     openChat(gid).catch((e) => setErr(errorText(e)))
-    // For the open-task count in the header; servers before v0.3.2 have no tasks endpoint.
-    loadTasks(gid).catch(() => {})
   }, [gid])
 
   const workingIds = useMemo(() => new Set(Object.keys(working)), [working])
@@ -133,6 +131,11 @@ export function Chat({ gid }: { gid: string }) {
   // mentions render. Keep the Markdown props stable until a nick or its kind changes.
   const targets = useMemo(() => JSON.stringify(mentionTargets(info?.members ?? [], meId)), [info?.members, meId])
   const mentions = useMemo(() => JSON.parse(targets) as ReturnType<typeof mentionTargets>, [targets])
+
+  // Creating a task from a message also needs the dependency choices.
+  useEffect(() => {
+    if (taskDraft?.mode === 'new' && taskDraft.gid === gid && !groupTasks) loadTasks(gid).catch(fail)
+  }, [taskDraft, gid, groupTasks])
 
   const onToTask = useCallback(
     (m: Message) => setTaskDraft({ mode: 'new', gid, title: taskTitleFrom(m.text || ''), sourceSeq: m.seq > 0 ? m.seq : null }),

@@ -180,19 +180,13 @@ export default function App() {
   const hot = useStore((s) => s.groups.some((g) => g.mentionsMe > 0 || (g.kind === 'dm' && g.unread > 0)))
 
   useEffect(() => {
-    const onLogin = async (e: Event) => {
-      let user = (e as CustomEvent<Me>).detail
+    const onLogin = (e: Event) => {
+      const user = (e as CustomEvent<Me>).detail
       // Joining a group while signed in also emits this event. Only a login needs a new marker.
       if (getState().me?.id !== user.id || !localStore.getItem(SESSION_HINT)) {
         localStore.setItem(SESSION_HINT, `${Date.now()}-${Math.random()}`)
       }
-      const marker = localStore.getItem(SESSION_HINT)
-      try {
-        user = await api<Me>('GET', '/me')
-      } catch {
-        /* use login payload */
-      }
-      if (!active || !marker || marker !== localStore.getItem(SESSION_HINT)) return
+      if (!active) return
       login(user)
       if (parseRoute().name === 'login') location.hash = takeAfterLogin()
       else syncRoute()
