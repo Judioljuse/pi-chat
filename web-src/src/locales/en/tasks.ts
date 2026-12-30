@@ -140,6 +140,7 @@ export const tasks: Record<string, string> = {
   '放弃这次整理？': 'Discard these results?',
   '已生成的说明将丢弃，你的任务不会改变。': 'Generated summaries will be discarded. Your tasks will stay unchanged.',
   '整理 {done}/{total}': 'Organizing {done}/{total}',
+  '已处理 {done}/{total}': 'Processed {done}/{total}',
   '核对整理结果': 'Review results',
   '整理任务': 'Organize tasks',
   '正在整理任务': 'Organizing tasks',

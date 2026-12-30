@@ -50,7 +50,7 @@ export function ChatHeader({
 
   return (
     <header className="flex h-12 shrink-0 items-center gap-2 border-b border-border px-2 min-[900px]:px-4">
-      <Button asChild variant="ghost" size="icon-sm" className="text-muted-foreground min-[900px]:hidden">
+      <Button asChild variant="ghost" size="icon-sm" className="text-muted-foreground pointer-coarse:min-h-11 pointer-coarse:min-w-11 min-[900px]:hidden">
         <a href="#/" aria-label={t('返回')}>
           <ChevronLeft />
         </a>
@@ -65,7 +65,7 @@ export function ChatHeader({
             <Button
               variant="ghost"
               size="icon-sm"
-              className="text-muted-foreground aria-pressed:bg-accent aria-pressed:text-foreground"
+              className="text-muted-foreground pointer-coarse:min-h-11 pointer-coarse:min-w-11 aria-pressed:bg-accent aria-pressed:text-foreground"
               aria-label={t('搜索消息')}
               aria-pressed={!!searchOpen}
               title={t('搜索消息')}
@@ -78,7 +78,7 @@ export function ChatHeader({
             <Button
               variant="ghost"
               size="xs"
-              className="h-7 min-w-7 px-1.5 text-muted-foreground tabular-nums aria-pressed:bg-accent aria-pressed:text-foreground [&_svg:not([class*='size-'])]:size-4"
+              className="h-7 min-w-7 px-1.5 text-muted-foreground tabular-nums pointer-coarse:min-h-11 pointer-coarse:min-w-11 aria-pressed:bg-accent aria-pressed:text-foreground [&_svg:not([class*='size-'])]:size-4"
               aria-label={openTasks ? tp('任务（{n} 个未完成）', openTasks) : t('任务')}
               aria-pressed={!!tasksOpen}
               title={t('任务')}
@@ -119,7 +119,7 @@ export function ChatHeader({
               {info.members.length}
             </Button>
           </div>
-          <Button variant="ghost" size="icon-sm" className="text-muted-foreground sm:hidden" aria-label={t('群成员')} onClick={onMembers}>
+          <Button variant="ghost" size="icon-sm" className="text-muted-foreground pointer-coarse:min-h-11 pointer-coarse:min-w-11 sm:hidden" aria-label={t('群成员')} onClick={onMembers}>
             <Users />
           </Button>
           {info.kind !== 'dm' && (

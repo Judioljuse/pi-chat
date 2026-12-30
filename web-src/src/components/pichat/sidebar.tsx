@@ -243,7 +243,7 @@ function Nav({ items, open, onToggle }: { items: NavLink[]; open: boolean; onTog
           >
             {it.icon}
             {!!it.count && (
-              <span className="absolute -top-0.5 -right-0.5 min-w-4 rounded-full bg-brand px-1 text-center text-[10px] leading-4 font-medium text-white tabular-nums">
+              <span className="absolute -top-0.5 -right-0.5 min-w-4 rounded-full bg-brand px-1 text-center text-[10px] leading-4 font-medium text-primary-foreground tabular-nums">
                 {it.count > 99 ? '99+' : it.count}
               </span>
             )}
@@ -268,7 +268,7 @@ function Nav({ items, open, onToggle }: { items: NavLink[]; open: boolean; onTog
         <NavItem key={it.href} href={it.href} icon={it.icon} active={it.active}>
           {it.label}
           {!!it.count && (
-            <span className="ml-auto min-w-5 rounded-full bg-brand px-1.5 text-center text-[11px] leading-5 font-medium text-white tabular-nums">{it.count}</span>
+            <span className="ml-auto min-w-5 rounded-full bg-brand px-1.5 text-center text-[11px] leading-5 font-medium text-primary-foreground tabular-nums">{it.count}</span>
           )}
           {it.dot && <span className="ml-auto size-1.5 rounded-full bg-brand" title={t('有新版本')} aria-label={t('有新版本')} />}
         </NavItem>
