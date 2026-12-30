@@ -45,9 +45,9 @@ func (s *Server) updater() *update.Updater {
 	return s.upd
 }
 
-// startUpdates begins the background release check (every 12 h).
-func (s *Server) startUpdates(ctx context.Context) {
-	go s.updater().Loop(ctx, func(r *update.Release) {
+// updateLoop runs the background release check (every 12 h).
+func (s *Server) updateLoop(ctx context.Context) {
+	s.updater().Loop(ctx, func(r *update.Release) {
 		admins, err := scanStrings(s.db.R.Query(`SELECT id FROM principals WHERE kind='human' AND is_admin=1 AND disabled=0`))
 		if err != nil {
 			s.log.Error("update notify", "err", err)
@@ -144,6 +144,9 @@ func (s *Server) restartInto(path, boot string) {
 	}
 	s.hub.sendAll(encodeEvent(0, "restarting", obj{"version": ver}))
 	time.Sleep(300 * time.Millisecond)
+	if s.bgCancel != nil {
+		s.bgCancel()
+	}
 	s.Close()
 	if srv := s.httpSrv; srv != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -152,6 +155,7 @@ func (s *Server) restartInto(path, boot string) {
 		}
 		cancel()
 	}
+	s.waitBG(5 * time.Second)
 	s.db.W.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
 	if boot != "" {
 		s.snapshotDB(boot)

@@ -140,6 +140,13 @@ export function DecisionCard({ d, canAnswer, source, original }: DecisionCardPro
 
   const drop = async () => {
     if (busy !== null) return
+    const ok = await ask({
+      title: t('撤销申请'),
+      description: t('撤销申请，不发送答复。'),
+      confirmText: t('撤销申请'),
+      destructive: true,
+    })
+    if (!ok) return
     setBusy('text')
     try {
       await cancelDecision(d)
@@ -337,7 +344,7 @@ export function DecisionCard({ d, canAnswer, source, original }: DecisionCardPro
             ) : <p>{t('等 {name} 解释，尚未做决定。', {name: d.agent.name})}</p>}
           </section>
         )}
-        {mayAnswer && dialog}
+        {(mayAnswer || canDrop) && dialog}
         {mayAnswer && asking && (
           <div className="space-y-1">
             <p className="text-xs text-muted-foreground">{t('追问会发到原对话，所有成员可见。只请对方解释，不批准或执行。')}</p>
@@ -357,34 +364,8 @@ export function DecisionCard({ d, canAnswer, source, original }: DecisionCardPro
             </Button>}
           </div>
         )}
-        <div className="flow-root text-xs text-muted-foreground">
-          <div className="float-right flex max-w-full flex-wrap justify-end gap-x-1">
-            {mayAnswer && (
-              <>
-                {!compact && !asking && !d.clarification && <Button type="button" size="xs" variant="ghost" className="px-1.5 text-brand pointer-coarse:h-8" disabled={busy !== null}
-                  title={t('向原对话发送解释请求，不提交决定')} onClick={() => clarify('')}>
-                  {t('请解释一下')}
-                </Button>}
-                <Button type="button" size="xs" variant="ghost" className="px-1.5 text-brand pointer-coarse:h-8"
-                  aria-expanded={asking} disabled={busy !== null} onClick={() => setAsking(!asking)}>
-                  {asking ? t('收起追问') : t('追问')}
-                </Button>
-              </>
-            )}
-            {/* A note that will be sent with an option must stay visible. */}
-            {mayAnswer && !note && (
-              <Button type="button" size="xs" variant="ghost" className="px-1.5 pointer-coarse:h-8 @max-[270px]:px-1"
-                aria-expanded={writing} onClick={() => setWriting(v => !v)}>
-                <Pencil className="@max-[270px]:hidden" />{writing ? t('收起说明') : t('补充说明')}
-              </Button>
-            )}
-            {canDrop && (
-              <Button type="button" size="xs" variant="ghost" className="px-1.5 pointer-coarse:h-8 @max-[270px]:px-1" disabled={busy !== null} onClick={drop} title={t('撤销申请，不发送答复。')}>
-                <X className="@max-[270px]:hidden" />{t('撤销申请')}
-              </Button>
-            )}
-          </div>
-          {(!compact || effects || original) && <details>
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+          {(!compact || effects || original) && <details className="min-w-0">
             <summary className="w-max max-w-full cursor-pointer overflow-hidden leading-6 hover:text-foreground pointer-coarse:leading-8">{original ? t('查看原消息') : t('查看原申请')}</summary>
             <div className="mt-3 text-[13px] leading-relaxed text-body">
               {original ?? <>
@@ -398,6 +379,32 @@ export function DecisionCard({ d, canAnswer, source, original }: DecisionCardPro
               </>}
             </div>
           </details>}
+          <div className="ml-auto flex max-w-full flex-wrap justify-end gap-x-1">
+            {mayAnswer && (
+              <>
+                {!compact && !asking && !d.clarification && <Button type="button" size="xs" variant="ghost" className="px-1.5 text-brand pointer-coarse:min-h-10" disabled={busy !== null}
+                  title={t('向原对话发送解释请求，不提交决定')} onClick={() => clarify('')}>
+                  {t('请解释一下')}
+                </Button>}
+                <Button type="button" size="xs" variant="ghost" className="px-1.5 text-brand pointer-coarse:min-h-10"
+                  aria-expanded={asking} disabled={busy !== null} onClick={() => setAsking(!asking)}>
+                  {asking ? t('收起追问') : t('追问')}
+                </Button>
+              </>
+            )}
+            {/* A note that will be sent with an option must stay visible. */}
+            {mayAnswer && !note && (
+              <Button type="button" size="xs" variant="ghost" className="px-1.5 pointer-coarse:min-h-10 @max-[270px]:px-1"
+                aria-expanded={writing} onClick={() => setWriting(v => !v)}>
+                <Pencil className="@max-[270px]:hidden" />{writing ? t('收起说明') : t('补充说明')}
+              </Button>
+            )}
+            {canDrop && (
+              <Button type="button" size="xs" variant="ghost" className="px-1.5 pointer-coarse:min-h-10 @max-[270px]:px-1" disabled={busy !== null} onClick={drop} title={t('撤销申请，不发送答复。')}>
+                <X className="@max-[270px]:hidden" />{t('撤销申请')}
+              </Button>
+            )}
+          </div>
         </div>
       </div>
     </article>

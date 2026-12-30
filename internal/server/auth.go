@@ -119,16 +119,34 @@ func (s *Server) authenticate(w http.ResponseWriter, r *http.Request) (*actor, e
 	}
 	// Touch at most once a minute to keep writes rare; sessions slide their expiry.
 	if !lastUsed.Valid || t-lastUsed.Int64 > 60_000 {
-		if a.TokenKind == "session" {
-			newExp := t + sessionTTL.Milliseconds()
-			s.db.W.Exec(`UPDATE tokens SET last_used_at=?, expires_at=? WHERE hash=?`, t, newExp, hash)
-			if cookie {
-				s.setCookie(w, r, tok, time.UnixMilli(newExp))
+		newExp := t + sessionTTL.Milliseconds()
+		err := s.tx(func(tx *sql.Tx, _ *[]func()) error {
+			var result sql.Result
+			var err error
+			if a.TokenKind == "session" {
+				result, err = tx.Exec(`UPDATE tokens SET last_used_at=?, expires_at=? WHERE hash=?`, t, newExp, hash)
+			} else {
+				result, err = tx.Exec(`UPDATE tokens SET last_used_at=? WHERE hash=?`, t, hash)
 			}
-		} else {
-			s.db.W.Exec(`UPDATE tokens SET last_used_at=? WHERE hash=?`, t, hash)
+			if err != nil {
+				return err
+			}
+			if n, err := result.RowsAffected(); err != nil {
+				return err
+			} else if n == 0 {
+				return sql.ErrNoRows
+			}
+			_, err = tx.Exec(`UPDATE principals SET last_seen_at=? WHERE id=?`, t, a.ID)
+			return err
+		})
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, errUnauthorized()
 		}
-		s.db.W.Exec(`UPDATE principals SET last_seen_at=? WHERE id=?`, t, a.ID)
+		if err != nil {
+			s.log.Warn("session activity update failed", "err", err)
+		} else if a.TokenKind == "session" && cookie {
+			s.setCookie(w, r, tok, time.UnixMilli(newExp))
+		}
 	}
 	return a, nil
 }
@@ -380,12 +398,12 @@ func (s *Server) me(c *ctx) (any, error) {
 
 func (s *Server) agentMe(a *actor) (obj, error) {
 	var platform, ownerName sql.NullString
-	var intro, tier, notes, handoff, routing, successor, bridge string
+	var intro, tier, notes, handoff, routing, successor, bridge, soul string
 	var handoffSeq int64
 	var runMax sql.NullInt64
 	var runModel, runEffort, runAgent sql.NullString
-	err := s.db.R.QueryRow(`SELECT p.platform,p.intro,p.commander_tier,p.owner_notes,o.display_name,p.run_max_min,p.run_model,p.run_effort,p.run_agent,p.handoff_note,p.handoff_note_seq,p.routing,coalesce(p.successor_id,''),p.bridge_identity FROM principals p LEFT JOIN principals o ON o.id=p.owner_id WHERE p.id=?`, a.ID).
-		Scan(&platform, &intro, &tier, &notes, &ownerName, &runMax, &runModel, &runEffort, &runAgent, &handoff, &handoffSeq, &routing, &successor, &bridge)
+	err := s.db.R.QueryRow(`SELECT p.platform,p.intro,p.commander_tier,p.owner_notes,o.display_name,p.run_max_min,p.run_model,p.run_effort,p.run_agent,p.handoff_note,p.handoff_note_seq,p.routing,coalesce(p.successor_id,''),p.bridge_identity,p.soul FROM principals p LEFT JOIN principals o ON o.id=p.owner_id WHERE p.id=?`, a.ID).
+		Scan(&platform, &intro, &tier, &notes, &ownerName, &runMax, &runModel, &runEffort, &runAgent, &handoff, &handoffSeq, &routing, &successor, &bridge, &soul)
 	if err != nil {
 		return nil, err
 	}
@@ -393,8 +411,6 @@ func (s *Server) agentMe(a *actor) (obj, error) {
 		"platform": platform.String, "intro": intro, "commanderTier": tier, "ownerNotes": notes, "runMaxMinutes": runMaxOf(runMax),
 		"routing": parseRouting(routing), "runModel": runModel.String, "runEffort": runEffort.String, "runAgent": runAgent.String, "lang": s.actorLang(a)}
 	// The bot's soul, recent memories, helpers and workspace go into every prompt.
-	var soul string
-	s.db.R.QueryRow(`SELECT soul FROM principals WHERE id=?`, a.ID).Scan(&soul)
 	m["authorityVersion"], m["successorId"], m["bridgeIdentity"] = handoffSeq, successor, bridge
 	m["fileTransfer"] = 1
 	m["inlineVisuals"] = 1

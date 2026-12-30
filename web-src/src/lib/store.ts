@@ -114,6 +114,7 @@ export function resetState() {
   taskLoads.clear()
   taskRefresh?.()
   refreshOrigins?.()
+  refreshHeader?.()
   resetApiSession()
   setState(initial())
 }
@@ -721,6 +722,17 @@ function refreshTaskOrigins() {
   })
 }
 
+// Until the panel has loaded, an event alone cannot tell whether this task
+// was already open. Coalesce bursts and refresh only the visible group.
+let refreshHeader: (() => void) | undefined
+function refreshTaskCount(gid: string) {
+  if (state.route.name !== 'chat' || state.route.gid !== gid || state.tasks[gid]) return
+  refreshHeader?.()
+  refreshHeader = deferPageRead(150, () => { refreshHeader = undefined }, () => {
+    if (state.route.name === 'chat' && state.route.gid === gid && !state.tasks[gid]) loadInfo(gid).catch(() => {})
+  })
+}
+
 /** SSE 'task' {groupId, task}; a delete carries `deleted: true` (or only a taskId). */
 export function applyTaskEvent(e: { refresh?: boolean; groupId?: string; task?: unknown; taskId?: string; id?: string; deleted?: boolean }) {
   const t = normalizeTask(e.task)
@@ -728,6 +740,7 @@ export function applyTaskEvent(e: { refresh?: boolean; groupId?: string; task?: 
   const id = t?.id || e.taskId || e.id || ''
   if (!gid || !id || outsideGroups(gid)) return
   const deleted = !!e.deleted || !t || (e.task as { deleted?: boolean } | undefined)?.deleted === true
+  refreshTaskCount(gid)
   // A change to a different task can invalidate a private comparison.
   if ((e.refresh && !deleted) || state.tasks[gid]?.some((x) => x.reading?.related)) refreshTaskOrigins()
   const next = deleted ? null : { ...t!, groupId: gid }
@@ -752,19 +765,21 @@ export async function createTask(
   return t
 }
 
+// If two writes fail out of order, the later rollback must skip any
+// already-rejected optimistic row. Entries expire with the row objects.
+const rejectedTaskRows = new WeakMap<Task, Task>()
+
 export async function updateTask(
   t: Pick<Task, 'id' | 'groupId' | 'scopeVersion'>,
-  patch: { title?: string; note?: string; assigneeId?: string | null; status?: string; risk?: Task['risk']; review?: 'pass' | 'reject' }
+  patch: { title?: string; note?: string; assigneeId?: string | null; status?: Task['status']; risk?: Task['risk']; review?: 'pass' | 'reject' }
     & Pick<Task, 'blockedBy' | 'goal' | 'independentReview' | 'reviewerId' | 'leadId' | 'deliverySeq' | 'freezeReason' | 'dependsOn'>,
 ): Promise<Task | null> {
-  const prevList = getState().tasks[t.groupId]
-  const prevTask = patch.status && prevList ? prevList.find((x) => x.id === t.id) : undefined
-  if (prevTask && patch.status && prevTask.status !== patch.status) {
-    setState((s) => ({
-      tasks: s.tasks[t.groupId]
-        ? { ...s.tasks, [t.groupId]: s.tasks[t.groupId].map((x) => (x.id === t.id ? { ...x, status: patch.status as Task['status'] } : x)) }
-        : s.tasks,
-    }))
+  const prev = getState().tasks[t.groupId]?.find(row => row.id === t.id)
+  const optimistic = prev && patch.status && prev.status !== patch.status
+    ? { ...prev, status: patch.status }
+    : null
+  if (optimistic) {
+    setState(s => ({ tasks: { ...s.tasks, [t.groupId]: s.tasks[t.groupId].map(row => row === prev ? optimistic : row) } }))
   }
   try {
     const r = await api<{ task?: unknown }>('PATCH', `/tasks/${encodeURIComponent(t.id)}`, { ...patch, scopeVersion: t.scopeVersion || undefined })
@@ -772,12 +787,15 @@ export async function updateTask(
     if (next) applyTaskEvent({ groupId: next.groupId || t.groupId, task: next })
     return next
   } catch (e) {
-    if (prevTask && prevList) {
-      setState((s) => ({
-        tasks: s.tasks[t.groupId]
-          ? { ...s.tasks, [t.groupId]: s.tasks[t.groupId].map((x) => (x.id === t.id ? prevTask : x)) }
-          : s.tasks,
-      }))
+    if (optimistic && prev) {
+      rejectedTaskRows.set(optimistic, prev)
+      // Never roll back an SSE replacement, a later edit, or another account.
+      const rows = getState().tasks[t.groupId]
+      if (rows?.includes(optimistic)) {
+        let saved = prev
+        while (rejectedTaskRows.has(saved)) saved = rejectedTaskRows.get(saved)!
+        setState(s => ({ tasks: { ...s.tasks, [t.groupId]: rows.map(row => row === optimistic ? saved : row) } }))
+      }
     }
     throw e
   }
@@ -787,8 +805,10 @@ export async function updateTask(
 
 let decisionFetch = 0
 let decisionUpdates = 0
-let decisionRetries = 0
-export async function loadDecisions() {
+export function loadDecisions() {
+  return fetchDecisions(3)
+}
+async function fetchDecisions(retries: number): Promise<void> {
   const fetchId = ++decisionFetch
   const revision = decisionUpdates
   const controller = new AbortController()
@@ -798,12 +818,10 @@ export async function loadDecisions() {
     if (fetchId !== decisionFetch) return
     // A delayed snapshot must not bring back decisions already answered on another device.
     if (revision !== decisionUpdates) {
-      if (++decisionRetries <= 3) {
-        void loadDecisions()
-      }
+      if (retries > 0) return fetchDecisions(retries - 1)
+      setState({ decisionsState: 'unknown' })
       return
     }
-    decisionRetries = 0
     if (!Array.isArray(r.decisions)) {
       setState({ decisionsState: 'unknown' })
       return

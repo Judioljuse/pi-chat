@@ -44,11 +44,11 @@ func (s *Server) getWorkOverview(c *ctx) (any, error) {
 			seqs = append(seqs, n)
 		}
 	}
-	tx, err := s.db.R.BeginTx(c.r.Context(), &sql.TxOptions{ReadOnly: true})
+	tx, release, err := s.beginSnapshot(c.r.Context())
 	if err != nil {
 		return nil, err
 	}
-	defer tx.Rollback()
+	defer release()
 	gids, err := scanStrings(tx.Query(workstreamGroups, user))
 	if err != nil {
 		return nil, err
@@ -128,10 +128,16 @@ func (s *Server) getWorkOverview(c *ctx) (any, error) {
 		return nil, err
 	}
 	dispatch := map[string]string{}
+	if err := c.r.Context().Err(); err != nil {
+		return nil, err
+	}
 	if len(plans) > 0 {
 		if err = fillWorkPlans(tx, byID, planIDs, dispatch, user); err != nil {
 			return nil, err
 		}
+	}
+	if err := c.r.Context().Err(); err != nil {
+		return nil, err
 	}
 	if gid != "" {
 		args = append(args, mustJSON(planIDs))
@@ -152,6 +158,9 @@ func (s *Server) getWorkOverview(c *ctx) (any, error) {
 			delete(task, "note")
 			delete(task, "goal")
 		}
+	}
+	if err := c.r.Context().Err(); err != nil {
+		return nil, err
 	}
 	if err = s.finishWorkstreamRead(tx, user, gids); err != nil {
 		return nil, err

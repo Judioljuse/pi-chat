@@ -36,7 +36,10 @@ func etagJSON(c *ctx, v any) (any, error) {
 	tag := weakETag(b)
 	h := c.w.Header()
 	h.Set("ETag", tag)
-	h.Set("Cache-Control", "no-cache")
+	// These are viewer-specific snapshots, including private task readings.
+	// Revalidate every use and keep them out of shared caches.
+	h.Set("Cache-Control", "private, no-cache")
+	h.Add("Vary", "Cookie, Authorization, X-Pichat-Lang")
 	if etagMatches(c.r.Header.Get("If-None-Match"), tag) {
 		c.w.WriteHeader(http.StatusNotModified)
 		return nil, nil

@@ -304,6 +304,7 @@ func (s *Server) cleanup() {
 		arg int64
 	}{
 		{`DELETE FROM system_history WHERE sampled_at<?`, t - 7*day},
+		{`DELETE FROM events WHERE type='read' AND created_at<?`, t - day},
 		{`DELETE FROM events WHERE created_at<?`, t - 7*day},
 		{`DELETE FROM wakes WHERE created_at<?`, t - 2*time.Hour.Milliseconds()},
 		{`DELETE FROM invites WHERE expires_at<?`, t},

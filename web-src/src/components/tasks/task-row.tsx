@@ -43,9 +43,10 @@ const DOT: Record<TaskStatus, string> = {
 /** Status chip that opens a status menu. */
 function StatusMenu({ task, disabled, phase, onBlock }: { task: Task; disabled?: boolean; phase?: Phase; onBlock: () => void }) {
   const set = (v: string) => {
-    if (v === task.status) return
-    if (v === 'blocked') return onBlock()
-    updateTask(task, { status: v }).catch(fail)
+    const status = TASK_STATUSES.find(s => s === v)
+    if (!status || status === task.status) return
+    if (status === 'blocked') return onBlock()
+    updateTask(task, { status }).catch(fail)
   }
   const display = (disabled && phase) || task.historyHint || task.reading?.category
   const label = display ? t(phaseLabels[display]) : t(STATUS_LABEL[task.status])

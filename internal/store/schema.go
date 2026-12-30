@@ -1062,4 +1062,16 @@ CREATE TRIGGER task_tidy_access AFTER UPDATE OF disabled,deleted_at,owner_id,suc
  UPDATE task_tidy SET state='paused',error='unavailable',lease='',expires=0
   WHERE (agent=OLD.id OR owner=OLD.id) AND state='running';
 END;
+`,
+	// 60: Targeted secondary indexes for usage range scans, task/decision/event
+	// lookups, file blob dedup checks and hourly wake cleanup.
+	`
+CREATE INDEX IF NOT EXISTS ix_runs_created ON runs(created_at, agent_id, group_id, ok);
+CREATE INDEX IF NOT EXISTS ix_tasks_created_by ON tasks(created_by, status);
+CREATE INDEX IF NOT EXISTS ix_tasks_group_created ON tasks(group_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS ix_decisions_open_digest ON decisions(created_at) WHERE status='open' AND urgent=0;
+CREATE INDEX IF NOT EXISTS ix_decisions_agent_status ON decisions(agent_id, status);
+CREATE INDEX IF NOT EXISTS ix_task_events_task_kind_id ON task_events(task_id, kind, id DESC);
+CREATE INDEX IF NOT EXISTS ix_files_sha ON files(sha256);
+CREATE INDEX IF NOT EXISTS ix_wakes_created ON wakes(created_at);
 `}

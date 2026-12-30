@@ -11,6 +11,7 @@ let cancel: (() => void) | undefined
 export function prefetchAfterLogin() {
   const me = getState().me
   if (done || !me) return
+  if ((navigator as Navigator & { connection?: { saveData?: boolean } }).connection?.saveData) return
   done = true
   const stop = stopOnPageExit(() => { if (cancel === stop) cancel = undefined })
   cancel = stop

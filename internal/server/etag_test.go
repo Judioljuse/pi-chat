@@ -3,6 +3,7 @@ package server
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -76,5 +77,62 @@ func TestETagAndTaskSummaryParams(t *testing.T) {
 	}
 	if _, hasGoal := tm["goal"]; hasGoal {
 		t.Fatalf("fields=summary unexpectedly included goal")
+	}
+}
+
+func TestTaskETagRespectsAccessAndEdits(t *testing.T) {
+	e := newEnv(t)
+	owner, outsider := e.human("owner"), e.human("outsider")
+	path := "/groups/" + owner.group("team") + "/tasks"
+	do := func(c *client, tag string, want int) string {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodGet, e.ts.URL+"/api/v1"+path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tag != "" {
+			req.Header.Set("If-None-Match", tag)
+		}
+		res, err := c.hc.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		if res.StatusCode != want {
+			t.Fatalf("got %d, want %d", res.StatusCode, want)
+		}
+		if want == 200 || want == 304 {
+			cc := res.Header.Get("Cache-Control")
+			if !strings.Contains(cc, "private") || !strings.Contains(cc, "no-cache") {
+				t.Fatalf("task data must stay private and revalidate: %q", cc)
+			}
+			vary := strings.ToLower(strings.Join(res.Header.Values("Vary"), ","))
+			if !strings.Contains(vary, "cookie") || !strings.Contains(vary, "authorization") {
+				t.Fatalf("missing identity variation: %q", vary)
+			}
+			if res.Header.Get("ETag") == "" {
+				t.Fatal("missing ETag")
+			}
+		}
+		return res.Header.Get("ETag")
+	}
+	tag := do(owner, "", 200)
+	if do(owner, `"old", `+strings.TrimPrefix(tag, "W/"), 304) != tag {
+		t.Fatal("wrong ETag")
+	}
+	do(outsider, tag, 404)
+	do(outsider, "*", 404)
+	owner.ok("POST", path, obj{"title": "review", "note": "draft", "goal": "publish", "dependsOn": []string{}})
+	if do(owner, tag, 200) == tag {
+		t.Fatal("task creation must invalidate the cached list")
+	}
+	item := owner.ok("GET", path, nil)["tasks"].([]any)[0].(map[string]any)
+	if item["goal"] != "publish" || item["note"] != "draft" {
+		t.Fatal("default task representation must retain details")
+	}
+	for _, n := range []string{"0", "-1", "bad", "501"} {
+		if r := owner.do("GET", path+"?limit="+n, nil); r.status != 400 {
+			t.Fatalf("limit %s: %d", n, r.status)
+		}
 	}
 }
