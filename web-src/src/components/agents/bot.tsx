@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Play, Plus, Trash2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
@@ -75,13 +75,17 @@ function Memories({ a }: { a: Agent }) {
   const [list, setList] = useState<Memory[] | null>(null)
   const [draft, setDraft] = useState('')
   const [editing, setEditing] = useState<{ id: string; text: string } | null>(null)
-  const load = () =>
-    api<{ memories: Memory[] }>('GET', `/agents/${a.id}/memories`).then(
-      (r) => setList(r.memories ?? []),
-      () => setList([]),
+  const loadSeq = useRef(0)
+  const load = () => {
+    const seq = ++loadSeq.current
+    return api<{ memories: Memory[] }>('GET', `/agents/${a.id}/memories`).then(
+      (r) => { if (seq === loadSeq.current) setList(r.memories ?? []) },
+      () => { if (seq === loadSeq.current) setList([]) },
     )
+  }
   useEffect(() => {
     load()
+    return () => { loadSeq.current++ }
   }, [a.id])
   const run = async (f: () => Promise<unknown>, ok: string) => {
     try {

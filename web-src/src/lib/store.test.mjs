@@ -6,7 +6,7 @@ import { prefetchAfterLogin, resetPrefetch } from './prefetch.ts'
 import { api, getAndKeep, lastGet, setUnauthorizedHandler } from './api.ts'
 import {
   applyDecisionEvent, applyTaskEvent, catchUp, chatOf, getState, loadAgents, loadDecisions, loadGroups, loadInfo, loadOlder, loadQuote, loadTasks, markRead, patchChat, prefetchChat,
-  receiveMessage, receiveRecall, refreshGroupsSoon, refreshTaskViews, resetState, setState, softSync,
+  receiveMessage, receiveRecall, refreshGroupsSoon, refreshTaskViews, resetState, setState, softSync, updateTask,
 } from './store.ts'
 
 const gid = 'g_one'
@@ -370,4 +370,101 @@ test('task events refresh the visible chat count without fetching an unopened ta
   t.mock.timers.tick(300)
   await setImmediate()
   assert.equal(calls.length, 1)
+})
+
+test('an optimistic task rollback only touches the row that request placed in the list', async t => {
+  const task = { id: 't1', groupId: gid, title: 'original', status: 'todo', updatedAt: 1 }
+  const current = () => getState().tasks[gid]?.[0]
+  const gates = []
+  t.mock.method(globalThis, 'fetch', async () => {
+    const gate = Promise.withResolvers()
+    gates.push(gate)
+    await gate.promise
+    return Response.json({ error: { message: 'changed' } }, { status: 409 })
+  })
+  setState({ tasks: { [gid]: [task] } })
+  const pending = updateTask(task, { status: 'doing' })
+  assert.equal(current().status, 'doing')
+  applyTaskEvent({ groupId: gid, task: { ...task, updatedAt: 3, title: 'edited elsewhere', status: 'blocked' } })
+  gates.shift().resolve()
+  await assert.rejects(pending)
+  assert.equal(current().status, 'blocked')
+  assert.equal(current().title, 'edited elsewhere')
+  applyTaskEvent({ groupId: gid, task: { ...task, updatedAt: 2 } })
+  assert.equal(current().status, 'blocked')
+
+  const same = updateTask(task, { status: 'blocked', title: 'rename' })
+  applyTaskEvent({ groupId: gid, task: { ...task, status: 'done', updatedAt: 4 } })
+  gates.shift().resolve()
+  await assert.rejects(same)
+  assert.equal(current().status, 'done')
+
+  const old = updateTask(task, { status: 'doing' })
+  resetState()
+  setState({ me: { id: 'bob' }, tasks: { [gid]: [{ ...task, title: 'Bob' }] } })
+  gates.shift().resolve()
+  await assert.rejects(old)
+  assert.equal(current().title, 'Bob')
+})
+
+test('overlapping failed task changes unwind to the last saved state in either response order', async t => {
+  const task = { id: 't1', groupId: gid, title: 'original', status: 'todo', updatedAt: 1 }
+  const current = () => getState().tasks[gid][0]
+  const gates = []
+  t.mock.method(globalThis, 'fetch', async () => {
+    const gate = Promise.withResolvers()
+    gates.push(gate)
+    await gate.promise
+    return Response.json({}, { status: 503 })
+  })
+  for (const first of [0, 1]) {
+    gates.length = 0
+    setState({ tasks: { [gid]: [task] } })
+    const pending = [updateTask(task, { status: 'doing' }), updateTask(task, { status: 'done' })]
+    assert.equal(current().status, 'done')
+    gates[first].resolve()
+    await assert.rejects(pending[first])
+    assert.equal(current().status, first === 0 ? 'done' : 'doing')
+    gates[1 - first].resolve()
+    await assert.rejects(pending[1 - first])
+    assert.equal(current(), task)
+  }
+})
+
+test('decision snapshot retry limit applies per refresh and preserves live events', async t => {
+  const d = { id: 'd1', seq: 2, groupId: gid, askTo: { id: 'alice' }, status: 'open' }
+  let requests = 0
+  t.mock.method(globalThis, 'fetch', async () => {
+    requests++
+    if (requests <= 5) {
+      applyDecisionEvent({ groupId: gid, decision: { ...d, status: 'answered' } })
+      return Response.json({ decisions: [d] })
+    }
+    return Response.json({ decisions: [] })
+  })
+  setState({ decisions: [d], decisionsState: 'fresh' })
+  await loadDecisions()
+  await setImmediate()
+  assert.equal(requests, 4)
+  assert.equal(getState().decisions.length, 0)
+  assert.equal(getState().decisionsState, 'unknown')
+  await loadDecisions()
+  await setImmediate()
+  assert.equal(requests, 6)
+  assert.equal(getState().decisionsState, 'fresh')
+})
+
+test('an older page fetch cannot overwrite a newer cached result', async t => {
+  const slow = Promise.withResolvers()
+  let n = 0
+  t.mock.method(globalThis, 'fetch', async () => {
+    const id = ++n
+    if (id === 1) await slow.promise
+    return Response.json({ id })
+  })
+  const first = getAndKeep('/orgs')
+  await getAndKeep('/orgs')
+  slow.resolve()
+  assert.deepEqual(await first, { id: 1 })
+  assert.deepEqual(lastGet('/orgs'), { id: 2 })
 })

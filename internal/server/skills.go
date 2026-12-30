@@ -120,7 +120,7 @@ func (s *Server) getSkills(c *ctx) (any, error) {
 	if c.a.isAgent() {
 		owner = c.a.OwnerID
 	}
-	return obj{"skills": s.ownerSkillsFor(owner, s.actorLang(c.a))}, nil
+	return etagJSON(c, obj{"skills": s.ownerSkillsFor(owner, s.actorLang(c.a))})
 }
 
 // PUT /skills/{name} {body}: "" goes back to pichat's default.

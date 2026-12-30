@@ -765,22 +765,50 @@ export async function createTask(
   return t
 }
 
+// If two writes fail out of order, the later rollback must skip any
+// already-rejected optimistic row. Entries expire with the row objects.
+const rejectedTaskRows = new WeakMap<Task, Task>()
+
 export async function updateTask(
   t: Pick<Task, 'id' | 'groupId' | 'scopeVersion'>,
-  patch: { title?: string; note?: string; assigneeId?: string | null; status?: string; risk?: Task['risk']; review?: 'pass' | 'reject' }
+  patch: { title?: string; note?: string; assigneeId?: string | null; status?: Task['status']; risk?: Task['risk']; review?: 'pass' | 'reject' }
     & Pick<Task, 'blockedBy' | 'goal' | 'independentReview' | 'reviewerId' | 'leadId' | 'deliverySeq' | 'freezeReason' | 'dependsOn'>,
 ): Promise<Task | null> {
-  const r = await api<{ task?: unknown }>('PATCH', `/tasks/${encodeURIComponent(t.id)}`, { ...patch, scopeVersion: t.scopeVersion || undefined })
-  const next = taskOf(r)
-  if (next) applyTaskEvent({ groupId: next.groupId || t.groupId, task: next })
-  return next
+  const prev = getState().tasks[t.groupId]?.find(row => row.id === t.id)
+  const optimistic = prev && patch.status && prev.status !== patch.status
+    ? { ...prev, status: patch.status }
+    : null
+  if (optimistic) {
+    setState(s => ({ tasks: { ...s.tasks, [t.groupId]: s.tasks[t.groupId].map(row => row === prev ? optimistic : row) } }))
+  }
+  try {
+    const r = await api<{ task?: unknown }>('PATCH', `/tasks/${encodeURIComponent(t.id)}`, { ...patch, scopeVersion: t.scopeVersion || undefined })
+    const next = taskOf(r)
+    if (next) applyTaskEvent({ groupId: next.groupId || t.groupId, task: next })
+    return next
+  } catch (e) {
+    if (optimistic && prev) {
+      rejectedTaskRows.set(optimistic, prev)
+      // Never roll back an SSE replacement, a later edit, or another account.
+      const rows = getState().tasks[t.groupId]
+      if (rows?.includes(optimistic)) {
+        let saved = prev
+        while (rejectedTaskRows.has(saved)) saved = rejectedTaskRows.get(saved)!
+        setState(s => ({ tasks: { ...s.tasks, [t.groupId]: rows.map(row => row === optimistic ? saved : row) } }))
+      }
+    }
+    throw e
+  }
 }
 
 // ---- decisions (v0.4.0) ----
 
 let decisionFetch = 0
 let decisionUpdates = 0
-export async function loadDecisions() {
+export function loadDecisions() {
+  return fetchDecisions(3)
+}
+async function fetchDecisions(retries: number): Promise<void> {
   const fetchId = ++decisionFetch
   const revision = decisionUpdates
   const controller = new AbortController()
@@ -790,7 +818,8 @@ export async function loadDecisions() {
     if (fetchId !== decisionFetch) return
     // A delayed snapshot must not bring back decisions already answered on another device.
     if (revision !== decisionUpdates) {
-      void loadDecisions()
+      if (retries > 0) return fetchDecisions(retries - 1)
+      setState({ decisionsState: 'unknown' })
       return
     }
     if (!Array.isArray(r.decisions)) {

@@ -98,7 +98,8 @@ export function errorText(e: unknown): string {
 
 // Last answer to each page GET, so a page opened again shows it at once and refreshes in the
 // background (over a slow link every wait is a full round trip). Cleared on logout.
-let lastGets = new Map<string, unknown>()
+const lastGets = new Map<string, unknown>()
+const pendingGets = new Map<string, symbol>()
 
 /** The last answer kept by getAndKeep for this path, if any. */
 export function lastGet<T>(path: string): T | undefined {
@@ -107,15 +108,22 @@ export function lastGet<T>(path: string): T | undefined {
 
 /** GET path and keep the answer for lastGet. */
 export async function getAndKeep<T = Record<string, unknown>>(path: string, opts?: { signal?: AbortSignal }): Promise<T> {
-  const cache = lastGets
-  const r = await api<T>('GET', path, undefined, opts)
-  cache.set(path, r)
-  return r
+  // An older prefetch may resolve after a refresh. Return its result to its
+  // caller, but never overwrite the newer entry or repopulate a cleared cache.
+  const ticket = Symbol()
+  pendingGets.set(path, ticket)
+  try {
+    const r = await api<T>('GET', path, undefined, opts)
+    if (pendingGets.get(path) === ticket && !opts?.signal?.aborted) lastGets.set(path, r)
+    return r
+  } finally {
+    if (pendingGets.get(path) === ticket) pendingGets.delete(path)
+  }
 }
 
-// Replace the map so a pending prefetch cannot repopulate it after a membership change.
 export function forgetGets() {
-  lastGets = new Map()
+  pendingGets.clear()
+  lastGets.clear()
 }
 
 export function resetApiSession() {

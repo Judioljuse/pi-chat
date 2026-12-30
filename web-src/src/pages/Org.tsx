@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowLeftRight, Network, Pencil, Plus, Trash2 } from 'lucide-react'
 import { AgentStateChip } from '@/components/pichat/agent-state'
 import { PrincipalAvatar } from '@/components/pichat/avatar'
@@ -586,15 +586,24 @@ export function Org() {
   const [list, setList] = useState<OrgAgent[] | null>(() => lastGet<{ agents: OrgAgent[] }>('/agents/overview')?.agents ?? null)
   const [orgs, setOrgs] = useState<OrgUnit[]>(() => lastGet<{ orgs: OrgUnit[] }>('/orgs')?.orgs ?? [])
   const [newName, setNewName] = useState('')
-  const load = () =>
+  const loadSeq = useRef(0)
+  const load = () => {
+    const seq = ++loadSeq.current
     Promise.all([
-      getAndKeep<{ agents: OrgAgent[] }>('/agents/overview').then((r) => setList(r.agents ?? [])),
-      getAndKeep<{ orgs: OrgUnit[] }>('/orgs').then((r) => setOrgs(r.orgs ?? [])),
-    ]).catch(fail)
+      getAndKeep<{ agents: OrgAgent[] }>('/agents/overview'),
+      getAndKeep<{ orgs: OrgUnit[] }>('/orgs'),
+    ]).then(([ao, og]) => {
+      if (seq !== loadSeq.current) return
+      setList(ao.agents ?? [])
+      setOrgs(og.orgs ?? [])
+    }, (e) => {
+      if (seq === loadSeq.current) fail(e)
+    })
+  }
   useEffect(() => {
     load()
-    const t = setInterval(load, 60000)
-    return () => clearInterval(t)
+    const t = setInterval(() => { if (!document.hidden) load() }, 60000)
+    return () => { clearInterval(t); loadSeq.current++ }
   }, [])
   const byId = useMemo(() => new Map((list ?? []).map((a) => [a.id, a])), [list])
   // Heads: agents nobody has as a helper. A head's organisation is its tree's.

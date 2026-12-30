@@ -383,11 +383,18 @@ export function AgentOverview() {
   useEffect(() => {
     if (!o) return
     const latest = new Map(o.agents.map((a) => [a.id, a]))
-    setState((s) => ({ agents: s.agents?.map((a) => {
-      const row = latest.get(a.id)
-      if (!row?.presence || a.online || a.disabled || row.state !== 'offline' || (row.lastSeenAt ?? 0) < (a.lastSeenAt ?? 0)) return a
-      return { ...a, presence: row.presence, lastSeenAt: row.lastSeenAt }
-    }) ?? null }))
+    setState((s) => {
+      if (!s.agents) return {}
+      let changed = false
+      const next = s.agents.map((a) => {
+        const row = latest.get(a.id)
+        if (!row?.presence || a.online || a.disabled || row.state !== 'offline' || (row.lastSeenAt ?? 0) < (a.lastSeenAt ?? 0)) return a
+        if (row.presence === a.presence && (row.lastSeenAt ?? 0) === (a.lastSeenAt ?? 0)) return a
+        changed = true
+        return { ...a, presence: row.presence, lastSeenAt: row.lastSeenAt }
+      })
+      return changed ? { agents: next } : {}
+    })
   }, [o])
   if (err && !o) return null
   if (!o)

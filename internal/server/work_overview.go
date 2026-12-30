@@ -165,7 +165,7 @@ func (s *Server) getWorkOverview(c *ctx) (any, error) {
 	if err = s.finishWorkstreamRead(tx, user, gids); err != nil {
 		return nil, err
 	}
-	return obj{"tasks": tasks, "plans": plans, "dispatch": dispatch, "clipped": clipped}, nil
+	return etagJSON(c, obj{"tasks": tasks, "plans": plans, "dispatch": dispatch, "clipped": clipped})
 }
 
 func fillWorkPlans(tx *sql.Tx, plans map[string]*workPlan, ids []string, dispatch map[string]string, user string) error {

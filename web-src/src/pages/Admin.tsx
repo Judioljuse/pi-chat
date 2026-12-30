@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, RefreshCw } from 'lucide-react'
 import { CopyField } from '@/components/pichat/copy-field'
 import { PrincipalAvatar } from '@/components/pichat/avatar'
@@ -28,11 +28,13 @@ export function Admin() {
     return kept ? { loading: true, users: kept.users ?? [] } : { loading: true }
   })
 
+  const seqRef = useRef(0)
   const reload = useCallback(() => {
+    const seq = ++seqRef.current
     setSt((s) => ({ ...s, loading: true }))
     getAndKeep<{ users: AdminUser[] }>('/admin/users').then(
-      (r) => setSt({ loading: false, users: r.users ?? [] }),
-      (error) => setSt({ loading: false, error }),
+      (r) => { if (seq === seqRef.current) setSt({ loading: false, users: r.users ?? [] }) },
+      (error) => { if (seq === seqRef.current) setSt({ loading: false, error }) },
     )
   }, [])
 
