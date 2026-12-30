@@ -347,3 +347,45 @@ INSERT INTO mentions(target_id,group_id,seq,reason) SELECT 'a',group_id,seq,'men
 		}
 	}
 }
+
+func TestMigrateFromV58(t *testing.T) {
+	db, err := sql.Open("sqlite", dsn(filepath.Join(t.TempDir(), "pichat.db")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for _, migration := range migrations[:58] {
+		if _, err = db.Exec(migration); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err = db.Exec(`
+PRAGMA user_version=58;
+INSERT INTO principals(id,kind,name,display_name,created_at) VALUES('u','human','me','Me',1);
+INSERT INTO principals(id,kind,name,display_name,owner_id,created_at) VALUES('a','agent','bot','Bot','u',1);
+INSERT INTO groups(id,kind,name,owner_id,created_at) VALUES('g','group','test','u',1);
+INSERT INTO tasks(id,group_id,title,status,created_by,created_at,updated_by,updated_at) VALUES('t1','g','check','doing','u',1,'u',1);
+INSERT INTO task_tidy(id,owner,agent,epoch,model,instruction,lang,state,created_at,updated_at,total) VALUES('j1','u','a',0,'m','','zh','running',1,1,1);
+INSERT INTO task_tidy_items(job_id,pos,task_id,digest,state) VALUES('j1',1,'t1','d1','active');
+`); err != nil {
+		t.Fatal(err)
+	}
+	if err = migrate(db); err != nil {
+		t.Fatal(err)
+	}
+	var summary, lease string
+	var exp int64
+	if err := db.QueryRow(`SELECT human_summary FROM live_tasks WHERE id='t1'`).Scan(&summary); err != nil || summary != "" {
+		t.Fatalf("human_summary: %q %v", summary, err)
+	}
+	if _, err := db.Exec(`UPDATE task_tidy_items SET lease='l1',expires=9999 WHERE job_id='j1' AND pos=1`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE principals SET handoff_note_seq=1 WHERE id='a'`); err != nil {
+		t.Fatal(err)
+	}
+	var state string
+	if err := db.QueryRow(`SELECT state,lease,expires FROM task_tidy_items WHERE job_id='j1' AND pos=1`).Scan(&state, &lease, &exp); err != nil || state != "queued" || lease != "" || exp != 0 {
+		t.Fatalf("trigger failed to clear item lease: state=%q lease=%q exp=%d err=%v", state, lease, exp, err)
+	}
+}

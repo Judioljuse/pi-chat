@@ -220,6 +220,11 @@ export function GoalDetail({ goal: g, render }: { goal: WorkGoal; render: TaskRe
   const jobs = executionSummary(g.plans)
   const lineTask = g.line && g.tasks.find((x) => parsePrefix(x.title)?.segs[0] === g.line)
   const single = g.parts.length === 1 && !g.plans.length
+  const focusTask = g.parts.find((p) => p.task && !closed(p.phase))?.task || g.tasks[0]
+  const focusReading = focusTask?.reading
+  const focusBackground = focusReading?.background || (!focusReading ? focusTask?.goal : '')
+  const focusNext = !closed(g.phase) ? focusReading?.next : ''
+  const focusPlainSummary = !focusReading && focusTask?.summary && focusTask.summary !== g.summary ? focusTask.summary : ''
   // A one-task line can still have two different names, e.g. "Weekly
   // report" and "Check last week's expenses". Keep the action visible.
   const inline = single && (!g.line || g.title === g.parts[0].title)
@@ -268,8 +273,21 @@ export function GoalDetail({ goal: g, render }: { goal: WorkGoal; render: TaskRe
       </div>
       <div className="flex items-start gap-3 rounded-card border border-border bg-muted/45 px-3.5 py-3.5">
         <Icon className={cn('mt-0.5 size-4.5 shrink-0', attention(g.phase) ? 'text-mention-me' : 'text-brand')} />
-        <div className="min-w-0 space-y-1">
+        <div className="min-w-0 space-y-1.5">
           <p className="text-sm leading-[1.55] font-medium">{g.summary}</p>
+          {focusPlainSummary && <p className="text-[13px] leading-[1.55] text-body">{focusPlainSummary}</p>}
+          {focusBackground && focusBackground !== g.summary && (
+            <p className="text-[12.5px] leading-[1.55] text-muted-foreground">
+              <span className="mr-1.5 font-medium text-body">{t('背景')}</span>
+              {focusBackground}
+            </p>
+          )}
+          {focusNext && focusNext !== g.summary && (
+            <p className="text-[12.5px] leading-[1.55] text-muted-foreground">
+              <span className="mr-1.5 font-medium text-body">{t('下一步')}</span>
+              {focusNext}
+            </p>
+          )}
           {g.interruption && (
             <div>
               <BlockTime since={g.interruption.since} exact />

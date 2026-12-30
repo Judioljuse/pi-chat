@@ -7,6 +7,12 @@ func init() {
 	i18n.Add(map[string]string{
 		"请选择与当前账号匹配的 PiChat 整理稿": "Choose a PiChat task draft for this account.",
 		"请用 blockedBy 写明缺什么或哪一步失败，不能只写编号或代号。例行值守、取消和移交请记入进度。": "Explain the missing input or failed step in blockedBy. An ID or code alone is insufficient. Record routine monitoring, cancellations and handoffs in progress.",
+		"summary 是给人看的白话摘要，请用日常语言写清目的、进展和影响，不要堆砌提交号、代码路径或内部代号（技术细节请写到 progress 或 note）": "summary is a plain-language briefing for humans. Explain the purpose, current status and impact without commit hashes, file paths or internal codes (put technical details in progress or note).",
+		"每张决定卡只问一件事，不要把 ①②③ 多个问题打包在一张卡里。请拆分提问，把背景依据放进群消息并用 refs 引用": "Ask only one question per decision card instead of bundling multiple numbered items. Split separate choices and cite background details in refs.",
+		"决定问题过长且包含过多代码参数、路径或提交号。请用 1–3 句日常白话说明需要拍板的事和影响，技术依据放到相关消息并用 refs 引用": "The question is too long and packed with code flags, paths or commit hashes. State the choice and impact in 1–3 plain sentences and put technical evidence in a group message cited via refs.",
+		"不要把多个独立事项打包成「全按建议/全部批准」选项，请拆成独立决定卡": "Do not bundle unrelated decisions into an approve-all option. Split them into separate decision cards.",
+		"｜白话摘要 %s": " | Summary %s",
+		"没有要改的内容：给 dependsOn、title、status、note、assignee、risk、review、blockedBy、progress 或 summary": "Nothing to change: provide dependsOn, title, status, note, assignee, risk, review, blockedBy, progress or summary",
 		"交付消息已撤回，需要重新提交":                     "The delivery message was withdrawn. A new submission is needed.",
 		"任务或权限有变化，请重新核对清单":                   "Tasks or permissions changed. Review the list again.",
 		"请先恢复这些任务依赖的前置任务":                    "Restore these tasks’ prerequisites first.",

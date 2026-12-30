@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -112,4 +113,28 @@ func (s *Server) briefSchema(a *actor) obj {
 		"risk":           field(s.ta(a, "最大风险、不可撤回的动作、还没核实的条件。")),
 		"recommendation": field(s.ta(a, "明确建议选哪项并解释原因。证据不足就说缺什么，不猜测。")),
 	}}
+}
+
+var (
+	// i18n-ignore: omnibus option prefix matching
+	omnibusOption = regexp.MustCompile(`^(?:全按建议|全部批准|全部同意|全部采用|approve all|accept all)`)
+)
+
+// Reject bundled multi-question or jargon-heavy decision prompts from agents so
+// owners receive focused, plain-language questions instead of code dumps.
+func checkDecisionReadability(q string, opts []string) error {
+	runes := utf8.RuneCountInString(q)
+	if runes > 260 && ((strings.Contains(q, "①") && strings.Contains(q, "②")) ||
+		(strings.Contains(q, "1)") && strings.Contains(q, "2)") && strings.Contains(q, "3)"))) {
+		return badRequest("每张决定卡只问一件事，不要把 ①②③ 多个问题打包在一张卡里。请拆分提问，把背景依据放进群消息并用 refs 引用")
+	}
+	if runes > 360 && countJargonTokens(q) >= 3 {
+		return badRequest("决定问题过长且包含过多代码参数、路径或提交号。请用 1–3 句日常白话说明需要拍板的事和影响，技术依据放到相关消息并用 refs 引用")
+	}
+	for _, o := range opts {
+		if omnibusOption.MatchString(strings.ToLower(strings.TrimSpace(o))) && strings.Count(o, "；")+strings.Count(o, ";") >= 2 { // i18n-ignore
+			return badRequest("不要把多个独立事项打包成「全按建议/全部批准」选项，请拆成独立决定卡")
+		}
+	}
+	return nil
 }

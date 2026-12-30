@@ -105,10 +105,11 @@ test('a real Responses round trip pins the model, batches JSON, strips extra fie
     PICHAT_TIDY_URL: 'http://127.0.0.1:' + server.address().port + '/responses',
     PICHAT_TIDY_MODELS: 'editor',
     PICHAT_TIDY_API_KEY: 'test-key',
+    PICHAT_TIDY_CONCURRENCY: '1',
   });
   agent.call = async (method, path, data) => {
     assert.equal(method, 'POST');
-    if (path === '/me/task-tidy/claim') return { ...batch, lease: 'test-lease-' + reports.length };
+    if (path.startsWith('/me/task-tidy/claim')) return { ...batch, lease: 'test-lease-' + reports.length };
     assert.equal(path, '/me/task-tidy/result');
     reports.push(data);
     return { more: reports.length === 1 };
@@ -336,4 +337,128 @@ test('single-record streaming accepts only a complete response and cancellation 
   agent.onEvent('task_tidy_cancel', JSON.stringify({ id: batch.id }));
   assert.equal((await pending).error, 'timeout');
   await cancelled;
+});
+
+test('claude agent with Anthropic gateway routes directly over HTTP without CLI spawn and preserves chat daily cap', async (t) => {
+  const seen = [];
+  const server = createServer(async (req, res) => {
+    let raw = '';
+    for await (const chunk of req) raw += chunk;
+    seen.push({ url: req.url, headers: req.headers, body: JSON.parse(raw) });
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(
+      JSON.stringify({
+        content: [
+          {
+            type: 'text',
+            text: '以下是整理结果：\n{"items":[{"pos":4,"title":"核实作废安排","topic":"发布核查"}]}',
+          },
+        ],
+      }),
+    );
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+
+  const env = {
+    ANTHROPIC_BASE_URL: 'http://127.0.0.1:' + server.address().port,
+    ANTHROPIC_AUTH_TOKEN: 'anth-secret-key',
+    ANTHROPIC_DEFAULT_SONNET_MODEL: 'deepseek-v4.1-flash',
+    CLAUDE_CONFIG_DIR: mkdtempSync(join(tmpdir(), 'tidy-claude-cfg-')),
+  };
+  t.after(() => rmSync(env.CLAUDE_CONFIG_DIR, { recursive: true, force: true }));
+
+  const routes = taskTidyRoutes('claude', env, ['sonnet', 'deepseek-v4.1-flash']);
+  assert.equal(routes.get('sonnet').anthropic, true);
+  assert.equal(routes.get('sonnet').model, 'deepseek-v4.1-flash');
+  assert.equal(routes.get('sonnet').url.pathname, '/v1/messages');
+
+  const agent = fixture('claude', env);
+  agent.models = ['sonnet', 'deepseek-v4.1-flash'];
+  agent.spawnAgent = async () => {
+    throw new Error('must not spawn claude CLI when direct HTTP gateway is configured');
+  };
+  const reply = await agent.runTidyBatch({ ...batch, model: 'sonnet' }, new AbortController());
+  assert.deepEqual(reply.items, [{ pos: 4, title: '核实作废安排', topic: '发布核查' }]);
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].url, '/v1/messages');
+  assert.equal(seen[0].headers['x-api-key'], 'anth-secret-key');
+  assert.equal(seen[0].body.model, 'deepseek-v4.1-flash');
+  assert.equal(seen[0].body.temperature, 0.2);
+  assert.deepEqual(seen[0].body.thinking, { type: 'disabled' });
+  // Dedicated tidyDaily counter is used instead of chat daily counter!
+  assert.equal(agent.state.daily, undefined);
+  assert.equal(agent.state.tidyDaily.count, 1);
+
+  // Also verify graceful retry when a gateway rejects the thinking field with HTTP 400.
+  let compatCalls = 0;
+  const compat = createServer(async (req, res) => {
+    let raw = '';
+    for await (const chunk of req) raw += chunk;
+    const b = JSON.parse(raw);
+    compatCalls++;
+    if (b.thinking) {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: { message: 'unknown parameter: thinking is not supported' } }));
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ content: [{ type: 'text', text: '{"items":[{"pos":4,"title":"兼容模式成功"}]}' }] }));
+  });
+  compat.listen(0, '127.0.0.1');
+  await once(compat, 'listening');
+  t.after(() => compat.close());
+  const compatAgent = fixture('claude', { ...env, ANTHROPIC_BASE_URL: 'http://127.0.0.1:' + compat.address().port });
+  compatAgent.models = ['sonnet'];
+  const compatReply = await compatAgent.runTidyBatch({ ...batch, model: 'sonnet' }, new AbortController());
+  assert.equal(compatCalls, 2);
+  assert.deepEqual(compatReply.items, [{ pos: 4, title: '兼容模式成功' }]);
+});
+
+test('concurrent tidy pool runs batches in parallel and shrinks batch size on recoverable timeout', async (t) => {
+  let inflight = 0, peak = 0;
+  const claimQueries = [];
+  const server = createServer(async (req, res) => {
+    inflight++;
+    peak = Math.max(peak, inflight);
+    let raw = '';
+    for await (const chunk of req) raw += chunk;
+    const body = JSON.parse(raw);
+    const items = JSON.parse(body.messages[0].content).items;
+    await new Promise((r) => setTimeout(r, 35));
+    inflight--;
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ content: [{ type: 'text', text: JSON.stringify({ items: items.map((x) => ({ pos: x.pos, title: 'ok-' + x.pos })) }) }] }));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+
+  const env = {
+    ANTHROPIC_BASE_URL: 'http://127.0.0.1:' + server.address().port,
+    ANTHROPIC_AUTH_TOKEN: 'anth-key',
+    CLAUDE_CONFIG_DIR: mkdtempSync(join(tmpdir(), 'tidy-pool-cfg-')),
+  };
+  t.after(() => rmSync(env.CLAUDE_CONFIG_DIR, { recursive: true, force: true }));
+  const agent = fixture('claude', env);
+  agent.models = ['deepseek-v4.1-flash'];
+  let nextBatch = 0;
+  const results = [];
+  agent.call = async (method, path, data) => {
+    if (path.startsWith('/me/task-tidy/claim')) {
+      claimQueries.push(path);
+      if (nextBatch >= 3) return {};
+      const n = ++nextBatch;
+      return { id: 'job-p', lease: 'l-' + n, model: 'deepseek-v4.1-flash', lang: 'zh', instruction: '', items: [{ pos: n, title: 't' + n }] };
+    }
+    assert.equal(path, '/me/task-tidy/result');
+    assert.equal(data.recoverable, true);
+    results.push(data);
+    return { more: results.length < 3, shrink: results.length === 1 };
+  };
+  await agent.drainTidy();
+  assert.equal(results.length, 3);
+  assert.ok(peak >= 2, 'expected concurrent batches, peak=' + peak);
+  assert.ok(claimQueries.some((q) => q.includes('concurrent=1')));
 });

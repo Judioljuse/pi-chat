@@ -734,6 +734,11 @@ func (s *Server) createDecision(a *actor, r decisionReq) (obj, error) {
 	if len(opts) < 2 || len(opts) > maxDecisionOpts {
 		return nil, badRequest("选项 2 到 %d 个", maxDecisionOpts)
 	}
+	if a.isAgent() && len(r.Changes) == 0 {
+		if err := checkDecisionReadability(q, opts); err != nil {
+			return nil, err
+		}
+	}
 	to := a.OwnerID
 	if w := strings.TrimSpace(r.To); w != "" {
 		if to, err = s.resolveAssignee(s.db.R, a, gid, w); err != nil {

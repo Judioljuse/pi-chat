@@ -689,3 +689,156 @@ func TestHistoryDraftCannotFollowNamesToAnotherServer(t *testing.T) {
 		}
 	}
 }
+
+func TestHistoryTidyScopesAndIncrementalCounts(t *testing.T) {
+	e := newEnv(t)
+	owner := e.human("owner")
+	g := owner.group("work")
+	bot := tidyBot(t, e, owner, g)
+	open1 := historyTask(owner, g, "核对一月账单", "doing", "等财务确认")
+	owner.ok("PATCH", "/tasks/"+open1, obj{"assigneeId": bot.id})
+	open2 := historyTask(owner, g, "修复登录超时", "blocked", "缺日志")
+	done1 := historyTask(owner, g, "十二月归档", "done", "已结束")
+
+	st := owner.ok("GET", tidyPath, nil)
+	if st["count"] != float64(3) || st["openCount"] != float64(2) || st["pendingOpenCount"] != float64(2) || st["pendingCount"] != float64(3) {
+		t.Fatalf("initial counts: %+v", st)
+	}
+	// Run scoped open-only cleanup: skips done1 completely.
+	job := owner.ok("POST", tidyPath, obj{"action": "start", "agentId": bot.id, "model": "editor-1", "scope": "open", "total": 2})["job"].(obj)
+	if job["total"] != float64(2) {
+		t.Fatal(job)
+	}
+	batch := bot.ok("POST", claimPath+"?limit=4&concurrent=1", nil)
+	items := batch["items"].([]any)
+	if len(items) != 2 {
+		t.Fatalf("expected 2 open tasks, got %d", len(items))
+	}
+	var ans []obj
+	for _, x := range items {
+		m := x.(obj)
+		ans = append(ans, obj{"pos": m["pos"], "title": "白话：" + m["title"].(string)})
+	}
+	bot.ok("POST", resultPath, tidyReply(batch, ans))
+	owner.ok("POST", tidyPath, obj{"action": "apply", "id": job["id"]})
+
+	// Alarm (NextCheckAt) must NOT invalidate an applied reading.
+	cmd := runToken(t, e, bot, g, "project")
+	if txt, isErr := botTool(t, e, cmd.token, "wake_me", obj{"taskId": open1, "inMinutes": 30, "note": "check"}); isErr {
+		t.Fatalf("wake_me failed: %s", txt)
+	}
+	if findHistory(owner, open1)["reading"] == nil {
+		t.Fatal("alarm invalidated valid reading")
+	}
+	st = owner.ok("GET", tidyPath, nil)
+	if st["pendingOpenCount"] != float64(0) || st["pendingCount"] != float64(1) {
+		t.Fatalf("after open apply: %+v", st)
+	}
+	// Updating open2 makes only open2 pending-open; running pending-open keeps open1's reading intact!
+	owner.ok("PATCH", "/tasks/"+open2, obj{"progress": "已拿到最新日志"})
+	st = owner.ok("GET", tidyPath, nil)
+	if st["pendingOpenCount"] != float64(1) || st["pendingCount"] != float64(2) {
+		t.Fatalf("after updating open2: %+v", st)
+	}
+	inc := owner.ok("POST", tidyPath, obj{"action": "start", "agentId": bot.id, "model": "editor-1", "scope": "pending-open", "total": 1})["job"].(obj)
+	b2 := bot.ok("POST", claimPath+"?limit=4&concurrent=1", nil)
+	if len(b2["items"].([]any)) != 1 {
+		t.Fatalf("expected 1 incremental task, got %+v", b2)
+	}
+	bot.ok("POST", resultPath, tidyReply(b2, []obj{{"pos": b2["items"].([]any)[0].(obj)["pos"], "title": "新版白话标题"}}))
+	owner.ok("POST", tidyPath, obj{"action": "apply", "id": inc["id"]})
+	if findHistory(owner, open1)["reading"].(obj)["title"] != "白话：核对一月账单" ||
+		findHistory(owner, open2)["reading"].(obj)["title"] != "新版白话标题" ||
+		findHistory(owner, done1)["reading"] != nil {
+		t.Fatalf("incremental apply lost prior reading or touched done task")
+	}
+}
+
+func TestHistoryTidyConcurrentLeasesAndAdaptiveShrink(t *testing.T) {
+	e := newEnv(t)
+	owner := e.human("owner")
+	g1, g2 := owner.group("g1"), owner.group("g2")
+	bot := tidyBot(t, e, owner, g1)
+	for i := 0; i < 4; i++ {
+		historyTask(owner, g1, "g1 task", "doing", "note")
+	}
+	for i := 0; i < 2; i++ {
+		historyTask(owner, g2, "g2 task", "doing", "note")
+	}
+	job := owner.ok("POST", tidyPath, obj{"action": "start", "agentId": bot.id, "model": "editor-1", "scope": "all", "total": 6})["job"].(obj)
+
+	// Two concurrent claims must succeed simultaneously with distinct leases!
+	c1 := bot.ok("POST", claimPath+"?limit=4&concurrent=1", nil)
+	c2 := bot.ok("POST", claimPath+"?limit=4&concurrent=1", nil)
+	if c1["lease"] == nil || c2["lease"] == nil || c1["lease"] == c2["lease"] {
+		t.Fatalf("expected distinct concurrent leases: c1=%v c2=%v", c1, c2)
+	}
+	// Third claim while no queued items remain returns pending:true (waits for siblings).
+	if c3 := bot.ok("POST", claimPath+"?limit=4&concurrent=1", nil); c3["pending"] != true {
+		t.Fatalf("expected pending while siblings active: %v", c3)
+	}
+	// Multi-item batch c1 times out with recoverable=true -> re-queues items and returns shrink=true without pausing job!
+	r1 := bot.ok("POST", resultPath, obj{"id": job["id"], "lease": c1["lease"], "error": "timeout", "recoverable": true})
+	if r1["more"] != true || r1["shrink"] != true {
+		t.Fatalf("expected adaptive shrink, got %v", r1)
+	}
+	if st := owner.ok("GET", tidyPath, nil)["job"].(obj); st["state"] != "running" {
+		t.Fatalf("job paused on recoverable multi-item timeout: %v", st)
+	}
+	// Finish c2 cleanly.
+	var ans2 []obj
+	for _, x := range c2["items"].([]any) {
+		ans2 = append(ans2, obj{"pos": x.(obj)["pos"], "title": "已完成整理"})
+	}
+	bot.ok("POST", resultPath, obj{"id": job["id"], "lease": c2["lease"], "items": ans2, "recoverable": true})
+
+	// Retry c1 items at limit=1: let first fail permanently (timeout), rest succeed -> job reaches review without stalling!
+	c1Count := len(c1["items"].([]any))
+	for i := 0; i < c1Count; i++ {
+		one := bot.ok("POST", claimPath+"?limit=1&concurrent=1", nil)
+		items := one["items"].([]any)
+		if len(items) != 1 {
+			t.Fatalf("expected 1 item, got %v", one)
+		}
+		if i == 0 {
+			bot.ok("POST", resultPath, obj{"id": job["id"], "lease": one["lease"], "error": "timeout", "recoverable": true})
+		} else {
+			bot.ok("POST", resultPath, obj{"id": job["id"], "lease": one["lease"], "items": []obj{{"pos": items[0].(obj)["pos"], "title": "单条整理成功"}}, "recoverable": true})
+		}
+	}
+	done := owner.ok("GET", tidyPath, nil)["job"].(obj)
+	if done["state"] != "review" || done["ready"] != float64(5) || done["failed"] != float64(1) {
+		t.Fatalf("expected review with 5 ready + 1 failed, got %v", done)
+	}
+}
+
+func TestTaskHumanSummaryDualTrackAndGuard(t *testing.T) {
+	e := newEnv(t)
+	owner := e.human("owner")
+	g := owner.group("team")
+	bot := e.agent(owner, "Lead", g)
+
+	// Agent submitting jargon dump as summary gets rejected.
+	if msg, bad := botTool(t, e, bot.token, "task_add", obj{
+		"groupId":   g,
+		"title":     "修复发布脚本",
+		"dependsOn": []string{},
+		"summary":   "提交 0ffbe323 合并 master e37a26d9，premerge 1019/0，app.py FACTOR_CENTER_DISABLE_WORKER==\"0\"",
+	}); !bad || !strings.Contains(msg, "summary") {
+		t.Fatalf("expected jargon summary rejection, got bad=%v msg=%q", bad, msg)
+	}
+	// Plain-language summary + technical note/progress both succeed cleanly.
+	if msg, bad := botTool(t, e, bot.token, "task_add", obj{
+		"groupId":   g,
+		"title":     "核对发布前热改提交",
+		"dependsOn": []string{},
+		"note":      "commit 0ffbe323, premerge 1019/0, app.py checked",
+		"summary":   "已把昨晚的线上临时修改整理成正式代码并测完，等负责人确认后下午即可发布。",
+	}); bad {
+		t.Fatalf("clean summary rejected: %s", msg)
+	}
+	tasks := owner.ok("GET", "/work-overview", nil)["tasks"].([]any)
+	if len(tasks) != 1 || tasks[0].(obj)["summary"] != "已把昨晚的线上临时修改整理成正式代码并测完，等负责人确认后下午即可发布。" {
+		t.Fatalf("summary missing from work-overview: %v", tasks)
+	}
+}

@@ -33,7 +33,15 @@ type Job = {
   online: boolean
   updatedAt: number
 }
-type Status = { job?: Job; agents?: Agent[]; count?: number }
+type Status = {
+  job?: Job
+  agents?: Agent[]
+  count?: number
+  openCount?: number
+  pendingOpenCount?: number
+  pendingCount?: number
+}
+type TidyScope = 'pending-open' | 'open' | 'pending' | 'all'
 type Action = (action: string, extra?: object) => Promise<void>
 type Entry = {
   id: string
@@ -77,12 +85,18 @@ function progressText(j: Job) {
 function Start({
   agents,
   count,
+  openCount,
+  pendingOpenCount,
+  pendingCount,
   busy,
   act,
   refresh,
 }: {
   agents: Agent[]
   count: number
+  openCount: number
+  pendingOpenCount: number
+  pendingCount: number
   busy: boolean
   act: Action
   refresh: () => void
@@ -90,6 +104,25 @@ function Start({
   const [id, choose] = useState('')
   const [model, pick] = useState('')
   const [instruction, write] = useState('')
+  const defaultScope: TidyScope =
+    pendingOpenCount > 0 ? 'pending-open' : openCount > 0 ? 'open' : pendingCount > 0 ? 'pending' : 'all'
+  const [scope, setScope] = useState<TidyScope>(defaultScope)
+  const scopeCounts: Record<TidyScope, number> = {
+    'pending-open': pendingOpenCount,
+    open: openCount,
+    pending: pendingCount,
+    all: count,
+  }
+  const activeScope: TidyScope = scopeCounts[scope] > 0 ? scope : defaultScope
+  const scopeTotal = scopeCounts[activeScope]
+  const scopeOptions: { value: TidyScope; label: string; count: number }[] = (
+    [
+      { value: 'pending-open', label: t('未完成且待整理'), count: pendingOpenCount },
+      { value: 'open', label: t('全部未完成'), count: openCount },
+      { value: 'pending', label: t('全部待更新（含已完成）'), count: pendingCount },
+      { value: 'all', label: t('全部任务重跑'), count: count },
+    ] satisfies { value: TidyScope; label: string; count: number }[]
+  ).filter((o) => o.count > 0)
   const draftInput = useRef<HTMLInputElement>(null)
   const [draftError, setDraftError] = useState('')
   const owner = useStore((s) => s.me?.id)
@@ -120,16 +153,39 @@ function Start({
       className="flex min-h-0 flex-col gap-4"
       onSubmit={(e) => {
         e.preventDefault()
-        if (enabled && count)
-          void act('start', { agentId: agent?.id, model: selected, instruction: instruction.trim(), total: count })
+        if (enabled && scopeTotal)
+          void act('start', {
+            agentId: agent?.id,
+            model: selected,
+            instruction: instruction.trim(),
+            scope: activeScope,
+            total: scopeTotal,
+          })
       }}
     >
       <div className={scroll}>
         <div className="space-y-1 rounded-control bg-muted/60 px-3 py-2.5">
-          <p className="font-medium">{tp('整理全部 {n} 个任务', count)}</p>
-          <p className="text-body">{t('对照同一会话的相关任务，写清进展、卡点和实际交付。证据矛盾时标明要核实什么。')}</p>
+          <p className="font-medium">{tp('整理 {n} 个任务', scopeTotal)}</p>
+          <p className="text-body">{t('默认只整理未完成或有变动的任务，已有未变动的历史改写会自动保留。')}</p>
           <p className="text-body">{t('只建议清除原文明确作废或停止的旧安排。长期未更新、受阻或已完成的任务不会因此被清除。')}</p>
         </div>
+        {scopeOptions.length > 1 && (
+          <label className="block font-medium">
+            {t('整理范围')}
+            <select
+              className={select}
+              value={activeScope}
+              onChange={(e) => setScope(e.target.value as TidyScope)}
+              disabled={busy}
+            >
+              {scopeOptions.map((o) => (
+                <option key={o.value} value={o.value}>
+                  {o.label} ({o.count})
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
         <div className="grid min-w-0 gap-3 sm:grid-cols-2">
           <label className="min-w-0 font-medium">
             {t('整理 Agent')}
@@ -228,7 +284,7 @@ function Start({
         </details>
       </div>
       <DialogFooter>
-        <Button type="submit" disabled={busy || !enabled || count < 1}>
+        <Button type="submit" disabled={busy || !enabled || scopeTotal < 1}>
           {busy ? <LoaderCircle className="animate-spin" /> : <WandSparkles />}
           {t('开始整理')}
         </Button>
@@ -637,7 +693,16 @@ export function TaskTidy({ openTrash }: { openTrash: () => void }) {
                 </button>
               )}
               {status?.agents ? (
-                <Start agents={status.agents} count={status.count || 0} busy={busy} act={act} refresh={update} />
+                <Start
+                  agents={status.agents}
+                  count={status.count || 0}
+                  openCount={status.openCount ?? status.count ?? 0}
+                  pendingOpenCount={status.pendingOpenCount ?? 0}
+                  pendingCount={status.pendingCount ?? status.count ?? 0}
+                  busy={busy}
+                  act={act}
+                  refresh={update}
+                />
               ) : (
                 !error && <LoaderCircle className="mx-auto size-5 animate-spin" aria-label={t('加载中')} />
               )}

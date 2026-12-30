@@ -43,6 +43,7 @@ func init() {
 		"新建群任务":    "Add group task",
 		"在群里建一个任务。负责人默认是你自己（状态默认 doing）；指定别人时（群昵称或 id，必须是群成员；none 表示不分配）状态默认 todo。sourceSeq 写这件事来自哪条消息的序号。不会在群里发消息。": "Create a task in the group. The assignee defaults to you (status defaults to doing); when you assign someone else (group nickname or id, must be a group member; none means unassigned) the status defaults to todo. sourceSeq is the number of the message this came from. Does not post a message in the group.",
 		"任务标题写动作和具体对象，让没看过聊天的人也能理解。保留已有主线前缀，不放工具参数或内部编号。":                                                            "Name the action and its object so the task stands alone. Keep existing workstream prefixes. Leave out tool arguments and internal IDs.",
+		"给人看的白话摘要（1–2 句，最多 300 字）：说明为什么做、现在做到哪、对结果有什么影响。禁写提交哈希、文件路径、内部编号，工程细节写到 note 或 progress。": "Plain-language summary for human owners (1–2 sentences, max 300 chars): explain why it exists, current status and impact. No commit hashes, file paths or internal codes; put engineering details in note or progress.",
 		"备注（最多 4000 字）":                "Note (at most 4000 characters)",
 		"负责人：群昵称或 id；默认你自己；none 表示不分配": "Assignee: group nickname or id; defaults to you; none means unassigned",
 		"默认：分给自己时 doing，否则 todo":       "Default: doing when assigned to yourself, otherwise todo",

@@ -128,6 +128,7 @@ type taskRow struct {
 	Rounds                                                                                     int    // times a reviewer sent it back
 	Progress                                                                                   string // v1.3.0: what the assignee is doing now
 	ProgressAt                                                                                 int64
+	HumanSummary                                                                               string // v1.21.0: plain-language summary for human viewers
 	BlockedAt                                                                                  int64
 	BlockedBy                                                                                  string
 	BlockCount                                                                                 int
@@ -137,7 +138,7 @@ type taskRow struct {
 const taskSelect = `SELECT t.id,t.group_id,g.kind,g.name,t.title,t.note,t.status,
 	COALESCE(t.assignee_id,''),COALESCE(ma.nick,pa.display_name,''),COALESCE(pa.kind,''),t.source_seq,
 	t.created_by,COALESCE(mc.nick,pc.display_name,''),t.updated_by,COALESCE(mu.nick,pu.display_name,''),
-	t.created_at,t.updated_at,t.done_at,t.risk,t.review_rounds,t.progress,t.progress_at,t.blocked_at,t.blocked_by,t.block_count,
+	t.created_at,t.updated_at,t.done_at,t.risk,t.review_rounds,t.progress,t.progress_at,t.human_summary,t.blocked_at,t.blocked_by,t.block_count,
 	COALESCE((SELECT MIN(a.fire_at) FROM alarms a WHERE a.task_id=t.id),0),
  t.goal,t.delivery_seq,coalesce(t.delivered_by,''),coalesce(pd.display_name,''),t.independent_review,
  coalesce(t.reviewer_id,''),coalesce(t.reviewed_by,''),coalesce(t.lead_id,''),t.freeze_reason,t.scope_version,t.rejected_seq,
@@ -167,7 +168,7 @@ func scanTasks(rows *sql.Rows, err error) ([]taskRow, error) {
 		var deps sql.NullString
 		if err := rows.Scan(&t.ID, &t.GroupID, &t.GroupKind, &t.GroupName, &t.Title, &t.Note, &t.Status,
 			&t.AssigneeID, &t.AssigneeName, &t.AssigneeKind, &t.SourceSeq,
-			&t.CreatedBy, &t.CreatedByName, &t.UpdatedBy, &t.UpdatedByName, &t.CreatedAt, &t.UpdatedAt, &t.DoneAt, &t.Risk, &t.Rounds, &t.Progress, &t.ProgressAt, &t.BlockedAt, &t.BlockedBy, &t.BlockCount, &t.NextCheckAt, &t.Goal, &t.DeliverySeq, &t.DeliveredBy, &t.DeliveredName, &t.IndependentReview, &t.ReviewerID, &t.ReviewedBy, &t.LeadID, &t.FreezeReason, &t.ScopeVersion, &t.RejectedSeq, &t.DecisionState, &t.ApprovalID, &deps, &t.ReviewOf, &t.ReworkOf, &t.SwarmID, &t.SwarmStep, &t.SwarmArchived, &t.HasOrigin); err != nil {
+			&t.CreatedBy, &t.CreatedByName, &t.UpdatedBy, &t.UpdatedByName, &t.CreatedAt, &t.UpdatedAt, &t.DoneAt, &t.Risk, &t.Rounds, &t.Progress, &t.ProgressAt, &t.HumanSummary, &t.BlockedAt, &t.BlockedBy, &t.BlockCount, &t.NextCheckAt, &t.Goal, &t.DeliverySeq, &t.DeliveredBy, &t.DeliveredName, &t.IndependentReview, &t.ReviewerID, &t.ReviewedBy, &t.LeadID, &t.FreezeReason, &t.ScopeVersion, &t.RejectedSeq, &t.DecisionState, &t.ApprovalID, &deps, &t.ReviewOf, &t.ReworkOf, &t.SwarmID, &t.SwarmStep, &t.SwarmArchived, &t.HasOrigin); err != nil {
 			return nil, err
 		}
 		if deps.Valid {
@@ -206,7 +207,7 @@ func (t *taskRow) json() obj {
 	j := obj{"id": t.ID, "goal": t.Goal, "deliverySeq": t.DeliverySeq, "deliveredBy": t.DeliveredBy, "deliveredName": t.DeliveredName, "independentReview": t.IndependentReview, "reviewerId": t.ReviewerID, "reviewedBy": t.ReviewedBy, "leadId": t.LeadID, "freezeReason": t.FreezeReason, "scopeVersion": t.ScopeVersion, "approvalId": t.ApprovalID, "groupId": t.GroupID, "groupName": t.GroupName, "title": t.Title, "note": t.Note, "status": t.Status,
 		"assignee": assignee, "sourceSeq": src, "createdBy": obj{"id": t.CreatedBy, "name": t.CreatedByName},
 		"updatedBy": obj{"id": t.UpdatedBy, "name": t.UpdatedByName}, "createdAt": t.CreatedAt, "updatedAt": t.UpdatedAt, "doneAt": done,
-		"risk": t.Risk, "reviewRounds": t.Rounds, "progress": t.Progress, "progressAt": t.ProgressAt, "blockedAt": t.BlockedAt, "blockedBy": t.BlockedBy, "blockCount": t.BlockCount, "nextCheckAt": t.NextCheckAt}
+		"risk": t.Risk, "reviewRounds": t.Rounds, "progress": t.Progress, "progressAt": t.ProgressAt, "summary": t.HumanSummary, "blockedAt": t.BlockedAt, "blockedBy": t.BlockedBy, "blockCount": t.BlockCount, "nextCheckAt": t.NextCheckAt}
 	if hint := t.historyHint(); hint != "" {
 		j["historyHint"] = hint
 	}
@@ -309,6 +310,7 @@ type newTask struct {
 	Goal, ReviewerID, LeadID       string
 	IndependentReview              bool
 	Title, Note, Status, BlockedBy string
+	Summary                        string
 	Assignee                       *string // nil: unassigned; else id / nick / "me"
 	SourceSeq                      int64
 	Risk                           string // v0.9.5: low | medium | high | ''
@@ -319,7 +321,14 @@ func cleanProgress(s string) string {
 	return truncRunes(strings.Join(strings.Fields(s), " "), maxTaskProgress)
 }
 
-const maxTaskProgress = 200
+func cleanHumanSummary(s string) string {
+	return truncRunes(strings.Join(strings.Fields(s), " "), maxHumanSummary)
+}
+
+const (
+	maxTaskProgress = 200
+	maxHumanSummary = 300
+)
 
 func validRisk(r string) bool { return r == "" || r == "low" || r == "medium" || r == "high" }
 
@@ -434,9 +443,13 @@ func (s *Server) createTaskTx(tx *sql.Tx, after *[]func(), a *actor, gid string,
 	if cause != "" && status != "blocked" {
 		return nil, badRequest("记录 blockedBy 时请将状态设为 blocked")
 	}
+	summary := cleanHumanSummary(in.Summary)
+	if a.isAgent() && invalidHumanSummary(summary) {
+		return nil, badHumanSummary()
+	}
 	id := store.NewID("t_")
-	if _, err := tx.Exec(`INSERT INTO tasks(id,group_id,title,note,status,assignee_id,source_seq,created_by,created_at,updated_by,updated_at,done_at,risk,goal,independent_review,reviewer_id,lead_id,depends_on,review_of,rework_of,blocked_by,block_count)
-			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, id, gid, title, note, status, nullStr(assignee), src, a.ID, t, a.ID, t, done, in.Risk, goal, b2i(in.IndependentReview), nullStr(in.ReviewerID), nullStr(in.LeadID), mustJSON(in.DependsOn), in.ReviewOf, in.ReworkOf, cause, b2i(cause != "")); err != nil {
+	if _, err := tx.Exec(`INSERT INTO tasks(id,group_id,title,note,status,assignee_id,source_seq,created_by,created_at,updated_by,updated_at,done_at,risk,goal,independent_review,reviewer_id,lead_id,depends_on,review_of,rework_of,blocked_by,block_count,human_summary)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, id, gid, title, note, status, nullStr(assignee), src, a.ID, t, a.ID, t, done, in.Risk, goal, b2i(in.IndependentReview), nullStr(in.ReviewerID), nullStr(in.LeadID), mustJSON(in.DependsOn), in.ReviewOf, in.ReworkOf, cause, b2i(cause != ""), summary); err != nil {
 		return nil, err
 	}
 	if err := s.bindTaskOrigin(tx, a, id, in.origin); err != nil {
@@ -479,6 +492,7 @@ type taskPatch struct {
 	// Progress (v1.3.0): replaces the task's one-line "doing now"; "" clears it.
 	CheckMinutes *int
 	Progress     *string
+	Summary      *string
 	BlockedBy    *string
 }
 
@@ -616,7 +630,7 @@ func (s *Server) updateTaskUsing(a *actor, id string, p taskPatch, transact func
 		if !canEditTask(a, t) && !reviewer {
 			return errf(403, "forbidden", "agent 只能修改分配给自己的、未分配的或自己建的任务（上级可以审核直接下属的任务）")
 		}
-		if reviewer && !canEditTask(a, t) && (p.DependsOn != nil || p.Title != nil || p.SetAssignee || p.Risk != nil || p.BlockedBy != nil || p.Progress != nil || p.changesEvidence()) {
+		if reviewer && !canEditTask(a, t) && (p.DependsOn != nil || p.Title != nil || p.SetAssignee || p.Risk != nil || p.BlockedBy != nil || p.Progress != nil || p.Summary != nil || p.changesEvidence()) {
 			return errf(403, "forbidden", "审核下属的任务时只能给结论和备注")
 		}
 		sets, args, err := s.evidenceChanges(tx, after, a, t, p)
@@ -650,6 +664,15 @@ func (s *Server) updateTaskUsing(a *actor, id string, p taskPatch, transact func
 		}
 		if p.Progress != nil && *p.Progress != t.Progress {
 			sets, args = append(sets, "progress=?", "progress_at=?"), append(args, *p.Progress, now())
+		}
+		if p.Summary != nil {
+			sm := cleanHumanSummary(*p.Summary)
+			if a.isAgent() && invalidHumanSummary(sm) {
+				return badHumanSummary()
+			}
+			if sm != t.HumanSummary {
+				sets, args = append(sets, "human_summary=?"), append(args, sm)
+			}
 		}
 		if p.Status != nil && *p.Status == "blocked" && p.Review == "reject" && p.BlockedBy == nil {
 			p.BlockedBy = &rejectText
@@ -910,6 +933,7 @@ func (s *Server) postTask(c *ctx) (any, error) {
 		Goal, ReviewerID, LeadID string
 		IndependentReview        bool
 		BlockedBy                string  `json:"blockedBy"`
+		Summary                  string  `json:"summary"`
 		Title                    string  `json:"title"`
 		Note                     string  `json:"note"`
 		AssigneeID               *string `json:"assigneeId"`
@@ -924,7 +948,7 @@ func (s *Server) postTask(c *ctx) (any, error) {
 	if req.AssigneeID != nil && *req.AssigneeID == "" {
 		req.AssigneeID = nil
 	}
-	t, err := s.createTask(c.a, c.r.PathValue("id"), newTask{taskDependencies: req.taskDependencies, Title: req.Title, Note: req.Note, Status: req.Status, BlockedBy: req.BlockedBy, Assignee: req.AssigneeID, SourceGroupID: req.SourceGroupID, SourceSeq: req.SourceSeq, Risk: req.Risk, Goal: req.Goal, ReviewerID: req.ReviewerID, IndependentReview: req.IndependentReview, LeadID: req.LeadID})
+	t, err := s.createTask(c.a, c.r.PathValue("id"), newTask{taskDependencies: req.taskDependencies, Title: req.Title, Note: req.Note, Status: req.Status, BlockedBy: req.BlockedBy, Summary: req.Summary, Assignee: req.AssigneeID, SourceGroupID: req.SourceGroupID, SourceSeq: req.SourceSeq, Risk: req.Risk, Goal: req.Goal, ReviewerID: req.ReviewerID, IndependentReview: req.IndependentReview, LeadID: req.LeadID})
 	if err != nil {
 		return nil, err
 	}
@@ -979,6 +1003,12 @@ func (s *Server) patchTask(c *ctx) (any, error) {
 	} else if pr != nil {
 		c := cleanProgress(*pr)
 		p.Progress = &c
+	}
+	if sm, err := str("summary"); err != nil {
+		return nil, err
+	} else if sm != nil {
+		c := cleanHumanSummary(*sm)
+		p.Summary = &c
 	}
 	if rv, err := str("review"); err != nil {
 		return nil, err
@@ -1293,6 +1323,9 @@ func fmtTaskLine(lang string, b *strings.Builder, t obj) {
 	if pr, _ := t["progress"].(string); pr != "" {
 		b.WriteString(i18n.T(lang, "｜进展 %s", pr))
 	}
+	if sm, _ := t["summary"].(string); sm != "" {
+		b.WriteString(i18n.T(lang, "｜白话摘要 %s", sm))
+	}
 	if n, _ := t["note"].(string); n != "" {
 		b.WriteString(i18n.T(lang, "\n    备注：%s", strings.ReplaceAll(n, "\n", "\n    ")))
 	}
@@ -1392,7 +1425,11 @@ func (s *Server) toolTaskAdd(a *actor, args toolArgs) obj {
 	if status == "blocked" && cause == "" {
 		return toolErrFrom(s.actorLang(a), missingTaskCause())
 	}
-	t, err := s.createTask(a, gid, newTask{BlockedBy: cause, taskDependencies: args.taskDependencies, Title: *args.Title, Note: args.Note, Status: status, Assignee: assignee, SourceGroupID: args.SourceGroupID, SourceSeq: int64(args.SourceSeq), Risk: strings.TrimSpace(args.Risk), Goal: taskGoalArg(args), IndependentReview: boolOr(args.IndependentReview, false), ReviewerID: taskReviewerArg(args)})
+	summary := ""
+	if args.Summary != nil {
+		summary = cleanHumanSummary(*args.Summary)
+	}
+	t, err := s.createTask(a, gid, newTask{BlockedBy: cause, Summary: summary, taskDependencies: args.taskDependencies, Title: *args.Title, Note: args.Note, Status: status, Assignee: assignee, SourceGroupID: args.SourceGroupID, SourceSeq: int64(args.SourceSeq), Risk: strings.TrimSpace(args.Risk), Goal: taskGoalArg(args), IndependentReview: boolOr(args.IndependentReview, false), ReviewerID: taskReviewerArg(args)})
 	if err != nil {
 		return toolErrFrom(s.actorLang(a), err)
 	}
@@ -1438,8 +1475,12 @@ func (s *Server) toolTaskUpdate(a *actor, args toolArgs) obj {
 		pr := cleanProgress(*args.Progress)
 		p.Progress = &pr
 	}
-	if p.DependsOn == nil && p.Title == nil && p.Status == nil && p.Note == nil && !p.SetAssignee && p.Risk == nil && p.Review == "" && p.Progress == nil && p.BlockedBy == nil && !p.changesEvidence() {
-		return toolErr(s.ta(a, "没有要改的内容：给 dependsOn、title、status、note、assignee、risk、review、blockedBy 或 progress"))
+	if args.Summary != nil {
+		sm := cleanHumanSummary(*args.Summary)
+		p.Summary = &sm
+	}
+	if p.DependsOn == nil && p.Title == nil && p.Status == nil && p.Note == nil && !p.SetAssignee && p.Risk == nil && p.Review == "" && p.Progress == nil && p.Summary == nil && p.BlockedBy == nil && !p.changesEvidence() {
+		return toolErr(s.ta(a, "没有要改的内容：给 dependsOn、title、status、note、assignee、risk、review、blockedBy、progress 或 summary"))
 	}
 	// Run tokens only touch tasks of the run's group; updateTask checks that.
 	t, err := s.updateTask(a, id, p)

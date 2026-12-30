@@ -68,6 +68,8 @@ export interface Task {
   /** v1.3.0: what the assignee is doing now (one line, replaced on each update); '' when unset. */
   progress: string
   progressAt: number
+  /** v1.21.0: plain-language summary written for human owners, separate from technical progress/notes. */
+  summary?: string
   blockedBy?: string
   blockCount?: number
   nextCheckAt?: number
@@ -170,6 +172,7 @@ export function normalizeTask(raw: unknown): Task | null {
     reviewRounds: num(r.reviewRounds),
     progress: str(r.progress),
     progressAt: num(r.progressAt),
+    ...(str(r.summary) ? { summary: str(r.summary) } : {}),
     blockedAt: status === 'blocked' ? num(r.blockedAt) : 0,
     ...(reading && str(reading.title)
       ? {

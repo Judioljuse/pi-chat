@@ -286,3 +286,20 @@ test('an old routing or watch note is not a fresh explanation for a block', () =
     assert.equal(taskBlocker({ ...g.tasks[0], blockedBy: '出库前还需要复核签收单' }), '出库前还需要复核签收单')
   }
 })
+
+test('dual-track summary is preserved and prioritized ahead of raw engineering progress', () => {
+  const plain = card('dual', {
+    status: 'doing',
+    summary: '正在核对 12 月账单差异，确认后再汇总利润。',
+    progress: 'commit abcdef1234 premerge 1017/1019',
+  })
+  const normalized = normalizeTask(plain)
+  assert.equal(normalized.summary, plain.summary)
+  const [g1] = goals(plain)
+  assert.equal(g1.summary, plain.summary)
+  const [g2] = goals({
+    ...plain,
+    reading: { title: '核对十二月账单', progress: '已完成 12 月账单差异核对，等待复核。' },
+  })
+  assert.equal(g2.summary, '已完成 12 月账单差异核对，等待复核。')
+})

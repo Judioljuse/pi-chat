@@ -17,7 +17,7 @@ func taskDigest(t *taskRow) string {
 		t.ID, t.GroupID, t.Title, t.Goal, t.Note, t.Status, t.UpdatedAt, t.CreatedAt, t.DoneAt, t.UpdatedBy,
 		t.SourceSeq, t.DeliverySeq, t.DeliveredBy, t.ReviewedBy, t.ReviewerID, t.AssigneeID,
 		t.Risk, t.IndependentReview, t.LeadID, t.ApprovalID, t.FreezeReason, t.ScopeVersion, t.Rounds,
-		t.DecisionState, t.RejectedSeq, t.Progress, t.ProgressAt, t.BlockedBy, t.BlockedAt, t.BlockCount, t.NextCheckAt, t.taskDependencies, t.SwarmID, t.SwarmStep,
+		t.DecisionState, t.RejectedSeq, t.Progress, t.ProgressAt, t.HumanSummary, t.BlockedBy, t.BlockedAt, t.taskDependencies, t.SwarmID, t.SwarmStep,
 	}))))
 }
 

@@ -494,8 +494,12 @@ func (s *Server) toolDelegate(a *actor, args toolArgs) obj {
 			return errForbidden()
 		}
 		note := s.ta(a, "派活：#%d", seq)
+		summary := ""
+		if args.Summary != nil {
+			summary = cleanHumanSummary(*args.Summary)
+		}
 		var err error
-		t, err = s.createTaskTx(tx, after, a, ws, newTask{taskDependencies: args.taskDependencies, Title: title, Note: note, Status: "todo", Assignee: &hid, SourceGroupID: ws, origin: origin, SourceSeq: seq, Risk: strings.TrimSpace(args.Risk), Goal: taskGoalArg(args), IndependentReview: boolOr(args.IndependentReview, false), ReviewerID: taskReviewerArg(args)})
+		t, err = s.createTaskTx(tx, after, a, ws, newTask{taskDependencies: args.taskDependencies, Title: title, Note: note, Summary: summary, Status: "todo", Assignee: &hid, SourceGroupID: ws, origin: origin, SourceSeq: seq, Risk: strings.TrimSpace(args.Risk), Goal: taskGoalArg(args), IndependentReview: boolOr(args.IndependentReview, false), ReviewerID: taskReviewerArg(args)})
 		return err
 	}
 	res, err := s.postMessage(a, nil, ws, req)

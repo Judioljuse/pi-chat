@@ -99,6 +99,58 @@ func (s *Server) loadTidy(q querier, owner string) (*tidyJob, error) {
 
 const tidyVisible = ` WHERE coalesce(sl.archived,0)=0 AND t.group_id IN (SELECT group_id FROM members WHERE principal_id=?1)`
 
+func (s *Server) tidyReadingDigests(q querier, user string) (map[string]string, error) {
+	rows, err := q.Query(`SELECT task_id,digest FROM task_readings WHERE user_id=?`, user)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	digests := map[string]string{}
+	for rows.Next() {
+		var id, digest string
+		if err = rows.Scan(&id, &digest); err != nil {
+			return nil, err
+		}
+		digests[id] = digest
+	}
+	return digests, rows.Err()
+}
+
+func (s *Server) tidyCounts(q querier, user string) (total, openCount, pendingOpen, pendingAll int, err error) {
+	digests, err := s.tidyReadingDigests(q, user)
+	if err != nil {
+		return 0, 0, 0, 0, err
+	}
+	done := 0
+	group, last := "", ""
+	var lastTime int64
+	for {
+		ts, err := scanTasks(q.Query(taskSelect+tidyVisible+` AND ((t.status='done'),t.group_id,-t.updated_at,t.id)>(?2,?3,?4,?5) ORDER BY t.status='done',t.group_id,t.updated_at DESC,t.id LIMIT 300`, user, done, group, lastTime, last))
+		if err != nil {
+			return 0, 0, 0, 0, err
+		}
+		for i := range ts {
+			t := &ts[i]
+			total++
+			fresh := digests[t.ID] != "" && digests[t.ID] == taskDigest(t)
+			if t.Status != "done" {
+				openCount++
+				if !fresh {
+					pendingOpen++
+				}
+			}
+			if !fresh {
+				pendingAll++
+			}
+			done, group, lastTime, last = b2i(t.Status == "done"), t.GroupID, -t.UpdatedAt, t.ID
+		}
+		if len(ts) < 300 {
+			break
+		}
+	}
+	return total, openCount, pendingOpen, pendingAll, nil
+}
+
 func (s *Server) tidyStatus(c *ctx) (any, error) {
 	user := c.a.ID
 	job, err := s.loadTidy(s.db.R, user)
@@ -112,16 +164,15 @@ func (s *Server) tidyStatus(c *ctx) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	var total int
-	err = s.db.R.QueryRow(`SELECT count(*) FROM live_tasks t LEFT JOIN swarm_links sl ON sl.task_id=t.id`+tidyVisible, user).Scan(&total)
-	return obj{"agents": agents, "job": job, "count": total}, err
+	total, openCount, pendingOpen, pendingAll, err := s.tidyCounts(s.db.R, user)
+	return obj{"agents": agents, "job": job, "count": total, "openCount": openCount, "pendingOpenCount": pendingOpen, "pendingCount": pendingAll}, err
 }
 
 type tidyRequest struct {
-	ID, Action, AgentID, Model, Instruction string
-	RemoveIDs                               []string
-	Draft                                   *readingDraft
-	Total                                   int
+	ID, Action, AgentID, Model, Instruction, Scope string
+	RemoveIDs                                      []string
+	Draft                                          *readingDraft
+	Total                                          int
 }
 
 func (s *Server) tidyModel(q querier, user, id, model string) (int64, error) {
@@ -143,8 +194,23 @@ func (s *Server) startTidy(tx *sql.Tx, c *ctx, req tidyRequest) error {
 	if err != nil {
 		return err
 	}
+	scope := strings.TrimSpace(req.Scope)
+	if scope == "" {
+		scope = "all"
+	}
+	switch scope {
+	case "all", "open", "pending", "pending-open":
+	default:
+		return badRequest("请求参数无效")
+	}
 	if req.Total < 1 || utf8.RuneCountInString(req.Instruction) > 600 {
 		return badRequest("请求参数无效")
+	}
+	var existing map[string]string
+	if scope == "pending" || scope == "pending-open" {
+		if existing, err = s.tidyReadingDigests(tx, user); err != nil {
+			return err
+		}
 	}
 	id := store.NewID("tidy_")
 	at := now()
@@ -169,19 +235,28 @@ func (s *Server) startTidy(tx *sql.Tx, c *ctx, req tidyRequest) error {
 	done := 0
 	group, last := "", ""
 	var lastTime int64
+	onlyOpen := scope == "open" || scope == "pending-open"
 	for {
-		ts, err := scanTasks(tx.Query(taskSelect+tidyVisible+` AND ((t.status='done'),t.group_id,-t.updated_at,t.id)>(?2,?3,?4,?5) ORDER BY t.status='done',t.group_id,t.updated_at DESC,t.id LIMIT 300`, user, done, group, lastTime, last))
+		extra := ""
+		if onlyOpen {
+			extra = ` AND t.status<>'done'`
+		}
+		ts, err := scanTasks(tx.Query(taskSelect+tidyVisible+extra+` AND ((t.status='done'),t.group_id,-t.updated_at,t.id)>(?2,?3,?4,?5) ORDER BY t.status='done',t.group_id,t.updated_at DESC,t.id LIMIT 300`, user, done, group, lastTime, last))
 		if err != nil {
 			return err
 		}
 		for i := range ts {
 			t := &ts[i]
+			digest := taskDigest(t)
+			done, group, lastTime, last = b2i(t.Status == "done"), t.GroupID, -t.UpdatedAt, t.ID
+			if existing != nil && existing[t.ID] == digest {
+				continue
+			}
 			pos++
 			groups[t.GroupID] = append(groups[t.GroupID], tidyDoc(t, pos))
-			if _, err = stmt.Exec(id, pos, t.ID, taskDigest(t)); err != nil {
+			if _, err = stmt.Exec(id, pos, t.ID, digest); err != nil {
 				return err
 			}
-			done, group, lastTime, last = b2i(t.Status == "done"), t.GroupID, -t.UpdatedAt, t.ID
 		}
 		if len(ts) < 300 {
 			break
@@ -251,7 +326,7 @@ func (s *Server) tidyAction(c *ctx) (any, error) {
 			if epoch != job.Epoch {
 				return authorityChanged()
 			}
-			if _, err = tx.Exec(`UPDATE task_tidy_items SET state='queued',attempts=0 WHERE job_id=? AND state IN ('queued','active','failed')`, job.ID); err != nil {
+			if _, err = tx.Exec(`UPDATE task_tidy_items SET state='queued',attempts=0,lease='',expires=0 WHERE job_id=? AND state IN ('queued','active','failed')`, job.ID); err != nil {
 				return err
 			}
 			if _, err = tx.Exec(`UPDATE task_tidy SET state='running',lease='',expires=0,error='',updated_at=? WHERE id=?`, now(), job.ID); err != nil {

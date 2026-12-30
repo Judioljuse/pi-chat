@@ -485,7 +485,7 @@ export function buildGoals(data: WorkSnapshot, decisions: Decision[] = [], now =
       const progress = readableProgress(
         step?.progress && (step.progressAt || 0) >= (task?.progressAt || 0) && step.progress !== task?.progress
           ? step.progress
-          : task?.reading?.progress || task?.progress || '',
+          : task?.reading?.progress || task?.summary || task?.progress || '',
       )
       const check = step?.due || task?.nextCheckAt || 0
       if (!closed(phase) && phase !== 'paused' && phase !== 'delegated' && check > now && (!g.check || check < g.check))

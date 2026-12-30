@@ -544,7 +544,8 @@ test('l10n: the bilingual prompt defaults to Chinese and matches the reviewed sn
   assert.match(zh, /风险和来源不作主线/);
   assert.match(zh, /blockedBy 写缺什么或哪步失败/);
   assert.match(zh, /值守、停做和移交在 progress/);
-  assert.equal(crypto.createHash('sha256').update(zh).digest('hex'), '75196ef13efaa9fce3e51d20f7e73554d1a1247903c2f4ce53d192bc5bbcd45e');
+  assert.match(zh, /建卡或更新时务必填写 summary/);
+  assert.equal(crypto.createHash('sha256').update(zh).digest('hex'), '4483c23e80c43c178c9154e40b3c04cb19cbfe91a5f4dcb931a15933dfc70914');
 });
 
 test('l10n: an English prompt has no Chinese except quoted user content', async () => {

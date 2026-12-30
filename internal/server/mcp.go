@@ -130,6 +130,7 @@ func (s *Server) builtinToolDefs(a *actor) []obj {
 				"sourceGroupId":     obj{"type": "string", "description": s.ta(a, "来源消息所在群，跨群时使用本轮指令所在群")},
 				"sourceSeq":         obj{"type": "integer", "description": s.ta(a, "来源消息的序号")},
 				"goal":              obj{"type": "string", "maxLength": 300, "description": s.ta(a, "写清谁会得到什么结果，以及如何核实。与标题不同，不写内部代号。")},
+				"summary":           obj{"type": "string", "maxLength": maxHumanSummary, "description": s.ta(a, "给人看的白话摘要（1–2 句，最多 300 字）：说明为什么做、现在做到哪、对结果有什么影响。禁写提交哈希、文件路径、内部编号，工程细节写到 note 或 progress。")},
 				"independentReview": obj{"type": "boolean", "description": s.ta(a, "重要产物要求实际作者以外的人验收")},
 				"reviewerId":        obj{"type": "string", "description": s.ta(a, "指定本群的独立审核人 id")},
 				"risk":              obj{"type": "string", "enum": []string{"low", "medium", "high"}, "description": s.ta(a, "风险：low 文案/样式/文档，自动检查通过就算完成；medium 普通功能，上级验收一次；high 交易/数据/权限/全局机制，上级验收并可能要 owner 批准")},
@@ -147,6 +148,7 @@ func (s *Server) builtinToolDefs(a *actor) []obj {
 				"replace":           obj{"type": "boolean", "description": s.ta(a, "true：用 note 替换整段备注")},
 				"assignee":          obj{"type": "string", "description": s.ta(a, "新负责人：群昵称或 id；none 取消分配")},
 				"goal":              obj{"type": "string", "maxLength": 300, "description": s.ta(a, "写清谁会得到什么结果，以及如何核实。与标题不同，不写内部代号。")},
+				"summary":           obj{"type": "string", "maxLength": maxHumanSummary, "description": s.ta(a, "给人看的白话摘要（1–2 句，最多 300 字）：说明为什么做、现在做到哪、对结果有什么影响。禁写提交哈希、文件路径、内部编号，工程细节写到 note 或 progress。")},
 				"independentReview": obj{"type": "boolean", "description": s.ta(a, "重要产物要求实际作者以外的人验收")},
 				"reviewerId":        obj{"type": "string", "description": s.ta(a, "指定本群的独立审核人 id")},
 				"risk":              obj{"type": "string", "enum": []string{"low", "medium", "high"}, "description": s.ta(a, "改风险等级")},
@@ -226,6 +228,7 @@ func (s *Server) builtinToolDefs(a *actor) []obj {
 				"sourceGroupId":     obj{"type": "string", "description": s.ta(a, "来源消息所在群，跨群时使用本轮指令所在群")},
 				"sourceSeq":         obj{"type": "integer", "description": s.ta(a, "这件事来自原来群里哪条消息的 #序号")},
 				"goal":              obj{"type": "string", "maxLength": 300, "description": s.ta(a, "写清谁会得到什么结果，以及如何核实。与标题不同，不写内部代号。")},
+				"summary":           obj{"type": "string", "maxLength": maxHumanSummary, "description": s.ta(a, "给人看的白话摘要（1–2 句，最多 300 字）：说明为什么做、现在做到哪、对结果有什么影响。禁写提交哈希、文件路径、内部编号，工程细节写到 note 或 progress。")},
 				"independentReview": obj{"type": "boolean", "description": s.ta(a, "重要产物要求实际作者以外的人验收")},
 				"reviewerId":        obj{"type": "string", "description": s.ta(a, "指定本群的独立审核人 id")},
 				"risk":              obj{"type": "string", "enum": []string{"low", "medium", "high"}, "description": s.ta(a, "风险等级，决定验收流程：low 自动检查通过就算完成，medium 你验收一次，high 你验收并可能要 owner 批准")}},
@@ -506,6 +509,7 @@ type toolArgs struct {
 	Response  string          `json:"response"`
 	BlockedBy *string         `json:"blockedBy"`
 	Progress  *string         `json:"progress"` // task_update (v1.3.0)
+	Summary   *string         `json:"summary"`  // task_add / task_update (v1.21.0)
 	Urgent    bool            `json:"urgent"`   // ask_decision (v1.3.0)
 	// forward_messages (v1.5.0)
 	FromGroupID string    `json:"fromGroupId"`

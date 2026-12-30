@@ -111,3 +111,40 @@ func TestDecisionCoversOnlyExplicitRequestFromRecipient(t *testing.T) {
 		t.Fatal("request coverage leaked into references", rows)
 	}
 }
+
+func TestDecisionReadabilityGuardRejectsBundledJargon(t *testing.T) {
+	e := newEnv(t)
+	owner := e.human("owner")
+	g := owner.group("release")
+	a := e.agent(owner, "Lead", g)
+	path := "/groups/" + g + "/decisions"
+
+	// Real-world bundled ①②③ wall of technical text gets rejected with actionable hint.
+	bundled := "12-30 15:30 发布窗待你确认：①热改 11 py 已整理为提交 0ffbe323（分支 fix/web-hotpatch-20261230，基 master e37a26d9），app.py 的 FACTOR_CENTER_DISABLE_WORKER 冲突拟取 == \"0\" 而非 != \"1\"。②现网 LR web/dist 是孤儿构建，deploy L33-36 会删现网 dist 并链回旧版。③master 22:33 提交 e37a26d9 是否你本人授权？另 storage/factor_library_index.json 按 deploy 还原可否？请从下面三项里选择："
+	if r := a.do("POST", path, obj{"question": bundled, "options": []string{"确认发布", "暂缓发布"}}); r.status != 400 {
+		t.Fatalf("expected 400 for bundled multi-question decision, got %d", r.status)
+	}
+
+	// Omnibus approve-all option bundling multiple semicolon-separated decisions gets rejected.
+	if r := a.do("POST", path, obj{
+		"question": "今天 15:30 是否按方案发布？",
+		"options":  []string{"全按建议：确认提交授权；保留现网网页版本；还原索引文件", "推迟发布：今天不动生产"},
+	}); r.status != 400 {
+		t.Fatalf("expected 400 for omnibus approve-all option, got %d", r.status)
+	}
+
+	// Clean, focused single question succeeds.
+	d := a.ok("POST", path, obj{
+		"question": "昨天 22:33 署名为你的代码修改，是你本人授权的吗？",
+		"options":  []string{"是我授权：继续准备今天 15:30 发布", "不是我授权：暂停发布并排查来源", "暂不确定：先顺延发布再核实"},
+		"brief": obj{
+			"impact":         "确认授权后团队会在 15:30 按计划发布。",
+			"alternative":    "暂停或顺延发布，今天线上服务保持不变。",
+			"risk":           "如果是非授权修改直接发布，可能引入未知改动。",
+			"recommendation": "若不确定建议先顺延，核实后再发。",
+		},
+	})["decision"].(obj)
+	if d["status"] != "open" {
+		t.Fatal(d)
+	}
+}

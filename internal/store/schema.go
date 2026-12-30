@@ -1045,4 +1045,21 @@ DELETE FROM active_task_notices WHERE NOT EXISTS
  (SELECT 1 FROM live_tasks t WHERE t.id=active_task_notices.task_id AND t.group_id=active_task_notices.group_id
  AND t.status<>'done' AND t.freeze_reason='' AND
  ((notice='alarm' AND agent_id IN (t.created_by,t.assignee_id)) OR (notice='review_stop' AND t.status='blocked')));
+`,
+	// 59: Dual-track human-facing summary on tasks and per-batch leases on
+	// task_tidy_items so cleanup can run concurrently and recover cleanly.
+	`
+ALTER TABLE tasks ADD COLUMN human_summary TEXT NOT NULL DEFAULT '';
+ALTER TABLE task_tidy_items ADD COLUMN lease TEXT NOT NULL DEFAULT '';
+ALTER TABLE task_tidy_items ADD COLUMN expires INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX ix_task_tidy_lease ON task_tidy_items(job_id,lease) WHERE lease<>'';
+DROP TRIGGER IF EXISTS task_tidy_access;
+CREATE TRIGGER task_tidy_access AFTER UPDATE OF disabled,deleted_at,owner_id,successor_id,handoff_note_seq ON principals
+ WHEN NEW.disabled<>0 OR NEW.deleted_at IS NOT NULL OR NEW.successor_id IS NOT NULL OR
+  NEW.owner_id IS NOT OLD.owner_id OR NEW.handoff_note_seq IS NOT OLD.handoff_note_seq BEGIN
+ UPDATE task_tidy_items SET state='queued',lease='',expires=0 WHERE state='active' AND job_id IN
+  (SELECT id FROM task_tidy WHERE (agent=OLD.id OR owner=OLD.id) AND state='running');
+ UPDATE task_tidy SET state='paused',error='unavailable',lease='',expires=0
+  WHERE (agent=OLD.id OR owner=OLD.id) AND state='running';
+END;
 `}

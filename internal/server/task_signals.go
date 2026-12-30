@@ -249,3 +249,42 @@ func invalidAgentCause(cause string, required bool) bool {
 var refOnly = regexp.MustCompile(`(?i)^(?:#|item\s*)?\d+(?:\s*[,/、#]\s*\d+)*$`) // i18n-ignore: references
 
 var linkOnly = regexp.MustCompile(`(?i)^(?:https?://\S+|/[^\s]+|[a-z]:\\[^\s]+)$`)
+
+var (
+	// Dense engineering tokens that should live in note/progress, not in a human-facing summary or decision prompt.
+	// i18n-ignore: code/git/file tokens
+	jargonCommitHash = regexp.MustCompile(`\b[0-9a-f]{7,40}\b`)
+	jargonCodeFlag   = regexp.MustCompile(`(?:==|!=)\s*["'][^"'\s]{1,16}["']|\b[A-Z][A-Z0-9_]{5,}\b|[A-Za-z0-9_/-]+\.(?:py|go|ts|tsx|js|mjs|json|yaml|yml|csv|parquet|tar\.gz)\b|\b(?:sha256|SHA256SUMS|dseq|premerge|worktree)\b`)
+)
+
+func countJargonTokens(s string) int {
+	n := len(jargonCodeFlag.FindAllString(s, 8))
+	for _, h := range jargonCommitHash.FindAllString(s, 8) {
+		hasLetter, hasDigit := false, false
+		for _, r := range h {
+			if r >= 'a' && r <= 'f' {
+				hasLetter = true
+			} else if r >= '0' && r <= '9' {
+				hasDigit = true
+			}
+		}
+		if hasLetter && hasDigit {
+			n++
+		}
+	}
+	return n
+}
+
+func invalidHumanSummary(s string) bool {
+	if s == "" {
+		return false
+	}
+	if taskReference.MatchString(s) || opaqueCause.MatchString(s) || refOnly.MatchString(s) || linkOnly.MatchString(s) {
+		return true
+	}
+	return countJargonTokens(s) >= 3
+}
+
+func badHumanSummary() error {
+	return badRequest("summary 是给人看的白话摘要，请用日常语言写清目的、进展和影响，不要堆砌提交号、代码路径或内部代号（技术细节请写到 progress 或 note）")
+}

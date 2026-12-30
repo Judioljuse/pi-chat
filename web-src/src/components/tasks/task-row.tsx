@@ -136,24 +136,25 @@ export function TaskRow({
   const reading = task.reading
   const quietCard = task.historyHint && quiet(task.historyHint)
   const blocker = task.status === 'blocked' && !quietCard ? taskBlocker(task) || t('未记录受阻原因') : ''
-  const progress = reading?.progress || readableProgress(task.progress || '')
+  const progress = reading?.progress || task.summary || readableProgress(task.progress || '')
   const brief =
-    reading &&
     !open &&
     !header &&
     !blocker &&
-    (reading.delivery ||
-      reading.progress ||
-      (task.status === 'done'
-        ? task.deliverySeq
-          ? t('已完成，可查看交付原文')
-          : t('已标记完成，缺少可核实的结果。')
-        : reading.next || reading.description))
+    (reading
+      ? reading.delivery ||
+        reading.progress ||
+        (task.status === 'done'
+          ? task.deliverySeq
+            ? t('已完成，可查看交付原文')
+            : t('已标记完成，缺少可核实的结果。')
+          : reading.next || reading.description)
+      : task.summary)
   const readOnlyStatus = !!task.freezeReason || !!task.swarmId
   const shown = (text: string) => !!text && (header?.text === text || header?.text.endsWith(text))
   const extraProgress = task.progress !== progress || (!shown(progress) && (progress.length > 48 || task.status === 'done'))
-  const hasDetails = !!(reading || task.historyHint || task.note || (task.progress && extraProgress))
-  const visibleProgress = reading ? '' : open && extraProgress ? task.progress : shown(progress) || quietCard ? '' : progress
+  const hasDetails = !!(reading || task.summary || task.historyHint || task.note || (task.progress && extraProgress))
+  const visibleProgress = reading || (brief && brief === task.summary) ? '' : open && extraProgress ? task.progress : shown(progress) || quietCard ? '' : progress
   return (
     <li className="group/task rounded-control px-2 py-1.5 hover:bg-accent/60">
       <div className="flex min-w-0 items-start gap-2">

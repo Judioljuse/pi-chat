@@ -155,13 +155,13 @@ func tidySource(t *taskRow, pos int, x taskExcerpts) obj {
 	if maskTidySecrets(proof) != proof {
 		proof = ""
 	}
-	input := obj{"pos": pos, "title": t.Title, "line": line, "goal": t.Goal, "note": tidyExcerpt(maskTidySecrets(t.Note), 1000), "status": t.Status,
+	input := obj{"pos": pos, "title": t.Title, "line": line, "goal": t.Goal, "summary": t.HumanSummary, "note": tidyExcerpt(maskTidySecrets(t.Note), 1000), "status": t.Status,
 		"createdAt": t.CreatedAt, "updatedAt": t.UpdatedAt, "progress": t.Progress, "request": tidyExcerpt(maskTidySecrets(x.source), 480),
 		"delivery": x.delivery, "hasDelivery": t.DeliverySeq > 0, "canSuggestRemoval": proof != "",
 		"decision": t.DecisionState, "reviewed": t.ReviewedBy != "", "needsReview": t.IndependentReview,
 		"lastRejection": x.rejection, "reviewRounds": t.Rounds, "frozen": t.FreezeReason != ""}
 	// Avoid repeating the title/specification in the same prompt.
-	for _, key := range []string{"note", "goal", "progress", "request", "delivery", "lastRejection", "decision", "line"} {
+	for _, key := range []string{"note", "goal", "summary", "progress", "request", "delivery", "lastRejection", "decision", "line"} {
 		if v, _ := input[key].(string); v == "" || (key == "request" && (v == t.Title || strings.Contains(t.Note, v))) {
 			delete(input, key)
 		}
