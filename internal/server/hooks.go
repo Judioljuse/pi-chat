@@ -214,11 +214,8 @@ func (s *Server) deleteHook(c *ctx) (any, error) {
 	return obj{}, err
 }
 
-// hookText turns an incoming body into message text: JSON {text|message|content|title+body} (and a
-// few GitHub/Alertmanager shapes), or the raw body as plain text.
-func hookText(body []byte, ct string) string { return hookTextIn("zh", body, ct) }
-
-// hookTextIn is hookText with its own words in lang (the group's instance language).
+// hookTextIn turns an incoming body into message text in lang: JSON {text|message|content|title+body}
+// (and a few GitHub/Alertmanager shapes), or the raw body as plain text.
 func hookTextIn(lang string, body []byte, ct string) string {
 	t := strings.TrimSpace(string(body))
 	if !strings.Contains(ct, "json") && !strings.HasPrefix(t, "{") {

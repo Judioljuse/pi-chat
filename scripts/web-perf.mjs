@@ -2,27 +2,16 @@
 // node scripts/web-perf.mjs ./pichat /path/to/playwright-core/index.mjs /path/to/chrome [desktop|narrow|receipts|startup|decisions]
 // Run versions serially. Each invocation uses a new account on a disposable loopback server.
 import assert from 'node:assert/strict'
-import { execFileSync, spawn } from 'node:child_process'
-import { once } from 'node:events'
-import { mkdtempSync, rmSync } from 'node:fs'
-import { createServer } from 'node:net'
-import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { pathToFileURL } from 'node:url'
+import { startLoopbackServer } from './lib/loopback-server.mjs'
 
 const [binary, playwright, chrome, mode = 'desktop'] = process.argv.slice(2)
 assert(binary && playwright && chrome && ['desktop', 'narrow', 'receipts', 'startup', 'decisions'].includes(mode))
 const { chromium } = await import(pathToFileURL(resolve(playwright)))
-const socket = createServer().listen(0, '127.0.0.1')
-await once(socket, 'listening')
-const host = `127.0.0.1:${socket.address().port}`
-await new Promise(done => socket.close(done))
-const base = `http://${host}`
-const dir = mkdtempSync(join(tmpdir(), 'pichat-web-perf-'))
-const env = { PATH: process.env.PATH, HOME: dir, TMPDIR: dir, LANG: 'C.UTF-8' }
-const args = ['--data', dir, '--listen', host, '--public-url', base, '--update', 'off']
+let srv, base, dir, env, browser
 const median = values => [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)]
 
 async function post(path, body, cookie = '') {
@@ -390,15 +379,10 @@ async function decisions(me) {
   }
 }
 
-let server, browser
 try {
-  const code = execFileSync(resolve(binary), ['admin-link', ...args], { env, encoding: 'utf8' }).trim().split('/').at(-1)
-  server = spawn(resolve(binary), ['serve', ...args], { env, stdio: 'ignore' })
-  for (let i = 0; i < 60; i++) {
-    if (await fetch(base + '/healthz').then(r => r.ok, () => false)) break
-    await sleep(100)
-  }
-  const me = await redeem(code, 'webtester', 'Web Tester')
+  srv = await startLoopbackServer(binary, { prefix: 'pichat-web-perf-', pollAttempts: 60 })
+  ;({ base, dir, env } = srv)
+  const me = await redeem(srv.code, 'webtester', 'Web Tester')
   let reader
   if (mode === 'receipts') {
     const invite = await (await post('/admin/invites', {}, me.cookie)).json()
@@ -411,11 +395,7 @@ try {
   else await measure(me, reader)
 } finally {
   await browser?.close()
-  if (server && server.exitCode === null && server.signalCode === null) {
-    server.kill('SIGTERM')
-    await once(server, 'exit')
-  }
-  rmSync(dir, { recursive: true, force: true })
+  await srv?.close()
 }
 
 async function measure(me, reader) {

@@ -116,7 +116,7 @@ func TestHookText(t *testing.T) {
 		{`{"status":"firing","alerts":[{"annotations":{"summary":"CPU 高"}}]}`, "application/json", "告警 firing（1 条）\n- CPU 高"},
 		{"just text", "text/plain", "just text"},
 	} {
-		if got := hookText([]byte(c.body), c.ct); got != c.want {
+		if got := hookTextIn("zh", []byte(c.body), c.ct); got != c.want {
 			t.Fatalf("%s: %q", c.body, got)
 		}
 	}

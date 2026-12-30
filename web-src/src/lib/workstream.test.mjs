@@ -9,7 +9,6 @@ import {
   itemBlocker,
   itemProgress,
   itemStatus,
-  elapsed,
   stepAge,
   edgeState,
   alertOf,
@@ -249,7 +248,7 @@ test('a step name used twice is another round', () => {
   assert.equal(step.current.id, r2.id)
   assert.equal(eventLabel({ kind: 'dependencies', status: 'done' }), '更新前置依赖')
   assert.equal(eventLabel({ kind: 'rejected' }, 2), '打回第 2 轮')
-  assert.equal(elapsed(step, at(1, 17)), '7h') // from the first round's start
+  assert.deepEqual(stepAge({ ...step, current: { ...step.current, status: 'done' }, end: at(1, 17) }, at(1, 17)), { key: '用时 {d}', d: '7h' }) // from the first round's start
 })
 
 test('parses the title prefix', () => {

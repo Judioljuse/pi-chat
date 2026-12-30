@@ -4881,7 +4881,7 @@ class Listener {
   // endpoint with this run's token: an --mcp-config file for claude, a tiny extension for pi
   // (it registers the server with pi's MCP support, built-in or pi-mcp-adapter).
   // cli is the run's pinned CLI; agy never gets a file (its MCP servers are managed apart from a run,
-  // see agyMcpArgs, and its prompt promises no tools: review fix 2).
+  // and its prompt promises no tools).
   writeMcpFile(runToken, tier, cli = this.cli(), files) {
     if (tier === 'restricted') files = undefined;
     const local = files && { url: files.url, headers: { Authorization: 'Bearer ' + files.key } };
@@ -5535,9 +5535,6 @@ function codexCommand(config, tier, s, addDirs, mcp) {
   return { cmd: BIN.codex, args };
 }
 
-// agy MCP configuration is global. Never install a server or write per-turn credentials there.
-function agyMcpArgs() { return []; }
-
 // No native per-turn MCP configuration. The opt-in coord path does not
 // imply general tool support, file bridging or multi-group message merging.
 const NO_MCP_CLIS = new Set(['agy']);
@@ -5958,12 +5955,9 @@ function lockAlive(file, alive = holderAlive) {
     if (age < 5000) return true;
   }
   removeStale(file, raw);
-  return lockAliveAfterRemove(file, alive);
-}
-// After removing a stale lock someone may already hold a fresh one.
-function lockAliveAfterRemove(file, alive) {
-  const l = readJSON(file);
-  return !!l && alive(l);
+  // After removing a stale lock someone may already hold a fresh one.
+  const fresh = readJSON(file);
+  return !!fresh && alive(fresh);
 }
 
 // ---------- session files, forks, external users ----------
@@ -6008,7 +6002,7 @@ const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 // folder (subagents, tool results), pi's <sessions>/<dir>/*_<id>.jsonl, Codex's
 // <CODEX_HOME>/sessions/YYYY/MM/DD/rollout-*-<id>.jsonl. Only exact matches of a UUID.
 function sessionFiles(env, agent, id) {
-  // v1.6.0: agy keeps no files here; its conversations live in agy's own store (see agyDir).
+  // agy keeps its conversations in its own store (~/.gemini/antigravity-cli), not here.
   if (!SESSION_ID.test(id) || agent === 'agy') return [];
   const out = [];
   const ls = (d) => { try { return fs.readdirSync(d, { withFileTypes: true }); } catch { return []; } };
@@ -6041,11 +6035,6 @@ function retiredFromLog(logFile, current) {
   for (let i = 0; i < made.length - 1; i++) if (made[i].id !== current && Number.isFinite(made[i + 1].at)) out.push({ id: made[i].id, at: made[i + 1].at });
   return out;
 }
-
-// v1.6.0: agy (Antigravity CLI) keeps its conversations in its own store under
-// ~/.gemini/antigravity-cli (PICHAT_AGY_HOME overrides it, as AGY_HOME would). We don't parse it:
-// the listener keeps the conversation id it gets back and resumes with --conversation.
-const agyDir = (env) => (env.PICHAT_AGY_HOME ? path.resolve(env.PICHAT_AGY_HOME) : path.join(os.homedir(), '.gemini', 'antigravity-cli'));
 
 function findSessionFile(env, agent, id) {
   if (agent === 'agy') return '';

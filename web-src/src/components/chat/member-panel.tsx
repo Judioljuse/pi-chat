@@ -1,10 +1,8 @@
 import { useState } from 'react'
-import { MessageCircle, X } from 'lucide-react'
-import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
+import { MessageCircle } from 'lucide-react'
+import { SidePanel } from '@/components/pichat/side-panel'
 import { Button } from '@/components/ui/button'
-import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import { api } from '@/lib/api'
-import { EASE_OUT } from '@/lib/ease'
 import { navigate } from '@/lib/router'
 import { fail } from '@/lib/store'
 import type { Group, Member } from '@/lib/types'
@@ -89,50 +87,25 @@ export function MemberPanel({
   onOpenChange: (open: boolean) => void
   wide: boolean
 }) {
-  const reduce = useReducedMotion()
-  if (wide)
-    return (
-      <AnimatePresence>
-        {open && (
-          <motion.aside
-            key="members"
-            aria-label={t('群成员')}
-            initial={reduce ? { opacity: 0 } : { opacity: 0, x: 24, filter: 'blur(4px)' }}
-            animate={{ opacity: 1, x: 0, filter: 'blur(0px)' }}
-            exit={reduce ? { opacity: 0 } : { opacity: 0, x: 16, filter: 'blur(2px)', transition: { duration: 0.15, ease: EASE_OUT } }}
-            transition={{ duration: 0.4, ease: EASE_OUT }}
-            className="w-[280px] shrink-0 border-l border-border"
-          >
-            <div className="flex h-full w-[280px] flex-col">
-              <div className="flex h-12 shrink-0 items-center gap-2 border-b border-border pr-2 pl-4">
-                <h2 className="flex-1 text-[14px] font-medium text-foreground">
-                  {t('群成员')} <span className="font-normal text-muted-foreground tabular-nums">· {info.members.length}</span>
-                </h2>
-                <Button variant="ghost" size="icon-sm" className="text-muted-foreground" aria-label={t('关闭')} onClick={() => onOpenChange(false)}>
-                  <X />
-                </Button>
-              </div>
-              <div className="min-h-0 flex-1 overflow-y-auto">
-                <MemberList info={info} meId={meId} workingIds={workingIds} />
-              </div>
-            </div>
-          </motion.aside>
-        )}
-      </AnimatePresence>
-    )
   return (
-    <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent side="right" className="w-[86vw] max-w-sm gap-0 bg-card p-0">
-        <SheetHeader className="border-b border-border px-4 py-3">
-          <SheetTitle className="text-[14px]">
-            {t('群成员')} <span className="font-normal text-muted-foreground tabular-nums">· {info.members.length}</span>
-          </SheetTitle>
-          <SheetDescription className="sr-only">{t('群里的成员和 agent')}</SheetDescription>
-        </SheetHeader>
-        <div className="min-h-0 flex-1 overflow-y-auto">
-          <MemberList info={info} meId={meId} workingIds={workingIds} onDone={() => onOpenChange(false)} />
-        </div>
-      </SheetContent>
-    </Sheet>
+    <SidePanel
+      panelKey="members"
+      ariaLabel={t('群成员')}
+      title={
+        <>
+          {t('群成员')} <span className="font-normal text-muted-foreground tabular-nums">· {info.members.length}</span>
+        </>
+      }
+      description={t('群里的成员和 agent')}
+      open={open}
+      onOpenChange={onOpenChange}
+      wide={wide}
+      width={280}
+      sheetClassName="w-[86vw] max-w-sm gap-0 bg-card p-0"
+    >
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        <MemberList info={info} meId={meId} workingIds={workingIds} onDone={wide ? undefined : () => onOpenChange(false)} />
+      </div>
+    </SidePanel>
   )
 }

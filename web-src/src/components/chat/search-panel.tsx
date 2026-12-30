@@ -1,11 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { LoaderCircle, Search, X } from 'lucide-react'
-import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
-import { Button } from '@/components/ui/button'
+import { SidePanel } from '@/components/pichat/side-panel'
 import { Input } from '@/components/ui/input'
-import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import { api, errorText } from '@/lib/api'
-import { EASE_OUT } from '@/lib/ease'
 import { fmtTime } from '@/lib/format'
 import { highlightParts, normalizeHit, searchQuery, type SearchHit } from '@/lib/search'
 import { setState } from '@/lib/store'
@@ -159,45 +156,21 @@ function SearchBody({ gid, autoFocus, onPicked, saved }: { saved:Saved; gid: str
 
 /** Desktop: a side column in the chat pane (shares the slot with the member panel). Mobile: a full-screen sheet. */
 export function SearchPanel({ gid, open, onOpenChange, wide }: { gid: string; open: boolean; onOpenChange: (open: boolean) => void; wide: boolean }) {
-  const reduce = useReducedMotion()
   const saved = useRef({ q: '', top: 0 })
-  if (wide)
-    return (
-      <AnimatePresence>
-        {open && (
-          <motion.aside
-            key="search"
-            aria-label={t('搜索消息')}
-            initial={reduce ? { opacity: 0 } : { opacity: 0, x: 24, filter: 'blur(4px)' }}
-            animate={{ opacity: 1, x: 0, filter: 'blur(0px)' }}
-            exit={reduce ? { opacity: 0 } : { opacity: 0, x: 16, filter: 'blur(2px)', transition: { duration: 0.15, ease: EASE_OUT } }}
-            transition={{ duration: 0.4, ease: EASE_OUT }}
-            className="shrink-0 border-l border-border"
-            style={{ width: SEARCH_PANEL_PX }}
-            onKeyDown={(e) => e.key === 'Escape' && onOpenChange(false)}
-          >
-            <div className="flex h-full flex-col" style={{ width: SEARCH_PANEL_PX }}>
-              <div className="flex h-12 shrink-0 items-center gap-2 border-b border-border pr-2 pl-4">
-                <h2 className="flex-1 text-[14px] font-medium text-foreground">{t('搜索消息')}</h2>
-                <Button variant="ghost" size="icon-sm" className="text-muted-foreground" aria-label={t('关闭')} onClick={() => onOpenChange(false)}>
-                  <X />
-                </Button>
-              </div>
-              <SearchBody saved={saved} gid={gid} autoFocus />
-            </div>
-          </motion.aside>
-        )}
-      </AnimatePresence>
-    )
   return (
-    <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent side="right" className="w-full max-w-none gap-0 bg-card p-0 data-[side=right]:w-full data-[side=right]:sm:max-w-none">
-        <SheetHeader className="border-b border-border px-4 py-3">
-          <SheetTitle className="text-[14px]">{t('搜索消息')}</SheetTitle>
-          <SheetDescription className="sr-only">{t('在这个群的历史消息里搜索')}</SheetDescription>
-        </SheetHeader>
-        <SearchBody saved={saved} gid={gid} autoFocus onPicked={() => onOpenChange(false)} />
-      </SheetContent>
-    </Sheet>
+    <SidePanel
+      panelKey="search"
+      ariaLabel={t('搜索消息')}
+      title={t('搜索消息')}
+      description={t('在这个群的历史消息里搜索')}
+      open={open}
+      onOpenChange={onOpenChange}
+      wide={wide}
+      width={SEARCH_PANEL_PX}
+      sheetClassName="w-full max-w-none gap-0 bg-card p-0 data-[side=right]:w-full data-[side=right]:sm:max-w-none"
+      onKeyDown={(e) => e.key === 'Escape' && onOpenChange(false)}
+    >
+      <SearchBody saved={saved} gid={gid} autoFocus onPicked={wide ? undefined : () => onOpenChange(false)} />
+    </SidePanel>
   )
 }

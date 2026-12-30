@@ -38,7 +38,7 @@ process.env.PICHAT_PI_BIN = path.join(bin, 'pi-not-installed');
 const { Listener } = await import('./pichat-listen.mjs');
 
 // A listener whose server calls are canned: enough of the API for one commander run of each kind.
-function makeListener(runs, reply = '[claude] hi') {
+function makeListener(runs) {
   const dir = path.join(tmp, 'agent');
   fs.mkdirSync(path.join(dir, 'runs'), { recursive: true });
   fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ server: 'http://127.0.0.1:9', agentId: 'a_me', agent: 'claude', maxTier: 'full', dir: path.join(tmp, 'proj') }));

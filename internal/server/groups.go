@@ -792,8 +792,7 @@ func (s *Server) listUsers(c *ctx) (any, error) {
 
 func (s *Server) ownAgent(q querier, a *actor, agentID string) error {
 	var owner string
-	var disabled int
-	err := q.QueryRow(`SELECT COALESCE(owner_id,''),disabled FROM principals WHERE id=? AND kind='agent' AND deleted_at IS NULL`, agentID).Scan(&owner, &disabled)
+	err := q.QueryRow(`SELECT COALESCE(owner_id,'') FROM principals WHERE id=? AND kind='agent' AND deleted_at IS NULL`, agentID).Scan(&owner)
 	if err != nil || owner != a.ID {
 		return errf(404, "not_found", "没有这个 agent")
 	}

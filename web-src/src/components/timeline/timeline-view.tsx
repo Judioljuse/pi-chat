@@ -1,8 +1,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { CalendarDays, ChevronLeft, CornerDownRight, LoaderCircle } from 'lucide-react'
+import { Segmented } from '@/components/pichat/segmented'
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { api, errorText } from '@/lib/api'
 import { navigate } from '@/lib/router'
 import { setState, useStore } from '@/lib/store'
@@ -30,17 +30,13 @@ const riskText = (r: string) => (RISK_LABEL[r as keyof typeof RISK_LABEL] ? t(RI
 
 function DaysSwitch({ value, onChange }: { value: number; onChange: (n: number) => void }) {
   return (
-    <ToggleGroup type="single" spacing={0} value={String(value)} aria-label={t('显示天数')} onValueChange={(v) => v && onChange(Number(v))} className="h-7 w-fit gap-0.5 rounded-control bg-accent p-0.5">
-      {TIMELINE_DAYS.map((n) => (
-        <ToggleGroupItem
-          key={n}
-          value={String(n)}
-          className="h-6 rounded-[5px]! px-2.5 text-[12px] font-normal text-muted-foreground hover:bg-transparent hover:text-foreground data-[state=on]:bg-card data-[state=on]:text-foreground data-[state=on]:shadow-hairline"
-        >
-          {tp('{n} 天', n)}
-        </ToggleGroupItem>
-      ))}
-    </ToggleGroup>
+    <Segmented
+      size="sm"
+      value={String(value)}
+      label={t('显示天数')}
+      onValueChange={(v) => onChange(Number(v))}
+      options={TIMELINE_DAYS.map((n) => ({ value: String(n), label: tp('{n} 天', n) }))}
+    />
   )
 }
 

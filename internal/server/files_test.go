@@ -38,10 +38,11 @@ func TestStoreReason(t *testing.T) {
 	}
 }
 
-func uploadPNG(e *env, c *client) (int, map[string]any) {
+func uploadFile(e *env, c *client, name string, data []byte) (int, map[string]any) {
+	e.t.Helper()
 	var buf bytes.Buffer
-	buf.WriteString("--X\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.png\"\r\n\r\n")
-	buf.Write([]byte("\x89PNG\r\n\x1a\n0000"))
+	buf.WriteString("--X\r\nContent-Disposition: form-data; name=\"file\"; filename=\"" + name + "\"\r\n\r\n")
+	buf.Write(data)
 	buf.WriteString("\r\n--X--\r\n")
 	req, _ := http.NewRequest("POST", e.ts.URL+"/api/v1/files", &buf)
 	req.Header.Set("Content-Type", "multipart/form-data; boundary=X")
@@ -72,7 +73,8 @@ func TestUploadReadOnlyFilesDir(t *testing.T) {
 	if err := probeFiles(dir); err == nil {
 		t.Fatal("probe should fail on read-only dir")
 	}
-	st, body := uploadPNG(e, alice)
+	png := []byte("\x89PNG\r\n\x1a\n0000")
+	st, body := uploadFile(e, alice, "a.png", png)
 	er, _ := body["error"].(map[string]any)
 	if st != 500 || er["message"] != "保存附件失败：数据目录没有写权限" {
 		t.Fatalf("read-only upload: %d %v", st, body)
@@ -81,7 +83,7 @@ func TestUploadReadOnlyFilesDir(t *testing.T) {
 		t.Fatalf("message leaks path: %v", er)
 	}
 	os.Chmod(dir, 0o700)
-	if st, body := uploadPNG(e, alice); st != 200 || body["file"] == nil {
+	if st, body := uploadFile(e, alice, "a.png", png); st != 200 || body["file"] == nil {
 		t.Fatalf("upload after chmod back: %d %v", st, body)
 	}
 }
@@ -90,22 +92,11 @@ func TestUploadReadOnlyFilesDir(t *testing.T) {
 func TestUploadSVG(t *testing.T) {
 	e := newEnv(t)
 	alice := e.human("alice")
-	var buf bytes.Buffer
-	buf.WriteString("--X\r\nContent-Disposition: form-data; name=\"file\"; filename=\"nav.svg\"\r\n\r\n")
-	buf.WriteString(`<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10"/></svg>`)
-	buf.WriteString("\r\n--X--\r\n")
-	req, _ := http.NewRequest("POST", e.ts.URL+"/api/v1/files", &buf)
-	req.Header.Set("Content-Type", "multipart/form-data; boundary=X")
-	resp, err := alice.hc.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var body map[string]any
-	json.NewDecoder(resp.Body).Decode(&body)
-	resp.Body.Close()
+	svg := []byte(`<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10"/></svg>`)
+	st, body := uploadFile(e, alice, "nav.svg", svg)
 	f, _ := body["file"].(map[string]any)
-	if resp.StatusCode != 200 || f["mime"] != "image/svg+xml" {
-		t.Fatalf("upload: %d %v", resp.StatusCode, body)
+	if st != 200 || f["mime"] != "image/svg+xml" {
+		t.Fatalf("upload: %d %v", st, body)
 	}
 	r2, err := alice.hc.Get(e.ts.URL + "/api/v1/files/" + f["id"].(string))
 	if err != nil {
@@ -122,22 +113,6 @@ func TestUploadSVG(t *testing.T) {
 func TestUploadVideo(t *testing.T) {
 	e := newEnv(t)
 	alice := e.human("alice")
-	up := func(name string, data []byte) (int, map[string]any) {
-		var buf bytes.Buffer
-		buf.WriteString("--X\r\nContent-Disposition: form-data; name=\"file\"; filename=\"" + name + "\"\r\n\r\n")
-		buf.Write(data)
-		buf.WriteString("\r\n--X--\r\n")
-		req, _ := http.NewRequest("POST", e.ts.URL+"/api/v1/files", &buf)
-		req.Header.Set("Content-Type", "multipart/form-data; boundary=X")
-		resp, err := alice.hc.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer resp.Body.Close()
-		var body map[string]any
-		json.NewDecoder(resp.Body).Decode(&body)
-		return resp.StatusCode, body
-	}
 	webm := append([]byte{0x1A, 0x45, 0xDF, 0xA3}, bytes.Repeat([]byte{0x42, 0x82, 0x84, 'w', 'e', 'b', 'm'}, 40)...)
 	mp4 := append([]byte{0, 0, 0, 0x18, 'f', 't', 'y', 'p', 'm', 'p', '4', '2'}, bytes.Repeat([]byte{0}, 300)...)
 	for _, c := range []struct {
@@ -145,7 +120,7 @@ func TestUploadVideo(t *testing.T) {
 		data []byte
 		mime string
 	}{{"demo.webm", webm, "video/webm"}, {"demo.mp4", mp4, "video/mp4"}} {
-		code, body := up(c.name, c.data)
+		code, body := uploadFile(e, alice, c.name, c.data)
 		f, _ := body["file"].(map[string]any)
 		if code != 200 || f["mime"] != c.mime {
 			t.Fatalf("%s: %d %v", c.name, code, body)
@@ -162,7 +137,7 @@ func TestUploadVideo(t *testing.T) {
 		}
 	}
 	avi := append([]byte("RIFF\x00\x00\x00\x00AVI LIST"), bytes.Repeat([]byte{0}, 300)...)
-	if code, body := up("old.avi", avi); code != 400 {
+	if code, body := uploadFile(e, alice, "old.avi", avi); code != 400 {
 		t.Fatalf("avi accepted: %d %v", code, body)
 	}
 }

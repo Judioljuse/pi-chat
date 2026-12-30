@@ -278,5 +278,5 @@ func (s *Server) handleSwarm(a *actor, req swarmRequest) (obj, error) {
 	if err != nil {
 		return nil, err
 	}
-	return s.swarmView(a, r.ID, 0)
+	return s.swarmViewChannel(a, r.ID, 0, "")
 }

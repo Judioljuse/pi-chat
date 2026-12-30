@@ -2,32 +2,21 @@
 // Real server, run tokens, Listener, tools and inbox. Only model turns are
 // replaced. No model keys, credentials, external services or local state.
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { once } from 'node:events';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
-import { createServer } from 'node:net';
-import { tmpdir } from 'node:os';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { setTimeout as pause } from 'node:timers/promises';
+import { createLoopbackEnv, startLoopbackServer } from './lib/loopback-server.mjs';
 
 const bin = resolve(process.argv[2]);
 const src = resolve(process.argv[3] || 'listener/pichat-listen.mjs');
-const home = mkdtempSync(join(tmpdir(), 'pichat-plan-'));
-const env = { PATH: process.env.PATH, TMPDIR: home, HOME: home, LANG: 'C.UTF-8' };
+const { dir: home, env } = createLoopbackEnv('pichat-plan-');
 Object.assign(process.env, env, { PICHAT_HOME: home, PICHAT_AGY_BIN: join(home, 'agy-stub'),
   PICHAT_CLAUDE_BIN: process.execPath });
 const { Listener, coordTool } = await import(pathToFileURL(src));
-const socket = createServer().listen(0, '127.0.0.1');
-await once(socket, 'listening');
-const addr = '127.0.0.1:' + socket.address().port;
-await new Promise(resolve => socket.close(resolve));
-const base = 'http://' + addr;
-const args = ['--listen', addr, '--data', home, '--public-url', base, '--update', 'off'];
-const code = execFileSync(bin, ['admin-link', ...args], { env, encoding: 'utf8' }).trim().split('/').at(-1);
-const server = spawn(bin, ['serve', ...args], { env, stdio: 'ignore' });
-let cookie = '';
+let srv, base = '', cookie = '';
 
 async function call(method, path, body, token) {
   const res = await fetch(base + '/api/v1' + path, { method, headers: { Origin: base, 'Content-Type': 'application/json',
@@ -81,11 +70,9 @@ function command(child, name, body) {
 }
 
 try {
-  for (let i = 0; i < 100; i++) {
-    if (await fetch(base + '/healthz').then(r => r.ok, () => false)) break;
-    await pause(75);
-  }
-  await call('POST', '/auth/redeem', { code, name: 'owner', password: randomUUID(), lang: 'zh' });
+  srv = await startLoopbackServer(bin, { dir: home, env, pollMs: 75 });
+  base = srv.base;
+  await call('POST', '/auth/redeem', { code: srv.code, name: 'owner', password: randomUUID(), lang: 'zh' });
   const lead = await pair('Director', 'agy'), manager = await pair('Manager', 'claude');
   const author = await pair('Analyst', 'claude'), reviewer = await pair('Auditor', 'claude');
   const team = async (lead, workers) => (await call('PUT', '/agents/' + lead.id + '/helpers',
@@ -258,6 +245,6 @@ console.log(JSON.stringify({event:'result', result:{conversation_id:'${randomUUI
   assert.equal((await index()).runs.length, 4);
   console.log('PASS: authorised agy requests one structured decision without granting it or starting new work');
 } finally {
-  if (server.exitCode == null) { server.kill(); await once(server, 'exit'); }
-  rmSync(home, { recursive: true, force: true });
+  if (srv) await srv.close();
+  else rmSync(home, { recursive: true, force: true });
 }

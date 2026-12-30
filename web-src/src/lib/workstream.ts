@@ -1337,11 +1337,6 @@ export function itemProgress(item: Item): { text: string; at?: number; step?: st
   return latest ?? { text: item.task ? firstSentence(parseNoteSections(item.task.note).summary) : '' }
 }
 
-/** Hours (or days) a step has been running, from its first round to its current round's end or now. */
-export function elapsed(step: Step, now = Date.now()): string {
-  return span((step.end ?? now) - step.start)
-}
-
 /** 40m, 7h, 3d. */
 export function span(ms: number): string {
   const m = Math.max(0, Math.round(ms / 60_000))
@@ -1357,7 +1352,7 @@ export function span(ms: number): string {
  */
 export function stepAge(step: Step, now = Date.now()): { key: string; d: string } {
   const s = step.current.status
-  if (s === 'done') return { key: tk('用时 {d}'), d: elapsed(step, now) }
+  if (s === 'done') return { key: tk('用时 {d}'), d: span((step.end ?? now) - step.start) }
   const d = span(now - step.since)
   if (s === 'todo') return { key: tk('已等 {d}'), d }
   if (s === 'blocked') return { key: tk('已卡 {d}'), d }

@@ -1,7 +1,23 @@
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { getLang, setLang, type Lang } from '@/lib/t'
+import { cn } from '@/lib/utils'
 
-export function Segmented({ value, onValueChange, options, label }: { value: string; onValueChange: (v: string) => void; options: { value: string; label: string }[]; label: string }) {
+export function Segmented({
+  value,
+  onValueChange,
+  options,
+  label,
+  size = 'md',
+  className,
+}: {
+  value: string
+  onValueChange: (v: string) => void
+  options: { value: string; label: string; hint?: string }[]
+  label?: string
+  size?: 'sm' | 'md'
+  className?: string
+}) {
+  const sm = size === 'sm'
   return (
     <ToggleGroup
       type="single"
@@ -9,13 +25,17 @@ export function Segmented({ value, onValueChange, options, label }: { value: str
       value={value}
       aria-label={label}
       onValueChange={(v) => v && onValueChange(v)}
-      className="h-8 w-fit gap-0.5 rounded-control bg-accent p-0.5"
+      className={cn(sm ? 'h-7' : 'h-8', 'w-fit gap-0.5 rounded-control bg-accent p-0.5', className)}
     >
       {options.map((o) => (
         <ToggleGroupItem
           key={o.value}
           value={o.value}
-          className="h-7 rounded-[6px]! px-3 text-[13px] font-normal text-muted-foreground hover:bg-transparent hover:text-foreground data-[state=on]:bg-card data-[state=on]:text-foreground data-[state=on]:shadow-hairline"
+          title={o.hint}
+          className={cn(
+            sm ? 'h-6 rounded-[5px]! px-2.5 text-[12px]' : 'h-7 gap-1.5 rounded-[6px]! px-3 text-[13px]',
+            'font-normal text-muted-foreground hover:bg-transparent hover:text-foreground data-[state=on]:bg-card data-[state=on]:text-foreground data-[state=on]:shadow-hairline',
+          )}
         >
           {o.label}
         </ToggleGroupItem>

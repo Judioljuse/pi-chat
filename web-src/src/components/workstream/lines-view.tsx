@@ -529,24 +529,8 @@ function TaskCard({
   )
 }
 
-function PlainTaskRow(props: {
-  task: Task
-  group: TaskGroup
-  byId: Map<string, Task>
-  counts: Map<string, number>
-  onJump: (gid: string, seq: number) => void
-}) {
-  return (
-    <li className="flex min-w-0 [content-visibility:auto]">
-      <TaskCard {...props} />
-    </li>
-  )
-}
-
 /** Larger groups use a compact list only when they have no internal edges. */
 export const TASK_GRAPH_LIMIT = 24
-
-interface TaskPath extends GraphRoute {}
 
 /** Ordinary tasks as columns by dependency depth; unrelated tasks in one column are parallel branches. */
 function TaskGraph({
@@ -561,7 +545,7 @@ function TaskGraph({
   onJump: (gid: string, seq: number) => void
 }) {
   const box = useRef<HTMLDivElement>(null)
-  const [paths, setPaths] = useState<TaskPath[]>([])
+  const [paths, setPaths] = useState<GraphRoute[]>([])
   const [size, setSize] = useState({ w: 0, h: 0, scrollable: false })
   const edges = group.edges.filter((e) => byId.has(e.from) && byId.has(e.to))
   const stacked = edges.length > 0 || group.externalInputs.size > 0
@@ -709,7 +693,9 @@ function PlainGroups({ groups, onJump }: { groups: TaskGroup[]; onJump: (gid: st
               ) : (
                 <ul className="flex flex-col gap-1">
                   {g.tasks.map((task) => (
-                    <PlainTaskRow key={task.id} task={task} group={g} byId={byId} counts={counts} onJump={onJump} />
+                    <li key={task.id} className="flex min-w-0 [content-visibility:auto]">
+                      <TaskCard task={task} group={g} byId={byId} counts={counts} onJump={onJump} />
+                    </li>
                   ))}
                 </ul>
               )}

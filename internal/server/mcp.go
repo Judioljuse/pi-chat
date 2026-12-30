@@ -31,7 +31,6 @@ import (
 
 const (
 	mcpLatest       = "2025-06-18"
-	mcpDefault      = "2025-03-26" // assumed when a client omits MCP-Protocol-Version
 	maxImageBytes   = 20 << 20
 	maxImagePixels  = 40_000_000
 	maxAttachText   = 200 << 10

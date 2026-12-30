@@ -1,24 +1,22 @@
 import { useEffect, useMemo, useState } from 'react'
-import { ChevronRight, ListChecks, LoaderCircle, Plus, X } from 'lucide-react'
-import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
+import { ChevronRight, ListChecks, LoaderCircle, Plus } from 'lucide-react'
 import { LoaderGrid } from '@/components/beautiful/loading-state'
 import { memberName } from '@/components/chat/util'
 import { PrincipalAvatar } from '@/components/pichat/avatar'
+import { Segmented } from '@/components/pichat/segmented'
+import { SidePanel } from '@/components/pichat/side-panel'
 import { useClearTask } from '@/components/tasks/task-clear'
 import { Button } from '@/components/ui/button'
-import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import { errorText } from '@/lib/api'
 import { navigate } from '@/lib/router'
-import { EASE_OUT } from '@/lib/ease'
 import { loadTasks, setState, useStore } from '@/lib/store'
 import { openCount, sectionTasks, type Task, type TaskSection } from '@/lib/tasks'
 import type { Group } from '@/lib/types'
 import { cn } from '@/lib/utils'
-import { t, tk } from '@/lib/t'
+import { t } from '@/lib/t'
 import { TaskDialog, type TaskDraft } from './task-dialog'
 import { TaskRow } from './task-row'
 import { TimelineView } from '@/components/timeline/timeline-view'
-import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 
 export const TASK_PANEL_PX = 360
 
@@ -34,10 +32,6 @@ export function useGroupTasks(gid: string) {
     loadTasks(gid).catch((e) => setErr(errorText(e)))
   }, [gid])
   return { tasks, err }
-}
-
-export function useOpenTaskCount(gid: string) {
-  return useStore((s) => openCount(s.tasks[gid]))
 }
 
 function Section({
@@ -135,29 +129,16 @@ function TasksBody({ info, meId, onPicked, onNew }: { info: Group; meId: string;
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex shrink-0 items-center gap-2 px-3 pt-3 pb-1">
-        <ToggleGroup
-          type="single"
-          spacing={0}
+        <Segmented
           value={view}
-          aria-label={t('显示方式')}
-          onValueChange={(v) => v && setView(v as 'list' | 'timeline')}
-          className="h-8 w-fit shrink-0 gap-0.5 rounded-control bg-accent p-0.5"
-        >
-          {(
-            [
-              ['list', tk('列表')],
-              ['timeline', tk('时间线')],
-            ] as const
-          ).map(([v, label]) => (
-            <ToggleGroupItem
-              key={v}
-              value={v}
-              className="h-7 rounded-[6px]! px-3 text-[13px] font-normal text-muted-foreground hover:bg-transparent hover:text-foreground data-[state=on]:bg-card data-[state=on]:text-foreground data-[state=on]:shadow-hairline"
-            >
-              {t(label)}
-            </ToggleGroupItem>
-          ))}
-        </ToggleGroup>
+          onValueChange={(v) => setView(v as 'list' | 'timeline')}
+          label={t('显示方式')}
+          className="shrink-0"
+          options={[
+            { value: 'list', label: t('列表') },
+            { value: 'timeline', label: t('时间线') },
+          ]}
+        />
         <Button variant="outline" size="sm" className="flex-1" onClick={onNew}>
           <Plus />
           {t('新建任务')}
@@ -216,49 +197,24 @@ export function TaskPanel({
   wide: boolean
   onNew: () => void
 }) {
-  const reduce = useReducedMotion()
-  const count = useOpenTaskCount(info.id)
-  const title = (
-    <>
-      {t('任务')} {count > 0 && <span className="font-normal text-muted-foreground tabular-nums">· {count}</span>}
-    </>
-  )
-  if (wide)
-    return (
-      <AnimatePresence>
-        {open && (
-          <motion.aside
-            key="tasks"
-            aria-label={t('任务')}
-            initial={reduce ? { opacity: 0 } : { opacity: 0, x: 24, filter: 'blur(4px)' }}
-            animate={{ opacity: 1, x: 0, filter: 'blur(0px)' }}
-            exit={reduce ? { opacity: 0 } : { opacity: 0, x: 16, filter: 'blur(2px)', transition: { duration: 0.15, ease: EASE_OUT } }}
-            transition={{ duration: 0.4, ease: EASE_OUT }}
-            className="shrink-0 border-l border-border"
-            style={{ width: TASK_PANEL_PX }}
-          >
-            <div className="flex h-full flex-col" style={{ width: TASK_PANEL_PX }}>
-              <div className="flex h-12 shrink-0 items-center gap-2 border-b border-border pr-2 pl-4">
-                <h2 className="flex-1 text-[14px] font-medium text-foreground">{title}</h2>
-                <Button variant="ghost" size="icon-sm" className="text-muted-foreground" aria-label={t('关闭')} onClick={() => onOpenChange(false)}>
-                  <X />
-                </Button>
-              </div>
-              <TasksBody info={info} meId={meId} onNew={onNew} />
-            </div>
-          </motion.aside>
-        )}
-      </AnimatePresence>
-    )
+  const count = useStore((s) => openCount(s.tasks[info.id]))
   return (
-    <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent side="right" className="w-full max-w-none gap-0 bg-card p-0 data-[side=right]:w-full data-[side=right]:sm:max-w-none">
-        <SheetHeader className="border-b border-border px-4 py-3">
-          <SheetTitle className="text-[14px]">{title}</SheetTitle>
-          <SheetDescription className="sr-only">{t('这个群的任务，按负责人分组')}</SheetDescription>
-        </SheetHeader>
-        <TasksBody info={info} meId={meId} onNew={onNew} onPicked={() => onOpenChange(false)} />
-      </SheetContent>
-    </Sheet>
+    <SidePanel
+      panelKey="tasks"
+      ariaLabel={t('任务')}
+      title={
+        <>
+          {t('任务')} {count > 0 && <span className="font-normal text-muted-foreground tabular-nums">· {count}</span>}
+        </>
+      }
+      description={t('这个群的任务，按负责人分组')}
+      open={open}
+      onOpenChange={onOpenChange}
+      wide={wide}
+      width={TASK_PANEL_PX}
+      sheetClassName="w-full max-w-none gap-0 bg-card p-0 data-[side=right]:w-full data-[side=right]:sm:max-w-none"
+    >
+      <TasksBody info={info} meId={meId} onNew={onNew} onPicked={wide ? undefined : () => onOpenChange(false)} />
+    </SidePanel>
   )
 }

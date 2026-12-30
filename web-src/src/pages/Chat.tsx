@@ -76,55 +76,25 @@ export function Chat({ gid }: { gid: string }) {
   const impact = useRecallWork(gid, recalling?.seq)
   const checking = !!recalling && !__PICHAT_DEMO__ && !impact.error && !impact.snapshot
   const wide = useWide()
-  const [membersOpen, setMembersOpenRaw] = useState(false)
-  const [searchOpen, setSearchOpenRaw] = useState(false)
-  const [tasksOpen, setTasksOpenRaw] = useState(false)
+  // Desktop has one side slot: only one panel can be open at a time.
+  const [panel, setPanel] = useState<'members' | 'search' | 'tasks' | null>(null)
   const [taskDraft, setTaskDraft] = useState<TaskDraft | null>(null)
-  // Desktop has one side slot: opening one panel closes the others.
-  const setMembersOpen = useCallback((o: boolean | ((x: boolean) => boolean)) => {
-    setMembersOpenRaw((prev) => {
-      const next = typeof o === 'function' ? o(prev) : o
-      if (next) {
-        setSearchOpenRaw(false)
-        setTasksOpenRaw(false)
-      }
-      return next
-    })
-  }, [])
-  const setSearchOpen = useCallback((o: boolean | ((x: boolean) => boolean)) => {
-    setSearchOpenRaw((prev) => {
-      const next = typeof o === 'function' ? o(prev) : o
-      if (next) {
-        setMembersOpenRaw(false)
-        setTasksOpenRaw(false)
-      }
-      return next
-    })
-  }, [])
-  const setTasksOpen = useCallback((o: boolean | ((x: boolean) => boolean)) => {
-    setTasksOpenRaw((prev) => {
-      const next = typeof o === 'function' ? o(prev) : o
-      if (next) {
-        setMembersOpenRaw(false)
-        setSearchOpenRaw(false)
-      }
-      return next
-    })
-  }, [])
+  const togglePanel = (target: 'members' | 'search' | 'tasks') => setPanel((p) => (p === target ? null : target))
+  const panelChange = (target: 'members' | 'search' | 'tasks') => (o: boolean) => setPanel((p) => (o ? target : p === target ? null : p))
   // "#/g/<id>?tasks" (from the #/tasks board) opens the task panel.
   const taskPanel = useStore((s) => s.taskPanel)
   useEffect(() => {
     if (taskPanel !== gid) return
     setState({ taskPanel: null })
-    setTasksOpen(true)
-  }, [taskPanel, gid, setTasksOpen])
+    setPanel('tasks')
+  }, [taskPanel, gid])
   const [dragging, setDragging] = useState(false)
   const dragDepth = useRef(0)
   const composer = useRef<ComposerHandle>(null)
 
   useEffect(() => {
     setErr('')
-    setSearchOpenRaw(false)
+    setPanel((p) => (p === 'search' ? null : p))
     openChat(gid).catch((e) => setErr(errorText(e)))
     // For the open-task count in the header; servers before v0.3.2 have no tasks endpoint.
     loadTasks(gid).catch(() => {})
@@ -244,16 +214,16 @@ export function Chat({ gid }: { gid: string }) {
 
   const ready = info && chat?.loaded
   return (
-    <div className="flex h-full min-h-0 flex-col" style={{ '--panel': !wide || !info ? '0px' : membersOpen ? '280px' : searchOpen ? `${SEARCH_PANEL_PX}px` : tasksOpen ? `${TASK_PANEL_PX}px` : '0px' } as CSSProperties}>
+    <div className="flex h-full min-h-0 flex-col" style={{ '--panel': !wide || !info ? '0px' : panel === 'members' ? '280px' : panel === 'search' ? `${SEARCH_PANEL_PX}px` : panel === 'tasks' ? `${TASK_PANEL_PX}px` : '0px' } as CSSProperties}>
       <ChatHeader
         gid={gid}
         info={info}
         summary={summary}
-        onMembers={() => setMembersOpen((o) => !o)}
-        onSearch={() => setSearchOpen((o) => !o)}
-        searchOpen={searchOpen}
-        onTasks={() => setTasksOpen((o) => !o)}
-        tasksOpen={tasksOpen}
+        onMembers={() => togglePanel('members')}
+        onSearch={() => togglePanel('search')}
+        searchOpen={panel === 'search'}
+        onTasks={() => togglePanel('tasks')}
+        tasksOpen={panel === 'tasks'}
         workingIds={workingIds}
       />
       <div className="flex min-h-0 flex-1">
@@ -285,8 +255,8 @@ export function Chat({ gid }: { gid: string }) {
                 onRetry={onRetry}
                 onDiscard={onDiscard}
                 sentTick={sentTick}
-                onSearch={()=>setSearchOpen(true)}
-                obscured={!!recalling || !!taskDraft || forwardOpen || (!wide && (searchOpen || tasksOpen || membersOpen))}
+                onSearch={() => setPanel('search')}
+                obscured={!!recalling || !!taskDraft || forwardOpen || (!wide && panel !== null)}
               />
               {selecting ? (
                 <div className="chat-column flex items-center justify-between gap-3 border-t border-border px-4 py-3">
@@ -310,7 +280,7 @@ export function Chat({ gid }: { gid: string }) {
                 missingReply={!!replySeq && (!reply || reply.recalled)}
                 onClearReply={() => setReply(null)}
                 onSend={onSend}
-                onShowMembers={() => setMembersOpen(true)}
+                onShowMembers={() => setPanel('members')}
                 workingIds={workingIds}
               />
               )}
@@ -330,15 +300,15 @@ export function Chat({ gid }: { gid: string }) {
           <TaskPanel
             info={info}
             meId={meId}
-            open={tasksOpen}
-            onOpenChange={setTasksOpen}
+            open={panel === 'tasks'}
+            onOpenChange={panelChange('tasks')}
             wide={wide}
             onNew={() => setTaskDraft({ mode: 'new', gid })}
           />
         )}
-        {info && <SearchPanel gid={gid} open={searchOpen} onOpenChange={setSearchOpen} wide={wide} />}
+        {info && <SearchPanel gid={gid} open={panel === 'search'} onOpenChange={panelChange('search')} wide={wide} />}
         {info && (
-          <MemberPanel info={info} meId={meId} workingIds={workingIds} open={membersOpen} onOpenChange={setMembersOpen} wide={wide} />
+          <MemberPanel info={info} meId={meId} workingIds={workingIds} open={panel === 'members'} onOpenChange={panelChange('members')} wide={wide} />
         )}
       </div>
 
