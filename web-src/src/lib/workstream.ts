@@ -87,9 +87,6 @@ export function parsePrefix(title: string): Prefix | null {
   return { segs, rest: r.slice(end + 1).join('').trim() }
 }
 
-/** Canonical name of the first n segments: a·b. */
-export const nameOf = (segs: string[], n: number) => segs.slice(0, n).join('·')
-
 // ---- progress ----
 
 export interface Progress {
@@ -274,13 +271,6 @@ export function parseDepRefs(note: string): Dep[] {
   return out
 }
 
-/** The task ids a note depends on: `依赖：t_a, t_b` / `Depends: t_a`. */
-export function parseDeps(note: string): string[] {
-  return parseDepRefs(note)
-    .map((d) => d.id)
-    .filter((id): id is string => !!id)
-}
-
 const ETA_RE = /(?:预计|eta|due)\s*[:：]?\s*(\d{1,2})-(\d{1,2})(?:\s+(\d{1,2}):(\d{2}))?/i // i18n-ignore: matched input
 
 /**
@@ -446,8 +436,6 @@ export interface Line {
   groupId: string
   name: string
   task?: Task
-  /** The 1-segment title without its prefix. */
-  rest: string
   items: Item[]
   health: Health
   summary: string
@@ -1001,7 +989,6 @@ export function buildWorkstreams(tasks: Task[], events: TimelineEvent[], now = D
       groupId: d.groupId,
       name: d.name,
       ...(d.task ? { task: d.task } : {}),
-      rest: d.task ? parsePrefix(d.task.title)?.rest ?? '' : '',
       items,
       health,
       summary,
@@ -1225,17 +1212,6 @@ export function itemOwners(item: Pick<Item, 'task' | 'steps'>): string[] {
   return out
 }
 
-/** Unique assignee names across a line's own task, items and steps. */
-export function lineOwners(line: Pick<Line, 'task' | 'items'>): string[] {
-  const out: string[] = []
-  const add = (p?: Task['assignee']) => {
-    if (p?.name && !out.includes(p.name)) out.push(p.name)
-  }
-  add(line.task?.assignee)
-  for (const it of line.items) for (const name of itemOwners(it)) if (!out.includes(name)) out.push(name)
-  return out
-}
-
 /** Never present an ordinary progress report as the reason work stopped. */
 export function taskBlocker(task:Task) {
   if (task.status === 'done' || quietHistory(task.historyHint)) return ''
@@ -1254,21 +1230,6 @@ export function taskBlocker(task:Task) {
   if(task.blockedAt && task.progressAt && task.progressAt + 1000 < task.blockedAt) return ''
   if (p.health==='blocked' || p.action==='blocked') return p.text
   return /^(?:阻塞原因|受阻原因|卡点|blocked by)\s*[:：]\s*(.+)$/i.exec(task.progress || '')?.[1] || '' // i18n-ignore: matched input
-}
-
-/** Unfinished blockers of a line, from its own task and its items (unique, in item order). */
-export function lineBlockers(line: Pick<Line, 'task' | 'items'>): string[] {
-  const out: string[] = []
-  const task = line.task
-  if (task && task.status !== 'done' && (task.status === 'blocked' || taskHealth(task) === 'blocked')) {
-    const text = taskBlocker(task)
-    if (text) out.push(text)
-  }
-  for (const item of line.items) {
-    const text = itemBlocker(item)
-    if (text && !out.includes(text)) out.push(text)
-  }
-  return out
 }
 
 /** Summarise current rounds only. A missing input is not evidence that work can start. */
@@ -1300,12 +1261,6 @@ export function lineFocus(line: Line, byId: ReadonlyMap<string, Task>, now = Dat
     : waiting(current) ? 'waiting'
     : current.dependsOn === undefined ? 'check' : 'ready'
   return { completed, current, action } as const
-}
-
-export function defaultGraphItem(lines: Line[]): Item | undefined {
-  // Keep the board's priority order within each tier. A lone step is still worth showing.
-  const items = lines.flatMap((line) => line.items)
-  return items.find((item) => item.edges.length) ?? items.find((item) => item.steps.length)
 }
 
 /** The longest a step of this item has been stuck, over its unfinished steps (0 = moving). */

@@ -104,7 +104,7 @@ export function MessageList(props: MessageListProps) {
       <ConversationContent scrollClassName="overflow-y-auto" className="chat-column gap-0 px-4 pt-3 pb-6">
         <Rows {...props} history={history} show={show} ctx={ctx} />
       </ConversationContent>
-      {!history && <NewMessagesPill gid={props.gid} chat={props.chat} meId={props.meId} sentTick={props.sentTick} />}
+      {!history && <NewMessagesPill chat={props.chat} meId={props.meId} sentTick={props.sentTick} />}
     </Conversation>
     </>
   )
@@ -244,7 +244,7 @@ function Rows({
       }
       requestAnimationFrame(()=>locate(6))
     },
-    [gid, scrollRef, ctx, reduce, onReply, history, show, focus],
+    [gid, scrollRef, ctx, reduce, history, show, focus],
   )
 
   const refCtx = useMemo(() => ({ gid, jump }), [gid, jump])
@@ -420,7 +420,7 @@ function SheetAction({ icon, danger, onClick, children }: { icon: ReactNode; dan
 }
 
 /** "新消息" pill when messages arrive while scrolled up; otherwise a plain jump-to-bottom button. */
-function NewMessagesPill({ chat, meId, sentTick }: { gid: string; chat: ChatState; meId: string; sentTick: number }) {
+function NewMessagesPill({ chat, meId, sentTick }: { chat: ChatState; meId: string; sentTick: number }) {
   const { isAtBottom, scrollToBottom } = useStickToBottomContext()
   const [unseen, setUnseen] = useState(0)
   const last = chat.msgs.at(-1)

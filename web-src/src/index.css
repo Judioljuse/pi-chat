@@ -79,7 +79,6 @@
   --animate-fade-in: fade-in 0.2s var(--ease-out) both;
   --animate-fade-up: fade-up 0.4s var(--ease-out) both;
   --animate-panel-in: panel-in 0.4s var(--ease-out) both;
-  --animate-enter: enter 0.3s var(--ease-out) both;
 }
 
 /* Nuphos light palette (nuphos.com :root). */
@@ -201,10 +200,6 @@
 }
 @keyframes panel-in {
   0% { opacity: 0; transform: translateY(10px); filter: blur(4px); }
-  100% { opacity: 1; transform: translateY(0); filter: blur(0); }
-}
-@keyframes enter {
-  0% { opacity: 0; transform: translateY(8px); filter: blur(1px); }
   100% { opacity: 1; transform: translateY(0); filter: blur(0); }
 }
 

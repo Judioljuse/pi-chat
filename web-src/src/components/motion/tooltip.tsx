@@ -88,8 +88,6 @@ interface TooltipContextValue {
   empty: boolean;
   followCursor: boolean;
   anchor: TooltipAnchor | null;
-  /** True when a TooltipTrigger owns the anchor; false for an external `anchorRef`. */
-  triggered: boolean;
   floatingRef: RefObject<HTMLSpanElement | null>;
   pointer: ReturnType<typeof useTooltipPointer>;
   setTrigger: (element: TooltipAnchor | null) => void;
@@ -426,7 +424,6 @@ function TooltipRoot({
       empty,
       followCursor,
       anchor,
-      triggered: !anchorRef,
       floatingRef,
       pointer,
       setTrigger,
@@ -443,7 +440,6 @@ function TooltipRoot({
       empty,
       followCursor,
       anchor,
-      anchorRef,
       pointer,
       close,
       onContentEnter,

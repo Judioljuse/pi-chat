@@ -95,7 +95,6 @@ export interface Task {
 export const RISK_LABEL = { low: tk('低风险'), medium: tk('中风险'), high: tk('高风险') } as const
 
 export const TASK_STATUSES: TaskStatus[] = ['doing', 'blocked', 'todo', 'done']
-export const OPEN_STATUSES: TaskStatus[] = ['doing', 'blocked', 'todo']
 /** Translation keys: show with t(). */
 export const STATUS_LABEL: Record<TaskStatus, string> = { todo: tk('待办'), doing: tk('进行中'), blocked: tk('受阻'), done: tk('已完成') }
 export const TITLE_MAX = 200

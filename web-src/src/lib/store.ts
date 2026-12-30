@@ -128,7 +128,6 @@ export function useStore<T>(select: (s: State) => T): T {
   return useSyncExternalStore(subscribe, () => select(state))
 }
 
-export const route = () => state.route
 export const routeGid = () => {
   const r = state.route
   return r.name === 'chat' || r.name === 'settings' ? r.gid : undefined

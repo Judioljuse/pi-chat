@@ -5,7 +5,6 @@ import { normalizeTask } from './tasks.ts'
 import {
   normalizeWorkstream,
   buildWorkstreams,
-  defaultGraphItem,
   currentStep,
   itemBlocker,
   itemProgress,
@@ -16,7 +15,6 @@ import {
   alertOf,
   eventLabel,
   eventText,
-  parseDeps,
   parseDepRefs,
   parseNoteSections,
   parsePrefix,
@@ -33,8 +31,6 @@ import {
   taskListTruncated,
   splitFlowGraphs,
   itemOwners,
-  lineOwners,
-  lineBlockers,
 } from './workstream.ts'
 
 const DAY = 86_400_000
@@ -72,18 +68,6 @@ const mk = (title, o = {}) => {
 }
 
 const ev = (kind, taskId, time, extra = {}) => ({ at: time, day: 0, kind, groupId: 'g1', title: '', actorId: 'a1', laneId: 'a1', taskId, ...extra })
-
-test('default flow skips empty lines and prefers a connected item over isolated steps', () => {
-  const tasks = [mk('【空】'), mk('【空·只有事项】'), mk('【孤立】'), mk('【发布】')]
-  const pick = () => defaultGraphItem(buildWorkstreams(tasks, [], at(3)).lines)
-  assert.equal(pick(), undefined)
-  tasks.push(mk('【孤立·检查·准备】', { updated: at(2, 12) }))
-  assert.equal(pick().line, '孤立')
-  tasks.push(mk('【发布·其他·准备】', { updated: at(2, 11) }), mk('【发布·文档·起草】'),
-    mk('【发布·文档·审核】', { note: '依赖：【发布·文档·起草】' }))
-  assert.equal(pick().line, '发布')
-  assert.equal(pick().name, '文档')
-})
 
 // The fixture from the specification: one real line with an item of parallel/sequential steps and
 // a dependency, one line that only has 2/3-segment tasks, one plain title, and an English team.
@@ -133,7 +117,6 @@ test('groups tasks into lines, items and steps, and lays the steps out by column
   assert.equal(item.total, 5)
   assert.equal(currentStep(item)?.name, '结算合入')
   // The line carries its own title and note.
-  assert.equal(release.rest, '网站升级（目标待写）')
   assert.equal(release.summary, '结算先合入，作废功能随后。')
   assert.equal(release.goal, '网站升级（目标待写）')
 })
@@ -308,15 +291,15 @@ test('parses the four note sections and the dependencies', () => {
   assert.equal(en.context, 'what')
   assert.equal(en.summary, 'how it went')
   assert.equal(en.artifacts, 'a.log')
-  assert.deepEqual(parseDeps('依赖：t_a, t_b\n别的'), ['t_a', 't_b'])
-  assert.deepEqual(parseDeps('Depends: t_c'), ['t_c'])
-  assert.deepEqual(parseDeps('没有依赖'), [])
+  assert.deepEqual(parseDepRefs('依赖：t_a, t_b\n别的'), [{ id: 't_a' }, { id: 't_b' }])
+  assert.deepEqual(parseDepRefs('Depends: t_c'), [{ id: 't_c' }])
+  assert.deepEqual(parseDepRefs('没有依赖'), [])
 })
 
 test('dependencies appended by task_update keep the timestamp and author outside the reference', () => {
   const note = 'Notes\n[2026-12-13 19:44 Dev Team] Depends: [Release / Docs / Draft]\n[2026-12-13 19:45 开发] 依赖：t_qa'
   assert.deepEqual(parseDepRefs(note), [{ segs: ['Release', 'Docs', 'Draft'] }, { id: 't_qa' }])
-  assert.deepEqual(parseDeps('[WIP] Depends: t_tag\n[2026-12-13 19:44 Dev] Maybe depends: t_text'), [])
+  assert.deepEqual(parseDepRefs('[WIP] Depends: t_tag\n[2026-12-13 19:44 Dev] Maybe depends: t_text'), [])
 })
 
 test('timeline labels for progress and decisions', () => {
@@ -689,7 +672,6 @@ test('missing parent tasks are auto-grouped with provenance, keeping formal line
     assert.deepEqual(it.edges, [{ from: '开发', to: '验收', declared: true }])
     assert.deepEqual(itemOwners(it), ['A1'])
   }
-  assert.deepEqual(lineOwners(auto), ['A1'])
   const formal = ws.lines.find((l) => l.name === '正式')
   assert.equal(formal.auto, false)
   assert.equal(formal.task.id, formalLine.id)
@@ -736,7 +718,6 @@ test('ordinary tasks are grouped side by side per group and links only use verif
   assert.equal(dispatchOf(mk('A', { createdBy: { id: 'a_lead', name: 'Lead' }, sourceSeq: 3, note: 'Delegated: #3' }))?.byId, 'a_lead')
   assert.equal(dispatchOf({ ...agent, sourceSeq: 5 }), null)
   assert.equal(dispatchOf(mk('普通任务', { id: 't_plain' })), null)
-  assert.deepEqual(lineBlockers({ items: [] }), [])
 })
 
 
@@ -762,7 +743,7 @@ test('shared delivery receipts do not create an ambiguous fan-out', () => {
 
 test('structured blocker is visible when the last progress line is stale', () => {
   const t = mk('【A·B·C】', { status: 'blocked', progress: '开始整理', blockedBy: '等权限' })
-  assert.deepEqual(lineBlockers(buildWorkstreams([t], [], at(3)).lines[0]), ['等权限'])
+  assert.equal(itemBlocker(buildWorkstreams([t], [], at(3)).lines[0].items[0]), '等权限')
 })
 
 test('explicit task dependencies drive the mainline graph with solid id edges', () => {
@@ -1000,15 +981,6 @@ test('stock-like data stays usable: 5 same-line tasks and 107 ordinary tasks are
   assert.equal(ws.groups[0].tasks.length, 107)
   assert.equal(ws.groups[0].edges.length, 0)
   assert.equal(ws.lines[0].tasks.length + ws.groups[0].tasks.length, 112)
-})
-
-test('line headers expose blockers and owners from their tasks and items', () => {
-  const l = mk('【L】line', { status: 'doing' })
-  const a = mk('【L·A】item', { status: 'doing' })
-  const s = mk('【L·A·S】step', { status: 'blocked', progress: '【卡住】等外部放行' })
-  const line = buildWorkstreams([l, a, s], [], at(0, 6)).lines[0]
-  assert.deepEqual(lineBlockers(line), ['等外部放行'])
-  assert.deepEqual(lineOwners(line), ['A1'])
 })
 
 test('membership filtering, truncation and render budgets keep large or stale responses in check', () => {

@@ -34,7 +34,7 @@ SOFTWARE.
 
 ## beUI
 
-- Source: https://beui.dev (registry items `https://beui.dev/r/<name>.json`: message, message-bubble, message-scroller, prompt-input, dropdown-menu, todo-list, agent-activity, notification-stack, collapsible, alert, avatar-group, attachment-upload, plus the registry dependencies they pull in)
+- Source: https://beui.dev (registry items `https://beui.dev/r/<name>.json`: message, message-bubble, prompt-input, dropdown-menu, notification-stack, collapsible, alert, avatar-group, attachment-upload, plus the registry dependencies they pull in)
 - Repository: https://github.com/starc007/ui-components (author: Saurabh Chauhan)
 - License: MIT (upstream `LICENSE` file, checked 2026-11-19)
 - Files: `web-src/src/components/agents/**`, `web-src/src/components/motion/**`, `web-src/src/lib/{ease.ts,i18n.tsx,presence-gate.tsx,focusable.ts,touch.ts,text-shimmer.ts}`, `web-src/src/lib/hooks/*`
@@ -66,7 +66,7 @@ SOFTWARE.
 
 ## AI Elements (Vercel)
 
-- Source: https://elements.ai-sdk.dev (registry `https://registry.ai-sdk.dev/<name>.json`: shimmer, loader, task, conversation, suggestion)
+- Source: https://elements.ai-sdk.dev (registry `https://registry.ai-sdk.dev/<name>.json`: conversation)
 - Repository: https://github.com/vercel/ai-elements (npm package `ai-elements` 1.9.1). License: Apache-2.0; the notice below is the upstream `LICENSE` file's header, checked 2026-11-19.
 - Files: `web-src/src/components/ai-elements/*` (each file starts with a notice that it was modified)
 - Changes: restyled to pichat's design tokens (colors, sizes, spacing; see `web-src/DESIGN.md`); imports point at the local shadcn/ui components.
@@ -91,7 +91,7 @@ limitations under the License.
 
 ## Beautiful UI
 
-- Source: https://www.beautifului.dev (copied with each section's Copy button: Loading State, Thinking, Tool Chips, Task Rows, Code Block)
+- Source: https://www.beautifului.dev (copied with each section's Copy button: Loading State, Task Rows, Code Block)
 - License: MIT (https://www.beautifului.dev/license). The site's components are also published at https://github.com/TurboKach/ai-native-react-components, whose `LICENSE` reads "Copyright (c) 2026 Turbo" (MIT). The notice below is the one on the site's license page.
 - Files: `web-src/src/components/beautiful/*`
 - Changes: site tokens (`--ink`, `--line`, `bg-hover`, ...) are mapped to pichat tokens. Loading State has its Surfer variant removed (it streamed a remote video) and takes a `startedAt` prop for the timer. Prompt Bar was not copied because it depends on the `glimm` shader package. Code Block takes a `className` and falls back to `execCommand('copy')` when `navigator.clipboard` is unavailable (plain-http origins). Task Rows has a static `failed` row status for real run history.
