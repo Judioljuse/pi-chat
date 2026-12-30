@@ -73,8 +73,20 @@ func (s *Server) resolveGroup(a *actor, gid string, crossGroupErr, missingErr er
 	return gid, nil
 }
 
-// opsGroup: run tokens act in their own group; agent tokens must name one they are in.
+// opsGroup: run tokens normally act in their own group. A commander run token
+// may also target the agent's own private workspace (work_of == a.ID) so a
+// commander woken in a shared chat or owner DM keeps commander authority when
+// scheduling workspace alarms, background jobs or decisions (fixing the #6529
+// fallback to a static agent token).
 func (s *Server) opsGroup(a *actor, gid string) (string, error) {
+	gid = strings.TrimSpace(gid)
+	if a.TokenKind == "run" && gid != "" && gid != a.RunLabel && opsCommander(a) {
+		if s.workspaceBot(s.db.R, gid) == a.ID {
+			if _, err := s.role(s.db.R, a, gid); err == nil {
+				return gid, nil
+			}
+		}
+	}
 	return s.resolveGroup(a, gid,
 		errf(403, "forbidden", "run token 只能用于它所属的群"),
 		badRequest("缺少 groupId"),
@@ -116,6 +128,7 @@ func (s *Server) opsLoop(ctx context.Context) {
 			s.expireJobs()
 			s.fireSchedules()
 			s.decisionDigest(time.Now())
+			s.dispatchTick()
 		}
 	}
 }
@@ -204,7 +217,7 @@ func (s *Server) setAlarm(a *actor, gid string, r alarmReq, helper string) (obj,
 		}
 		if taskID != "" {
 			t, err := s.loadTask(tx, taskID)
-			if err != nil || t.GroupID != gid || t.Status == "done" || (t.CreatedBy != a.ID && t.AssigneeID != a.ID) {
+			if err != nil || t.GroupID != gid || t.Status == "done" || t.Status == "cancelled" || (t.CreatedBy != a.ID && t.AssigneeID != a.ID) {
 				return badRequest("只能跟进本群中自己创建或负责的未完成任务")
 			}
 			if t.FreezeReason != "" {
@@ -371,7 +384,7 @@ func (s *Server) fireAlarms() {
 				// Never interpolate editable task text into a commander wake.
 				var status string
 				err = tx.QueryRow(`SELECT t.status FROM live_tasks t JOIN members m ON m.group_id=t.group_id
-					JOIN principals p ON p.id=m.principal_id WHERE t.id=? AND t.group_id=? AND t.status<>'done' AND t.freeze_reason=''
+					JOIN principals p ON p.id=m.principal_id WHERE t.id=? AND t.group_id=? AND t.status NOT IN ('done','cancelled') AND t.freeze_reason=''
 					AND m.principal_id=? AND p.disabled=0 AND p.deleted_at IS NULL AND p.id IN (t.created_by,t.assignee_id)`,
 					d.taskID, d.gid, d.agent).Scan(&status)
 				if errors.Is(err, sql.ErrNoRows) {
@@ -403,6 +416,7 @@ func (s *Server) fireAlarms() {
 
 type jobReq struct {
 	SwarmTask  string  `json:"swarmTask"`
+	TaskID     string  `json:"taskId"`
 	GroupID    string  `json:"groupId"`
 	Label      string  `json:"label"`
 	TimeoutMin flexInt `json:"timeoutMin"`
@@ -461,10 +475,22 @@ func (s *Server) postJob(c *ctx) (any, error) {
 				return err
 			}
 		}
-		_, err := tx.Exec(`INSERT INTO jobs(id,agent_id,group_id,label,commander,secret_hash,timeout_min,started_at,queued,wait_note,swarm_task) VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
-			id, a.ID, gid, label, b2i(opsCommander(a)), store.Hash(secret), tmo, now(), b2i(r.Queued), truncRunes(strings.TrimSpace(r.Wait), 200), nullStr(r.SwarmTask))
+		boundTaskID := strings.TrimSpace(r.TaskID)
+		if boundTaskID != "" {
+			t, err := s.loadTask(tx, boundTaskID)
+			if err != nil || t.GroupID != gid || t.Status == "done" || t.Status == "cancelled" || (!canEditTask(a, t) && !opsCommander(a)) {
+				return badRequest("后台任务只能绑定本群未完成且自己有权操作的任务")
+			}
+		}
+		_, err := tx.Exec(`INSERT INTO jobs(id,agent_id,group_id,label,commander,secret_hash,timeout_min,started_at,queued,wait_note,swarm_task,task_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
+			id, a.ID, gid, label, b2i(opsCommander(a)), store.Hash(secret), tmo, now(), b2i(r.Queued), truncRunes(strings.TrimSpace(r.Wait), 200), nullStr(r.SwarmTask), nullStr(boundTaskID))
 		if err != nil {
 			return err
+		}
+		if boundTaskID != "" {
+			if _, err := tx.Exec(`UPDATE tasks SET last_active_at=?, dispatch_attempts=0, dispatch_lease_run='', dispatch_lease_until=0 WHERE id=?`, now(), boundTaskID); err != nil {
+				return err
+			}
 		}
 		return recordEffect(tx, a, "job", id)
 	})
@@ -566,7 +592,7 @@ const jobExpiredSQL = `started_at+(CASE WHEN queued=1 THEN ? ELSE timeout_min EN
 
 // endJob records the result and posts it to the agent; output is untrusted text from a command.
 func (s *Server) endJob(id, status string, code *int, tail, errText string) (obj, error) {
-	var agent, gid, label, task string
+	var agent, gid, label, task, boundTaskID string
 	var cmd int
 	var started int64
 	var seq int64
@@ -574,8 +600,8 @@ func (s *Server) endJob(id, status string, code *int, tail, errText string) (obj
 	err := s.tx(func(tx *sql.Tx, after *[]func()) error {
 		var current string
 		var queued, expired bool
-		err := tx.QueryRow(`SELECT agent_id,group_id,label,commander,started_at,coalesce(swarm_task,''),status,queued,`+jobExpiredSQL+`
-			FROM jobs WHERE id=?`, maxJobMin, now(), id).Scan(&agent, &gid, &label, &cmd, &started, &task, &current, &queued, &expired)
+		err := tx.QueryRow(`SELECT agent_id,group_id,label,commander,started_at,coalesce(swarm_task,''),coalesce(task_id,''),status,queued,`+jobExpiredSQL+`
+			FROM jobs WHERE id=?`, maxJobMin, now(), id).Scan(&agent, &gid, &label, &cmd, &started, &task, &boundTaskID, &current, &queued, &expired)
 		if err != nil {
 			return notFoundIf(err)
 		}
@@ -590,6 +616,14 @@ func (s *Server) endJob(id, status string, code *int, tail, errText string) (obj
 		}
 		if _, err = tx.Exec(`UPDATE jobs SET status=?,exit_code=?,ended_at=? WHERE id=?`, status, code, now(), id); err != nil {
 			return err
+		}
+		if boundTaskID != "" && task == "" {
+			var tStatus, tAssignee, tFreeze string
+			if err := tx.QueryRow(`SELECT status, coalesce(assignee_id,''), freeze_reason FROM live_tasks WHERE id=?`, boundTaskID).Scan(&tStatus, &tAssignee, &tFreeze); err != nil || tStatus == "done" || tStatus == "cancelled" || tFreeze != "" || (tAssignee != "" && tAssignee != agent) {
+				cmd = 0
+			} else {
+				_, _ = tx.Exec(`UPDATE tasks SET last_active_at=?, dispatch_attempts=0, dispatch_lease_run='', dispatch_lease_until=0 WHERE id=?`, now(), boundTaskID)
+			}
 		}
 		var in int
 		if err = tx.QueryRow(`SELECT COUNT(*) FROM members WHERE group_id=? AND principal_id=?`, gid, agent).Scan(&in); err != nil {
@@ -627,6 +661,9 @@ func (s *Server) endJob(id, status string, code *int, tail, errText string) (obj
 	}
 	if seq > 0 {
 		s.wk.schedule(agent, gid, "mention", seq, 0, cmd != 0)
+	}
+	if boundTaskID != "" && task == "" {
+		go s.dispatchHint(agent)
 	}
 	return receipt, nil
 }
@@ -704,7 +741,8 @@ type decisionReq struct {
 	Options  []string       `json:"options"`
 	To       string         `json:"to"` // person to decide: nick or id; default the agent's owner
 	Refs     []int64        `json:"refs"`
-	TaskID   string         `json:"taskId"` // v0.9.5: the task this decision approves
+	TaskID       string `json:"taskId"`       // v0.9.5: the task this decision approves
+	ApprovalKind string `json:"approvalKind"` // v1.22: authorize | closeout
 	// Urgent (v1.3.0): pushed at once. Otherwise the decision waits for the 09:00 / 18:00 digest.
 	Urgent bool `json:"urgent"`
 	// Changes (v0.9.6): settings of the owner's agents this decision proposes; applied when the
@@ -783,6 +821,10 @@ func (s *Server) createDecision(a *actor, r decisionReq) (obj, error) {
 			return nil, badRequest("owner 不在这个群里，改设置的提议要发在 owner 能看到的群（比如和 owner 的私聊）")
 		}
 	}
+	approvalKind := strings.TrimSpace(r.ApprovalKind)
+	if approvalKind != "" && approvalKind != "authorize" && approvalKind != "closeout" {
+		return nil, badRequest("approvalKind 只能是 authorize（事前授权）或 closeout（事后验收）")
+	}
 	taskID := strings.TrimSpace(r.TaskID)
 	var approvalTask *taskRow
 	if taskID != "" {
@@ -794,7 +836,7 @@ func (s *Server) createDecision(a *actor, r decisionReq) (obj, error) {
 			return nil, errf(409, "frozen", "任务已冻结，先由 owner 核对授权并解除冻结")
 		}
 		if t.Risk == "high" && (t.LeadID != "" || s.highNeedsOwner(s.db.R, t.AssigneeID, a.ID)) {
-			if changesJSON != "" || to != a.OwnerID || (t.LeadID != "" && !ownerAgentInGroup(s.db.R, a.OwnerID, gid, t.LeadID)) || t.Status == "done" || (!canEditTask(a, t) && s.bossOf(t.AssigneeID) != a.ID) {
+			if changesJSON != "" || to != a.OwnerID || (t.LeadID != "" && !ownerAgentInGroup(s.db.R, a.OwnerID, gid, t.LeadID)) || t.Status == "done" || t.Status == "cancelled" || (!canEditTask(a, t) && s.bossOf(t.AssigneeID) != a.ID) {
 				return nil, badRequest("高风险任务请单独交给负责人的 owner 审批")
 			}
 			if t.AssigneeKind == "agent" {
@@ -802,9 +844,31 @@ func (s *Server) createDecision(a *actor, r decisionReq) (obj, error) {
 					return nil, badRequest("高风险任务请单独交给负责人的 owner 审批")
 				}
 			}
+			// Enforce strict closeout prerequisites only when caller explicitly requests closeout.
+			// Omitted approvalKind keeps legacy options and behavior for existing HTTP/Swarm callers.
+			if approvalKind == "closeout" {
+				if t.DeliverySeq == 0 {
+					return nil, badRequest("事后验收结案审批必须先提交有效的交付消息（deliverySeq）")
+				}
+				if t.IndependentReview && t.ReviewedBy == "" {
+					return nil, badRequest("事后验收结案审批必须先通过独立审核")
+				}
+			}
 			approvalTask = t
-			opts = []string{s.t("批准此任务"), s.t("不批准")}
+			switch approvalKind {
+			case "authorize":
+				opts = []string{s.t("批准执行"), s.t("暂不执行")}
+			case "closeout":
+				opts = []string{s.t("批准此任务结案"), s.t("不批准结案")}
+			default:
+				opts = []string{s.t("批准此任务"), s.t("不批准")}
+			}
 			details.Scope = &decisionScope{IndependentReview: t.IndependentReview, Question: q, Title: t.Title, Goal: t.Goal, Assignee: t.AssigneeName, Delivery: t.DeliverySeq, Author: t.DeliveredName}
+			if approvalKind == "authorize" {
+				q += "\n" + s.t("事前授权「%s」", t.Title)
+			} else if approvalKind == "closeout" {
+				q += "\n" + s.t("事后验收「%s」", t.Title)
+			}
 			q += "\n" + s.t("高风险任务「%s」，负责人 %s", t.Title, t.AssigneeName)
 			if t.Goal != "" {
 				q += "\n" + s.t("业务目标 %s", t.Goal)
@@ -906,8 +970,8 @@ func (s *Server) createDecision(a *actor, r decisionReq) (obj, error) {
 			}
 			approval = "pending"
 		}
-		_, err := tx.Exec(`INSERT INTO decisions(id,group_id,seq,agent_id,ask_to,question,options,created_at,task_id,changes,urgent,task_approval,details) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-			id, gid, seq, a.ID, to, q, string(optJSON), now(), nullStr(taskID), nullStr(changesJSON), b2i(r.Urgent), approval, details.encode())
+		_, err := tx.Exec(`INSERT INTO decisions(id,group_id,seq,agent_id,ask_to,question,options,created_at,task_id,changes,urgent,task_approval,approval_kind,details) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			id, gid, seq, a.ID, to, q, string(optJSON), now(), nullStr(taskID), nullStr(changesJSON), b2i(r.Urgent), approval, approvalKind, details.encode())
 		return err
 	}
 	res, err := s.postMessage(a, nil, gid, sendReq{Text: b.String(), Mentions: []string{to}, ReplyTo: replyTo, IgnoreNew: true, noPush: !r.Urgent, saveDecision: save})
@@ -931,7 +995,7 @@ func (s *Server) postDecision(c *ctx) (any, error) {
 }
 
 const decisionSelect = `SELECT d.id,d.group_id,g.name,g.kind,d.seq,d.agent_id,COALESCE(ma.nick,pa.display_name,''),d.ask_to,COALESCE(mt.nick,pt.display_name,''),
-	d.question,d.options,d.status,COALESCE(d.answer,''),COALESCE(d.answered_by,''),d.answer_seq,d.created_at,d.answered_at,COALESCE(d.changes,''),COALESCE(d.task_id,''),COALESCE(d.task_approval,''),COALESCE(d.details,''),d.answer_option,
+	d.question,d.options,d.status,COALESCE(d.answer,''),COALESCE(d.answered_by,''),d.answer_seq,d.created_at,d.answered_at,COALESCE(d.changes,''),COALESCE(d.task_id,''),COALESCE(d.task_approval,''),COALESCE(d.approval_kind,''),COALESCE(d.details,''),d.answer_option,
 	(SELECT json_object('seq',q.seq,'question',q.body,'replySeq',r.seq,'reply',substr(r.body,1,1200))
 	  FROM messages q LEFT JOIN messages r ON r.group_id=q.group_id AND r.recalled_at IS NULL AND r.seq=(
 	    SELECT max(a.reply_seq) FROM request_replies a WHERE a.group_id=q.group_id AND a.seq=q.seq AND a.agent_id=d.agent_id AND a.progress=0)
@@ -949,11 +1013,11 @@ func scanDecisions(rows *sql.Rows, err error) ([]obj, error) {
 	defer rows.Close()
 	out := []obj{}
 	for rows.Next() {
-		var id, gid, gname, gkind, agent, agentName, to, toName, q, opts, st, ans, by, changes, taskID, approval, details string
+		var id, gid, gname, gkind, agent, agentName, to, toName, q, opts, st, ans, by, changes, taskID, approval, approvalKind, details string
 		var seq, created int64
 		var aseq, answered, option sql.NullInt64
 		var clarification sql.NullString
-		if err := rows.Scan(&id, &gid, &gname, &gkind, &seq, &agent, &agentName, &to, &toName, &q, &opts, &st, &ans, &by, &aseq, &created, &answered, &changes, &taskID, &approval, &details, &option, &clarification); err != nil {
+		if err := rows.Scan(&id, &gid, &gname, &gkind, &seq, &agent, &agentName, &to, &toName, &q, &opts, &st, &ans, &by, &aseq, &created, &answered, &changes, &taskID, &approval, &approvalKind, &details, &option, &clarification); err != nil {
 			return nil, err
 		}
 		var ol []string
@@ -992,6 +1056,9 @@ func scanDecisions(rows *sql.Rows, err error) ([]obj, error) {
 		}
 		if approval != "" {
 			d["taskApproval"] = approval
+		}
+		if approvalKind != "" {
+			d["approvalKind"] = approvalKind
 		}
 		if changes != "" {
 			var cs []settingChange
@@ -1130,8 +1197,38 @@ func (s *Server) answerDecision(c *ctx) (any, error) {
 		return nil, badRequest("回复 1 到 2000 字")
 	}
 	approve := r.Option != nil && *r.Option == 0
+	approvalKind, _ := d["approvalKind"].(string)
+	taskID, _ := d["taskId"].(string)
 	if cs, ok := d["changes"].([]settingChange); ok && len(cs) > 0 && approve {
 		ans += s.t("（已改好 %d 个 agent 的设置）", len(cs))
+	}
+	var mentions []string
+	var notifyDownstream bool
+	var dispatchTarget string
+	var emitTaskID string
+	agent := d["agent"].(obj)
+	mentions = []string{agent["id"].(string)}
+	if d["taskApproval"] == "pending" && taskID != "" {
+		if t, err := s.loadTask(s.db.R, taskID); err == nil {
+			run, _, _ := swarmTask(s.db.R, taskID)
+			if approvalKind == "authorize" && approve {
+				if t.NotBefore > now() {
+					ans += s.t("。已批准执行，将在到达预定时间（%s）后自动唤醒执行", time.UnixMilli(t.NotBefore).In(s.loc).Format("01-02 15:04"))
+					mentions = nil
+				} else {
+					ans += s.t("。已批准执行，任务已解除阻塞")
+					dispatchTarget = t.AssigneeID
+				}
+			} else if approvalKind == "authorize" && r.Option != nil && !approve {
+				ans += s.t("。已暂缓执行，保持受阻等待进一步指示")
+			} else if approvalKind == "closeout" && approve && run == nil && (!t.IndependentReview || t.ReviewedBy != "") {
+				ans += s.t("。已批准验收，任务已自动标记完成")
+				mentions = nil
+				notifyDownstream = true
+			} else if approvalKind == "closeout" && r.Option != nil && !approve && run == nil {
+				dispatchTarget = t.AssigneeID
+			}
+		}
 	}
 	// Record the answer and its message atomically, before the agent can be woken.
 	save := func(tx *sql.Tx, reply int64) error {
@@ -1159,13 +1256,58 @@ func (s *Server) answerDecision(c *ctx) (any, error) {
 		if n, _ := res.RowsAffected(); n == 0 {
 			return errf(409, "conflict", "这个决定已经回复过了")
 		}
+		if d["taskApproval"] == "pending" && taskID != "" {
+			t, err := s.loadTask(tx, taskID)
+			if err == nil && t.Status != "done" && t.Status != "cancelled" {
+				run, _, _ := swarmTask(tx, taskID)
+				tsNow := now()
+				switch {
+				case approvalKind == "authorize" && approve:
+					if _, err := tx.Exec(`UPDATE tasks SET authorized_by=?, dispatch_state='active', blocker_kind=CASE WHEN blocker_kind='decision' THEN '' ELSE blocker_kind END, status=CASE WHEN status='blocked' AND blocker_kind='decision' THEN 'todo' ELSE status END, last_active_at=?, dispatch_attempts=0, dispatch_lease_run='', dispatch_lease_until=0, updated_by=?, updated_at=? WHERE id=?`,
+						c.a.ID, tsNow, c.a.ID, tsNow, taskID); err != nil {
+						return err
+					}
+					_ = logTaskEvent(tx, t, c.a.ID, "authorized", "")
+					emitTaskID = taskID
+				case approvalKind == "closeout" && approve && run == nil && (!t.IndependentReview || t.ReviewedBy != ""):
+					if _, err := tx.Exec(`UPDATE tasks SET status='done', done_at=?, last_active_at=?, dispatch_attempts=0, dispatch_lease_run='', dispatch_lease_until=0, updated_by=?, updated_at=? WHERE id=?`,
+						tsNow, tsNow, c.a.ID, tsNow, taskID); err != nil {
+						return err
+					}
+					t.Status = "done"
+					_ = logTaskEvent(tx, t, c.a.ID, "approved_done", "")
+					emitTaskID = taskID
+				case approvalKind == "closeout" && r.Option != nil && !approve && run == nil:
+					if _, err := tx.Exec(`UPDATE tasks SET reviewed_by=NULL, status='doing', last_active_at=?, dispatch_attempts=0, dispatch_lease_run='', dispatch_lease_until=0, updated_by=?, updated_at=? WHERE id=?`,
+						tsNow, c.a.ID, tsNow, taskID); err != nil {
+						return err
+					}
+					t.Status = "doing"
+					_ = logTaskEvent(tx, t, c.a.ID, "rejected", ans)
+					emitTaskID = taskID
+				}
+			}
+		}
 		return nil
 	}
 	seq := d["seq"].(int64)
-	agent := d["agent"].(obj)
-	msg, err := s.postMessage(c.a, c.r, gid, sendReq{Text: s.t("@%s 决定：%s", agent["name"], ans), ReplyTo: &seq, Mentions: []string{agent["id"].(string)}, saveDecision: save})
+	msg, err := s.postMessage(c.a, c.r, gid, sendReq{Text: s.t("@%s 决定：%s", agent["name"], ans), ReplyTo: &seq, Mentions: mentions, saveDecision: save})
 	if err != nil {
 		return nil, err
+	}
+	if emitTaskID != "" {
+		_ = s.tx(func(tx *sql.Tx, after *[]func()) error {
+			if t, err := s.loadTask(tx, emitTaskID); err == nil {
+				return s.emitTask(tx, after, t, false)
+			}
+			return nil
+		})
+	}
+	if notifyDownstream && taskID != "" {
+		go s.notifyDownstreamOf(taskID)
+	}
+	if dispatchTarget != "" {
+		go s.dispatchHint(dispatchTarget)
 	}
 	s.emitDecision(gid, id)
 	out, _ := s.decisionJSON(s.db.R, id)
@@ -1244,7 +1386,7 @@ func (s *Server) toolAskDecision(a *actor, args toolArgs) obj {
 	for _, r := range args.Refs {
 		refs = append(refs, int64(r))
 	}
-	r, err := s.createDecision(a, decisionReq{GroupID: args.GroupID, ReplyTo: int64(args.ReplyTo), Question: args.Question, Brief: args.Brief, Options: args.Options, To: args.To, Refs: refs, TaskID: args.TaskID, Changes: args.Changes, Urgent: args.Urgent})
+	r, err := s.createDecision(a, decisionReq{GroupID: args.GroupID, ReplyTo: int64(args.ReplyTo), Question: args.Question, Brief: args.Brief, Options: args.Options, To: args.To, Refs: refs, TaskID: args.TaskID, ApprovalKind: args.ApprovalKind, Changes: args.Changes, Urgent: args.Urgent})
 	if err != nil {
 		return toolErrFrom(s.actorLang(a), err)
 	}

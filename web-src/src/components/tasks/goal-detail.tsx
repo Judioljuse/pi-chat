@@ -8,9 +8,13 @@ import {
   CornerDownRight,
   FileCheck2,
   GitFork,
+  Link2,
+  Play,
   TriangleAlert,
 } from 'lucide-react'
 import { api, errorText } from '@/lib/api'
+import { fail, notify } from '@/lib/store'
+import { isOpen } from '@/lib/tasks'
 import { ClearLine } from './task-clear'
 import { BlockTime } from './block-time'
 import { fmtDateTime, fmtTime } from '@/lib/format'
@@ -24,6 +28,7 @@ import {
   closed,
   quiet,
   executionSummary,
+  goalPath,
   phaseLabels,
   partBlocker,
   planPath,
@@ -39,7 +44,7 @@ export function PhaseTag({ phase }: { phase: Phase }) {
   return (
     <span
       className={cn(
-        'inline-flex max-w-full shrink-0 items-center gap-1.5 rounded-md px-2 py-0.5 text-[11.5px] font-medium leading-4',
+        'inline-flex max-w-full shrink-0 items-center gap-1.5 rounded-md px-2 py-0.5 text-[12px] font-medium leading-4',
         attention(phase) || phase === 'decision'
           ? 'bg-warning/10 text-mention-me'
           : phase === 'done'
@@ -214,8 +219,23 @@ function Deliveries({ goal }: { goal: WorkGoal }) {
   )
 }
 
-export function GoalDetail({ goal: g, render }: { goal: WorkGoal; render: TaskRenderer }) {
+export function GoalDetail({ goal: g, render, onReload = () => {} }: { goal: WorkGoal; render: TaskRenderer; onReload?: () => void }) {
   const [tab, select] = useState('parts')
+  const [resuming, setResuming] = useState(false)
+  const pausedTasks = g.tasks.filter((x) => isOpen(x) && (x.dispatchState === 'legacy_paused' || x.dispatchState === 'escalated'))
+  const handleResume = async () => {
+    if (!pausedTasks.length || resuming) return
+    setResuming(true)
+    try {
+      for (const task of pausedTasks) await api('POST', `/tasks/${encodeURIComponent(task.id)}/resume-dispatch`, {})
+      notify(t('自动调度已恢复'))
+      onReload()
+    } catch (e) {
+      fail(e)
+    } finally {
+      setResuming(false)
+    }
+  }
   const primary = g.roots[0]
   const jobs = executionSummary(g.plans)
   const lineTask = g.line && g.tasks.find((x) => parsePrefix(x.title)?.segs[0] === g.line)
@@ -277,16 +297,44 @@ export function GoalDetail({ goal: g, render }: { goal: WorkGoal; render: TaskRe
           <p className="text-sm leading-[1.55] font-medium">{g.summary}</p>
           {focusPlainSummary && <p className="text-[13px] leading-[1.55] text-body">{focusPlainSummary}</p>}
           {focusBackground && focusBackground !== g.summary && (
-            <p className="text-[12.5px] leading-[1.55] text-muted-foreground">
+            <p className="text-[12px] leading-[1.55] text-muted-foreground">
               <span className="mr-1.5 font-medium text-body">{t('背景')}</span>
               {focusBackground}
             </p>
           )}
           {focusNext && focusNext !== g.summary && (
-            <p className="text-[12.5px] leading-[1.55] text-muted-foreground">
+            <p className="text-[12px] leading-[1.55] text-muted-foreground">
               <span className="mr-1.5 font-medium text-body">{t('下一步')}</span>
               {focusNext}
             </p>
+          )}
+          {!!g.externalDeps?.length && (
+            <div className="flex flex-wrap gap-1.5 pt-1">
+              {g.externalDeps.map((ed) => (
+                <a
+                  key={ed.id}
+                  href={goalPath(ed.goalId)}
+                  className="inline-flex max-w-full items-center gap-1 rounded-chip border border-border bg-card px-2 py-1 text-[12px] text-body hover:bg-accent"
+                >
+                  <Link2 className="size-3 shrink-0 text-brand" />
+                  <span className="truncate">{t('外部前置：等「{title}」完成', { title: ed.title })}</span>
+                  <ArrowUpRight className="size-3 shrink-0 text-muted-foreground" />
+                </a>
+              ))}
+            </div>
+          )}
+          {pausedTasks.length > 0 && (
+            <div className="pt-1">
+              <button
+                type="button"
+                disabled={resuming}
+                onClick={handleResume}
+                className="inline-flex h-8 items-center gap-1.5 rounded-control border border-border bg-card px-3 text-[12px] font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand motion-reduce:transition-none disabled:opacity-50"
+              >
+                <Play className="size-3.5 text-brand" />
+                {t('恢复自动调度')}
+              </button>
+            </div>
           )}
           {g.interruption && (
             <div>
@@ -334,6 +382,38 @@ export function GoalDetail({ goal: g, render }: { goal: WorkGoal; render: TaskRe
             )}
           {inline ? (
             <ul>{render(g.tasks[0], { text: g.summary, personId: g.tasks[0].assignee?.id, goal: g.title })}</ul>
+          ) : g.parts.length > 1 ? (
+            (() => {
+              const doneParts = g.parts.filter((p) => closed(p.phase))
+              const waitingParts = g.parts.filter((p) => !closed(p.phase) && (p.phase === 'waiting' || p.phase === 'scheduled' || p.phase === 'prior'))
+              const currentParts = g.parts.filter((p) => !closed(p.phase) && !waitingParts.includes(p))
+              return (
+                <div className="space-y-3">
+                  {doneParts.length > 0 && (
+                    <details className="rounded-card border border-border bg-muted/30">
+                      <summary className="cursor-pointer list-none px-3 py-2 text-[12px] font-medium text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden">
+                        {t('已完成前置（{n} 项）', { n: doneParts.length })}
+                      </summary>
+                      <div className="space-y-2 border-t border-border p-2">
+                        {doneParts.map((part) => <Part key={part.key} part={part} goal={g.title} render={render} />)}
+                      </div>
+                    </details>
+                  )}
+                  {currentParts.length > 0 && (
+                    <div className="space-y-2">
+                      <h3 className="px-1 text-[12px] font-medium text-muted-foreground">{t('当前推进')}</h3>
+                      {currentParts.map((part) => <Part key={part.key} part={part} goal={g.title} render={render} />)}
+                    </div>
+                  )}
+                  {waitingParts.length > 0 && (
+                    <div className="space-y-2">
+                      <h3 className="px-1 text-[12px] font-medium text-muted-foreground">{t('后续待解锁')}</h3>
+                      {waitingParts.map((part) => <Part key={part.key} part={part} goal={g.title} render={render} />)}
+                    </div>
+                  )}
+                </div>
+              )
+            })()
           ) : (
             g.parts.map((part) => <Part key={part.key} part={part} goal={g.title} render={render} />)
           )}

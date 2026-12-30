@@ -418,6 +418,7 @@ export const chat: Record<string, string> = {
   '派活给手下': 'Handing work to a helper',
   '发消息': 'Sending a message',
   '写记忆': 'Writing a memory',
+  '后台工作区': 'Background workspaces',
   '看记忆': 'Reading memories',
   '删记忆': 'Deleting a memory',
   '建任务': 'Creating a task',

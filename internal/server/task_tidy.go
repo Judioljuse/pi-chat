@@ -104,7 +104,7 @@ func (s *Server) tidyCounts(q querier, user string) (total, openCount, pendingOp
 	group, last := "", ""
 	var lastTime int64
 	for {
-		ts, err := scanTasks(q.Query(taskSelect+tidyVisible+` AND ((t.status='done'),t.group_id,-t.updated_at,t.id)>(?2,?3,?4,?5) ORDER BY t.status='done',t.group_id,t.updated_at DESC,t.id LIMIT 300`, user, done, group, lastTime, last))
+		ts, err := scanTasks(q.Query(taskSelect+tidyVisible+` AND ((t.status IN ('done','cancelled')),t.group_id,-t.updated_at,t.id)>(?2,?3,?4,?5) ORDER BY t.status IN ('done','cancelled'),t.group_id,t.updated_at DESC,t.id LIMIT 300`, user, done, group, lastTime, last))
 		if err != nil {
 			return 0, 0, 0, 0, err
 		}
@@ -116,7 +116,7 @@ func (s *Server) tidyCounts(q querier, user string) (total, openCount, pendingOp
 			t := &ts[i]
 			total++
 			_, fresh := readings[i]
-			if t.Status != "done" {
+			if t.Status != "done" && t.Status != "cancelled" {
 				openCount++
 				if !fresh {
 					pendingOpen++
@@ -125,7 +125,7 @@ func (s *Server) tidyCounts(q querier, user string) (total, openCount, pendingOp
 			if !fresh {
 				pendingAll++
 			}
-			done, group, lastTime, last = b2i(t.Status == "done"), t.GroupID, -t.UpdatedAt, t.ID
+			done, group, lastTime, last = b2i(t.Status == "done" || t.Status == "cancelled"), t.GroupID, -t.UpdatedAt, t.ID
 		}
 		if len(ts) < 300 {
 			break
@@ -218,7 +218,7 @@ func (s *Server) startTidy(tx *sql.Tx, c *ctx, req tidyRequest) error {
 	// outside the editable range; only actually referenced peers are stored.
 	peerPos := req.Total
 	for {
-		ts, err := scanTasks(tx.Query(taskSelect+tidyVisible+` AND ((t.status='done'),t.group_id,-t.updated_at,t.id)>(?2,?3,?4,?5) ORDER BY t.status='done',t.group_id,t.updated_at DESC,t.id LIMIT 300`, user, done, group, lastTime, last))
+		ts, err := scanTasks(tx.Query(taskSelect+tidyVisible+` AND ((t.status IN ('done','cancelled')),t.group_id,-t.updated_at,t.id)>(?2,?3,?4,?5) ORDER BY t.status IN ('done','cancelled'),t.group_id,t.updated_at DESC,t.id LIMIT 300`, user, done, group, lastTime, last))
 		if err != nil {
 			return err
 		}
@@ -231,9 +231,9 @@ func (s *Server) startTidy(tx *sql.Tx, c *ctx, req tidyRequest) error {
 		for i := range ts {
 			t := &ts[i]
 			digest := taskDigest(t)
-			done, group, lastTime, last = b2i(t.Status == "done"), t.GroupID, -t.UpdatedAt, t.ID
+			done, group, lastTime, last = b2i(t.Status == "done" || t.Status == "cancelled"), t.GroupID, -t.UpdatedAt, t.ID
 			_, fresh := existing[i]
-			if fresh || (onlyOpen && t.Status == "done") {
+			if fresh || (onlyOpen && (t.Status == "done" || t.Status == "cancelled")) {
 				peerPos++
 				d := tidyDoc(t, peerPos)
 				d.contextDigest = digest

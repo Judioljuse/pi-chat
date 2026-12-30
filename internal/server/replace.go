@@ -525,7 +525,7 @@ func (s *Server) newWorkspace(tx *sql.Tx, after *[]func(), owner, bot, botName s
 
 // handOverTasks reassigns gid's unfinished tasks assigned to from to to, logging and emitting each.
 func (s *Server) handOverTasks(tx *sql.Tx, after *[]func(), gid, from, to, actor, why string) (int, error) {
-	ids, err := scanStrings(tx.Query(`SELECT id FROM live_tasks t WHERE group_id=? AND assignee_id=? AND status<>'done' AND NOT EXISTS(SELECT 1 FROM swarm_links WHERE task_id=t.id)`, gid, from))
+	ids, err := scanStrings(tx.Query(`SELECT id FROM live_tasks t WHERE group_id=? AND assignee_id=? AND status NOT IN ('done','cancelled') AND NOT EXISTS(SELECT 1 FROM swarm_links WHERE task_id=t.id)`, gid, from))
 	if err != nil {
 		return 0, err
 	}
@@ -613,7 +613,7 @@ const (
 	pendingDecision  = `EXISTS(SELECT 1 FROM decisions WHERE group_id=?1 AND status='open' AND (?2='' OR agent_id=?2))`
 	pendingAlarm     = `EXISTS(SELECT 1 FROM alarms WHERE group_id=?1 AND (?2='' OR agent_id=?2))`
 	pendingHook      = `EXISTS(SELECT 1 FROM group_hooks WHERE group_id=?1 AND (?2='' OR wake_agent=?2))`
-	pendingTask      = `EXISTS(SELECT 1 FROM live_tasks t WHERE group_id=?1 AND status<>'done' AND NOT EXISTS(SELECT 1 FROM swarm_links WHERE task_id=t.id AND archived=1) AND (?2='' OR assignee_id=?2))`
+	pendingTask      = `EXISTS(SELECT 1 FROM live_tasks t WHERE group_id=?1 AND status NOT IN ('done','cancelled') AND NOT EXISTS(SELECT 1 FROM swarm_links WHERE task_id=t.id AND archived=1) AND (?2='' OR assignee_id=?2))`
 	pendingSchedule  = `EXISTS(SELECT 1 FROM agent_schedules WHERE group_id=?1 AND (?2='' OR agent_id=?2))`
 	pendingWorkspace = pendingJob + ` OR ` + pendingDecision + ` OR ` + pendingAlarm + ` OR ` + pendingHook
 )
@@ -649,7 +649,7 @@ func mergeWorkspaces(tx *sql.Tx, src, dst string) error {
 	var blocked bool
 	// The approval used to close a high-risk task also references messages in src.
 	if err := tx.QueryRow(`SELECT `+pendingWorkspace+` OR EXISTS(
-		SELECT 1 FROM live_tasks t WHERE t.group_id=?1 AND NOT EXISTS(SELECT 1 FROM swarm_links WHERE task_id=t.id AND archived=1) AND (t.freeze_reason<>'' OR (t.status<>'done' AND (
+		SELECT 1 FROM live_tasks t WHERE t.group_id=?1 AND NOT EXISTS(SELECT 1 FROM swarm_links WHERE task_id=t.id AND archived=1) AND (t.freeze_reason<>'' OR (t.status NOT IN ('done','cancelled') AND (
 			t.source_seq IS NOT NULL OR t.delivery_seq>0 OR EXISTS(SELECT 1 FROM decisions d
 			WHERE d.group_id=?1 AND d.task_id=t.id AND d.status='answered'))))
 	)`, src, "").Scan(&blocked); err != nil {

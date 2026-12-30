@@ -60,7 +60,7 @@ export function Sidebar({ className }: { className?: string }) {
     return groups.filter((g) => g.name.toLowerCase().includes(k) || g.topic.toLowerCase().includes(k))
   }, [groups, q])
   const rooms = filtered.filter((g) => g.kind === 'group' && !g.workOf)
-  const workspaces = filtered.filter((g) => g.kind === 'group' && !!g.workOf)
+  const workspaces = filtered.filter((g) => g.kind === 'group' && !!g.workOf && !(g.workOfDeleted && !g.openTasks && g.id !== current))
   // Every agent has a DM with its owner since v0.8.5 (for schedules): empty ones stay out of the list
   // until something is said there, unless it is the open chat.
   const dms = filtered.filter((g) => g.kind === 'dm' && (g.lastSeq > 0 || g.id === current))
@@ -110,7 +110,7 @@ export function Sidebar({ className }: { className?: string }) {
             aria-label={t('搜索会话')}
             className="h-full min-w-0 flex-1 bg-transparent text-[13px] text-foreground outline-none placeholder:text-muted-foreground"
           />
-          <kbd className="pointer-coarse:hidden rounded-[4px] border border-border bg-background px-1 font-sans text-[10.5px] leading-4 text-muted-foreground">
+          <kbd className="pointer-coarse:hidden rounded-[4px] border border-border bg-background px-1 font-sans text-[12px] leading-4 text-muted-foreground">
             {mac ? '⌘K' : 'Ctrl K'}
           </kbd>
         </label>
@@ -146,7 +146,6 @@ export function Sidebar({ className }: { className?: string }) {
           <>
             {groups.length === 0 && <p className="px-3 pt-6 text-[13px] text-muted-foreground">{t('还没有群。点右上角 + 建一个。')}</p>}
             <ListSection title={t('群聊')} items={rooms} current={current} isWorking={isWorking} platformOf={platformOf} onlineOf={onlineOf} onAdd={() => setCreating(true)} />
-            <ListSection title={t('工作区')} items={workspaces} current={current} isWorking={isWorking} platformOf={platformOf} onlineOf={onlineOf} />
             <ListSection
               title={t('私聊')}
               items={dms}
@@ -157,6 +156,16 @@ export function Sidebar({ className }: { className?: string }) {
               onAdd={() => setDming(true)}
               addLabel={t('发起私聊')}
               keep={!q}
+            />
+            <ListSection
+              title={t('后台工作区')}
+              items={workspaces}
+              current={current}
+              isWorking={isWorking}
+              platformOf={platformOf}
+              onlineOf={onlineOf}
+              defaultOpen={false}
+              muted
             />
             {q && !rooms.length && !dms.length && <p className="px-3 pt-6 text-[13px] text-muted-foreground">{t('没有匹配的会话')}</p>}
           </>
@@ -176,7 +185,7 @@ export function Sidebar({ className }: { className?: string }) {
                 )}
               >
                 <PrincipalAvatar id={me.id} name={me.displayName} kind="human" size="sm" />
-                <span className="min-w-0 flex-1 truncate text-[13.5px] font-medium">{me.displayName}</span>
+                <span className="min-w-0 flex-1 truncate text-[14px] font-medium">{me.displayName}</span>
                 <ChevronsUpDown className="size-3.5 text-muted-foreground" />
               </button>
             </DropdownMenuTrigger>
@@ -238,7 +247,7 @@ function Nav({ items, open, onToggle }: { items: NavLink[]; open: boolean; onTog
           >
             {it.icon}
             {!!it.count && (
-              <span className="absolute -top-0.5 -right-0.5 min-w-4 rounded-full bg-brand px-1 text-center text-[10px] leading-4 font-medium text-primary-foreground tabular-nums">
+              <span className="absolute -top-0.5 -right-0.5 min-w-4 rounded-full bg-brand px-1 text-center text-[12px] leading-4 font-medium text-primary-foreground tabular-nums">
                 {it.count > 99 ? '99+' : it.count}
               </span>
             )}
@@ -263,7 +272,7 @@ function Nav({ items, open, onToggle }: { items: NavLink[]; open: boolean; onTog
         <NavItem key={it.href} href={it.href} icon={it.icon} active={it.active}>
           {it.label}
           {!!it.count && (
-            <span className="ml-auto min-w-5 rounded-full bg-brand px-1.5 text-center text-[11px] leading-5 font-medium text-primary-foreground tabular-nums">{it.count}</span>
+            <span className="ml-auto min-w-5 rounded-full bg-brand px-1.5 text-center text-[12px] leading-5 font-medium text-primary-foreground tabular-nums">{it.count}</span>
           )}
           {it.dot && <span className="ml-auto size-1.5 rounded-full bg-brand" title={t('有新版本')} aria-label={t('有新版本')} />}
         </NavItem>
@@ -286,7 +295,7 @@ function NavItem({ href, icon, active, children }: { href: string; icon: ReactNo
     <a
       href={href}
       className={cn(
-        'flex h-8 items-center gap-2 rounded-control px-2 text-[13.5px] text-body transition-colors hover:bg-sidebar-accent hover:text-foreground [&_svg]:size-4 [&_svg]:shrink-0',
+        'flex h-8 items-center gap-2 rounded-control px-2 text-[14px] text-body transition-colors hover:bg-sidebar-accent hover:text-foreground [&_svg]:size-4 [&_svg]:shrink-0',
         active && 'bg-sidebar-accent text-foreground',
       )}
     >
@@ -306,6 +315,8 @@ function ListSection({
   onAdd,
   addLabel = t('新建群'),
   keep,
+  defaultOpen = true,
+  muted = false,
 }: {
   title: string
   items: GroupSummary[]
@@ -317,8 +328,10 @@ function ListSection({
   addLabel?: string
   /** Show the header (and its + button) even when the section is empty. */
   keep?: boolean
+  defaultOpen?: boolean
+  muted?: boolean
 }) {
-  const [open, setOpen] = useState(true)
+  const [open, setOpen] = useState(defaultOpen)
   if (!items.length && !keep) return null
   const unread = items.reduce((n, g) => n + (g.unread || 0), 0)
   return (
@@ -333,7 +346,11 @@ function ListSection({
           {title}
           <ChevronDown className={cn('size-3 transition-transform duration-200 ease-(--ease-out)', !open && '-rotate-90')} />
         </button>
-        {!open && unread > 0 && <span className="text-[11px] text-brand tabular-nums">{unread > 99 ? '99+' : unread}</span>}
+        {!open && unread > 0 && (
+          <span className={cn('text-[12px] tabular-nums', muted ? 'text-muted-foreground' : 'text-brand')}>
+            {unread > 99 ? '99+' : unread}
+          </span>
+        )}
         <span className="flex-1" />
         {onAdd && (
           <button
@@ -353,6 +370,7 @@ function ListSection({
             <ConversationRow key={g.id} g={g} active={g.id === current} working={isWorking(g)}
               platform={g.peer && (g.peer.platform ?? platformOf(g.peer.id))}
               online={g.peer?.kind === 'agent' && onlineOf(g.peer.id)}
+              muted={muted}
             />
           ))}
         </nav>
@@ -367,17 +385,19 @@ const ConversationRow = memo(function ConversationRow({
   working,
   platform,
   online,
+  muted = false,
 }: {
   g: GroupSummary
   active: boolean
   working: boolean
   platform?: string | null
   online?: boolean
+  muted?: boolean
 }) {
   const name = g.name || (g.kind === 'dm' ? t('私聊') : t('未命名群'))
   const last = g.lastMessage
   const preview = last ? `${g.kind === 'dm' ? '' : t('{name}：', { name: last.authorName })}${plainText(last.text)}` : g.topic
-  const hot = g.unread > 0 || g.mentionsMe > 0
+  const hot = !muted && (g.unread > 0 || g.mentionsMe > 0)
   const peer = g.peer
   return (
     <a
@@ -399,16 +419,21 @@ const ConversationRow = memo(function ConversationRow({
       )}
       <span className="flex min-w-0 flex-1 flex-col">
         <span className="flex items-baseline gap-2">
-          <span className={cn('min-w-0 flex-1 truncate text-[13.5px] text-foreground', hot ? 'font-medium' : 'font-normal')}>{name}</span>
-          <span className="shrink-0 text-[11px] text-muted-foreground tabular-nums">{fmtShort(last?.createdAt)}</span>
+          <span className={cn('min-w-0 flex-1 truncate text-[13px] text-foreground', hot ? 'font-medium' : 'font-normal')}>{name}</span>
+          <span className="shrink-0 text-[12px] text-muted-foreground tabular-nums">{fmtShort(last?.createdAt)}</span>
         </span>
         <span className="flex items-center gap-1.5">
-          <span className="min-w-0 flex-1 truncate text-[12.5px] text-muted-foreground">{preview || ' '}</span>
-          {g.mentionsMe > 0 && (
-            <span className="shrink-0 rounded-full bg-mention-me-light px-1.5 text-[10.5px] leading-4 font-semibold text-mention-me">{t('@我')}</span>
+          <span className="min-w-0 flex-1 truncate text-[12px] text-muted-foreground">{preview || ' '}</span>
+          {!muted && g.mentionsMe > 0 && (
+            <span className="shrink-0 rounded-full bg-mention-me-light px-1.5 text-[12px] leading-4 font-semibold text-mention-me">{t('@我')}</span>
           )}
           {g.unread > 0 && (
-            <span className="min-w-4 shrink-0 rounded-full bg-brand px-1 text-center text-[10.5px] leading-4 font-medium text-primary-foreground tabular-nums">
+            <span
+              className={cn(
+                'min-w-4 shrink-0 rounded-full px-1 text-center text-[12px] leading-4 font-medium tabular-nums',
+                muted ? 'bg-muted text-muted-foreground' : 'bg-brand text-primary-foreground',
+              )}
+            >
               {g.unread > 99 ? '99+' : g.unread}
             </span>
           )}

@@ -125,7 +125,7 @@ func (s *Server) evidenceChanges(tx *sql.Tx, after *[]func(), a *actor, t *taskR
 		if p.ScopeVersion == nil {
 			return nil, nil, badRequest("请单独更新 dependsOn 并提供当前 scopeVersion")
 		}
-		if err := validateDependencyEdit(tx, t, p.DependsOn); err != nil {
+		if err := validateDependencyEdit(tx, a, t, p.DependsOn); err != nil {
 			return nil, nil, err
 		}
 		// Links describe inputs, not approval scope. Advance the edit version
@@ -137,7 +137,7 @@ func (s *Server) evidenceChanges(tx *sql.Tx, after *[]func(), a *actor, t *taskR
 		// A standalone link edit must not recalculate review policy on legacy cards.
 		return sets, args, nil
 	}
-	if t.Status == "done" && p.FreezeReason == nil && (p.changesEvidence() || ((t.IndependentReview || t.LeadID != "") && (p.SetAssignee || p.Title != nil || p.Risk != nil))) && (p.Status == nil || closing) {
+	if (t.Status == "done" || t.Status == "cancelled") && p.FreezeReason == nil && (p.changesEvidence() || ((t.IndependentReview || t.LeadID != "") && (p.SetAssignee || p.Title != nil || p.Risk != nil))) && (p.Status == nil || closing) {
 		return nil, nil, errf(409, "conflict", "先重新打开任务，再改动已验收的范围或交付")
 	}
 	if p.LeadID != nil {
@@ -225,6 +225,13 @@ func (s *Server) evidenceChanges(tx *sql.Tx, after *[]func(), a *actor, t *taskR
 		if p.Review != "pass" || seq == 0 || author == "" || a.ID == author || (reviewer != "" && a.ID != reviewer) || p.SetAssignee || p.Title != nil || p.Risk != nil {
 			return nil, nil, independentRequired()
 		}
+		actual, err := deliveryAuthor(tx, t.GroupID, seq)
+		if err != nil || actual != author {
+			return nil, nil, independentRequired()
+		}
+		add("reviewed_by", a.ID)
+	} else if p.Review == "pass" && p.Status != nil && *p.Status != "done" && seq > 0 && author != "" && a.ID != author && (reviewer == "" || a.ID == reviewer) {
+		// Decoupled high-risk review pass: record reviewed_by without marking done yet.
 		actual, err := deliveryAuthor(tx, t.GroupID, seq)
 		if err != nil || actual != author {
 			return nil, nil, independentRequired()
@@ -402,7 +409,7 @@ func (s *Server) recallDelivery(tx *sql.Tx, after *[]func(), gid string, seq int
 }
 
 func (s *Server) transferTaskControl(tx *sql.Tx, after *[]func(), gid, from, to, actor string) error {
-	ids, err := scanStrings(tx.Query(`SELECT id FROM live_tasks t WHERE group_id=? AND status<>'done' AND NOT EXISTS(SELECT 1 FROM swarm_links WHERE task_id=t.id) AND (lead_id=? OR (lead_id IS NULL AND created_by=?))`, gid, from, from))
+	ids, err := scanStrings(tx.Query(`SELECT id FROM live_tasks t WHERE group_id=? AND status NOT IN ('done','cancelled') AND NOT EXISTS(SELECT 1 FROM swarm_links WHERE task_id=t.id) AND (lead_id=? OR (lead_id IS NULL AND created_by=?))`, gid, from, from))
 	if err != nil {
 		return err
 	}

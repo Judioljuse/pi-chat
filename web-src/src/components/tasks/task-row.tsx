@@ -31,6 +31,7 @@ const CHIP: Record<TaskStatus, string> = {
   blocked: 'bg-mention-me-light text-warning',
   todo: 'bg-accent text-body',
   done: 'bg-accent text-muted-foreground',
+  cancelled: 'bg-muted text-muted-foreground',
 }
 
 const DOT: Record<TaskStatus, string> = {
@@ -38,6 +39,7 @@ const DOT: Record<TaskStatus, string> = {
   blocked: 'bg-warning',
   todo: 'bg-muted-foreground/50',
   done: 'bg-success',
+  cancelled: 'bg-muted-foreground/40',
 }
 
 /** Status chip that opens a status menu. */
@@ -71,7 +73,7 @@ function StatusMenu({ task, disabled, phase, onBlock }: { task: Task; disabled?:
       <DropdownMenuTrigger>{chip}</DropdownMenuTrigger>
       <DropdownMenuContent className="min-w-36">
         <DropdownMenuRadioGroup value={task.status} onValueChange={set}>
-          {TASK_STATUSES.filter((s) => s !== 'done' || !task.independentReview || task.status === 'done').map((s) => (
+          {TASK_STATUSES.filter((s) => s !== 'cancelled' && (s !== 'done' || !task.independentReview || task.status === 'done')).map((s) => (
             <DropdownMenuRadioItem key={s} value={s} closeOnSelect>
               <span className={cn('size-1.5 rounded-full', DOT[s])} />
               {t(STATUS_LABEL[s])}

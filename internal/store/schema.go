@@ -3,7 +3,7 @@ package store
 // Only index active task reminders. Retiring one keeps the original system
 // message in history, but removes it from the inbox and command replay.
 const activeNotice = `kind='system' AND author_id IS NULL AND json_valid(meta)
- AND json_extract(meta,'$.type') IN ('alarm','review_stop')
+ AND json_extract(meta,'$.type') IN ('alarm','review_stop','task_dispatch')
  AND json_extract(meta,'$.taskId') IS NOT NULL AND coalesce(json_extract(meta,'$.inactive'),0)=0`
 
 // Schema migrations; the Chinese text is SQL comments, not UI. i18n-ignore: SQL
@@ -1074,4 +1074,262 @@ CREATE INDEX IF NOT EXISTS ix_decisions_agent_status ON decisions(agent_id, stat
 CREATE INDEX IF NOT EXISTS ix_task_events_task_kind_id ON task_events(task_id, kind, id DESC);
 CREATE INDEX IF NOT EXISTS ix_files_sha ON files(sha256);
 CREATE INDEX IF NOT EXISTS ix_wakes_created ON wakes(created_at);
+`,
+	// 61: Active Work Queue v1.22.0. Rebuild tasks on a pinned connection with
+	// PRAGMA foreign_keys=OFF before BEGIN so FK child tables (including task_trash)
+	// are preserved row-for-row. Adds cancelled terminal state, not_before gate,
+	// authorized_by, parent_task_id, last_active_at, blocker_kind, cancel/supersede
+	// fields, dispatch lease & circuit breaker columns, decisions.approval_kind,
+	// wake/token task scope, jobs.task_id, and dispatch_shadow_log.
+	// i18n-ignore: SQL
+	`
+ALTER TABLE decisions ADD COLUMN approval_kind TEXT NOT NULL DEFAULT '';
+UPDATE decisions SET approval_kind='closeout' WHERE task_approval IS NOT NULL AND approval_kind='';
+
+DROP TRIGGER IF EXISTS retire_task_notice;
+DROP VIEW IF EXISTS active_task_notices;
+DROP INDEX IF EXISTS ix_task_notice;
+DROP VIEW IF EXISTS live_tasks;
+DROP TRIGGER IF EXISTS bridge_changed;
+DROP TRIGGER IF EXISTS task_reading_leave;
+DROP TRIGGER IF EXISTS task_reading_recall;
+DROP TRIGGER IF EXISTS task_context_recall;
+DROP TRIGGER IF EXISTS retire_trashed_checks;
+
+CREATE TABLE tasks_new (
+  id TEXT PRIMARY KEY,
+  group_id TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+  title TEXT NOT NULL,
+  note TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'todo' CHECK (status IN ('todo','doing','blocked','done','cancelled')),
+  assignee_id TEXT REFERENCES principals(id),
+  source_seq INTEGER,
+  created_by TEXT NOT NULL REFERENCES principals(id),
+  created_at INTEGER NOT NULL,
+  updated_by TEXT NOT NULL REFERENCES principals(id),
+  updated_at INTEGER NOT NULL,
+  done_at INTEGER,
+  risk TEXT NOT NULL DEFAULT '',
+  review_rounds INTEGER NOT NULL DEFAULT 0,
+  progress TEXT NOT NULL DEFAULT '',
+  progress_at INTEGER NOT NULL DEFAULT 0,
+  blocked_by TEXT NOT NULL DEFAULT '',
+  block_count INTEGER NOT NULL DEFAULT 0,
+  goal TEXT NOT NULL DEFAULT '',
+  delivery_seq INTEGER NOT NULL DEFAULT 0,
+  delivered_by TEXT REFERENCES principals(id),
+  independent_review INTEGER NOT NULL DEFAULT 0,
+  reviewer_id TEXT REFERENCES principals(id),
+  reviewed_by TEXT REFERENCES principals(id),
+  lead_id TEXT REFERENCES principals(id),
+  freeze_reason TEXT NOT NULL DEFAULT '',
+  scope_version INTEGER NOT NULL DEFAULT 1,
+  rejected_seq INTEGER NOT NULL DEFAULT 0,
+  depends_on TEXT CHECK(depends_on IS NULL OR json_type(depends_on)='array'),
+  review_of TEXT NOT NULL DEFAULT '',
+  rework_of TEXT NOT NULL DEFAULT '',
+  blocked_at INTEGER NOT NULL DEFAULT 0,
+  human_summary TEXT NOT NULL DEFAULT '',
+  not_before INTEGER NOT NULL DEFAULT 0,
+  authorized_by TEXT NOT NULL DEFAULT '',
+  parent_task_id TEXT REFERENCES tasks_new(id) ON DELETE SET NULL,
+  last_active_at INTEGER NOT NULL DEFAULT 0,
+  blocker_kind TEXT NOT NULL DEFAULT '',
+  cancel_reason TEXT NOT NULL DEFAULT '',
+  superseded_by TEXT NOT NULL DEFAULT '',
+  dispatch_state TEXT NOT NULL DEFAULT 'active' CHECK (dispatch_state IN ('active','legacy_paused','escalated')),
+  dispatch_lease_run TEXT NOT NULL DEFAULT '',
+  dispatch_lease_until INTEGER NOT NULL DEFAULT 0,
+  dispatch_attempts INTEGER NOT NULL DEFAULT 0,
+  dispatch_total_count INTEGER NOT NULL DEFAULT 0,
+  dispatch_digest TEXT NOT NULL DEFAULT '',
+  next_dispatch_at INTEGER NOT NULL DEFAULT 0,
+  last_dispatched_at INTEGER NOT NULL DEFAULT 0
+) STRICT;
+
+INSERT INTO tasks_new(
+  id,group_id,title,note,status,assignee_id,source_seq,created_by,created_at,updated_by,updated_at,done_at,
+  risk,review_rounds,progress,progress_at,blocked_by,block_count,goal,delivery_seq,delivered_by,
+  independent_review,reviewer_id,reviewed_by,lead_id,freeze_reason,scope_version,rejected_seq,
+  depends_on,review_of,rework_of,blocked_at,human_summary,
+  not_before,authorized_by,parent_task_id,last_active_at,blocker_kind,cancel_reason,superseded_by,
+  dispatch_state,dispatch_lease_run,dispatch_lease_until,dispatch_attempts,dispatch_total_count,
+  dispatch_digest,next_dispatch_at,last_dispatched_at
+)
+SELECT
+  id,group_id,title,note,status,assignee_id,source_seq,created_by,created_at,updated_by,updated_at,done_at,
+  risk,review_rounds,progress,progress_at,blocked_by,block_count,goal,delivery_seq,delivered_by,
+  independent_review,reviewer_id,reviewed_by,lead_id,freeze_reason,scope_version,rejected_seq,
+  depends_on,review_of,rework_of,blocked_at,human_summary,
+  0,
+  COALESCE(lead_id, created_by),
+  NULL,
+  COALESCE((SELECT MAX(e.at) FROM task_events e WHERE e.task_id=tasks.id AND e.kind IN ('created','status','assigned','delivered','passed','rejected','withdrawn','scope','frozen','unfrozen','approved_done','authorized','cancelled')), done_at, created_at),
+  '',
+  '',
+  '',
+  CASE WHEN status NOT IN ('done','cancelled') THEN 'legacy_paused' ELSE 'active' END,
+  '',
+  0,
+  0,
+  0,
+  '',
+  0,
+  0
+FROM tasks;
+
+DROP TABLE tasks;
+ALTER TABLE tasks_new RENAME TO tasks;
+
+CREATE INDEX ix_tasks_group ON tasks(group_id, status);
+CREATE INDEX ix_tasks_assignee ON tasks(assignee_id, status);
+CREATE INDEX ix_tasks_delivery ON tasks(group_id, delivery_seq) WHERE delivery_seq>0;
+CREATE INDEX ix_tasks_lead ON tasks(lead_id) WHERE lead_id IS NOT NULL;
+CREATE INDEX ix_task_source ON tasks(group_id, source_seq) WHERE source_seq IS NOT NULL;
+CREATE INDEX ix_tasks_created_by ON tasks(created_by, status);
+CREATE INDEX ix_tasks_group_created ON tasks(group_id, created_at DESC);
+CREATE INDEX ix_tasks_dispatch ON tasks(dispatch_state, status, next_dispatch_at);
+CREATE INDEX ix_tasks_reviewer ON tasks(reviewer_id, status) WHERE reviewer_id IS NOT NULL;
+CREATE INDEX ix_tasks_parent ON tasks(parent_task_id) WHERE parent_task_id IS NOT NULL;
+
+CREATE VIEW live_tasks AS SELECT * FROM tasks t
+ WHERE NOT EXISTS(SELECT 1 FROM task_trash b WHERE b.task_id=t.id);
+
+CREATE INDEX ix_task_notice ON messages(json_extract(meta,'$.taskId')) WHERE ` + activeNotice + `;
+CREATE VIEW active_task_notices AS SELECT id,group_id,seq,json_extract(meta,'$.taskId') AS task_id,
+ json_extract(meta,'$.type') AS notice,json_extract(meta,'$.agentId') AS agent_id
+ FROM messages WHERE ` + activeNotice + `;
+CREATE TRIGGER retire_task_notice INSTEAD OF DELETE ON active_task_notices BEGIN
+ DELETE FROM mentions WHERE group_id=OLD.group_id AND seq=OLD.seq;
+ UPDATE messages SET meta=json_set(meta,'$.commander',json('false'),'$.inactive',json('true')) WHERE id=OLD.id;
+END;
+
+CREATE TRIGGER task_scope_changed AFTER UPDATE OF status,assignee_id,group_id,title,risk ON tasks
+WHEN NEW.assignee_id IS NOT OLD.assignee_id OR NEW.group_id<>OLD.group_id OR NEW.title<>OLD.title
+  OR NEW.risk<>OLD.risk OR (NEW.status<>OLD.status AND (NEW.status IN ('done','cancelled') OR OLD.status IN ('done','cancelled')))
+BEGIN
+  DELETE FROM alarms WHERE task_id=OLD.id;
+  UPDATE tasks SET blocked_by='',block_count=0 WHERE id=OLD.id AND block_count>0;
+  UPDATE decisions SET task_approval=NULL,status=CASE WHEN status='open' THEN 'canceled' ELSE status END
+    WHERE task_id=OLD.id AND task_approval IS NOT NULL
+      AND (NEW.status NOT IN ('done','cancelled') OR status='open')
+      AND (coalesce(approval_kind,'closeout')<>'authorize' OR NEW.status='cancelled' OR OLD.status IN ('done','cancelled') OR NEW.assignee_id IS NOT OLD.assignee_id OR NEW.group_id<>OLD.group_id OR NEW.title<>OLD.title OR NEW.risk<>OLD.risk);
+END;
+
+CREATE TRIGGER task_deleted_approval AFTER DELETE ON tasks BEGIN
+  UPDATE decisions SET status='canceled' WHERE task_id=OLD.id AND task_approval='pending' AND status='open';
+END;
+
+CREATE TRIGGER task_evidence_changed AFTER UPDATE OF goal,delivery_seq,independent_review,reviewer_id,lead_id,freeze_reason,title,group_id,assignee_id,risk,status ON tasks
+WHEN NEW.goal<>OLD.goal OR NEW.delivery_seq<>OLD.delivery_seq OR NEW.independent_review<>OLD.independent_review
+ OR NEW.reviewer_id IS NOT OLD.reviewer_id OR NEW.lead_id IS NOT OLD.lead_id OR NEW.freeze_reason<>OLD.freeze_reason
+ OR NEW.title<>OLD.title OR NEW.group_id<>OLD.group_id OR NEW.assignee_id IS NOT OLD.assignee_id OR NEW.risk<>OLD.risk
+ OR (OLD.status IN ('done','cancelled') AND NEW.status NOT IN ('done','cancelled'))
+BEGIN
+ UPDATE tasks SET scope_version=OLD.scope_version+1,
+  reviewed_by=CASE
+    WHEN NEW.goal=OLD.goal AND NEW.delivery_seq=OLD.delivery_seq AND NEW.independent_review=OLD.independent_review
+     AND NEW.reviewer_id IS OLD.reviewer_id AND NEW.lead_id IS OLD.lead_id AND NEW.freeze_reason=OLD.freeze_reason
+     AND NEW.title=OLD.title AND NEW.group_id=OLD.group_id AND NEW.assignee_id IS OLD.assignee_id AND NEW.risk=OLD.risk
+     AND NEW.status IN ('done','cancelled') THEN reviewed_by
+    ELSE NULL END
+  WHERE id=NEW.id;
+ UPDATE decisions SET task_approval=NULL,status=CASE WHEN status='open' THEN 'canceled' ELSE status END
+  WHERE task_id=OLD.id AND task_approval IS NOT NULL
+   AND (coalesce(approval_kind,'closeout')<>'authorize'
+     OR NEW.goal<>OLD.goal OR NEW.lead_id IS NOT OLD.lead_id OR NEW.freeze_reason<>OLD.freeze_reason
+     OR NEW.title<>OLD.title OR NEW.group_id<>OLD.group_id OR NEW.assignee_id IS NOT OLD.assignee_id
+     OR NEW.risk<>OLD.risk OR (OLD.status IN ('done','cancelled') AND NEW.status NOT IN ('done','cancelled')));
+END;
+
+CREATE TRIGGER task_block_start AFTER INSERT ON tasks WHEN NEW.status='blocked'
+BEGIN
+ UPDATE tasks SET blocked_at=NEW.created_at WHERE id=NEW.id;
+END;
+
+CREATE TRIGGER task_block_clock AFTER UPDATE OF status ON tasks WHEN OLD.status<>NEW.status
+BEGIN
+ UPDATE tasks SET blocked_at=CASE WHEN NEW.status='blocked' THEN NEW.updated_at ELSE 0 END,
+  blocker_kind=CASE WHEN NEW.status='blocked' THEN blocker_kind ELSE '' END
+  WHERE id=NEW.id;
+END;
+
+CREATE TRIGGER task_reading_delete AFTER DELETE ON tasks BEGIN
+ UPDATE task_tidy_items SET state='skipped',content='',reason='' WHERE task_id=OLD.id;
+END;
+
+CREATE TRIGGER retire_task_checks AFTER UPDATE OF status,assignee_id,group_id,title,risk,goal,lead_id,freeze_reason ON tasks
+WHEN NEW.assignee_id IS NOT OLD.assignee_id OR NEW.group_id<>OLD.group_id OR NEW.title<>OLD.title OR NEW.risk<>OLD.risk
+ OR NEW.goal<>OLD.goal OR NEW.lead_id IS NOT OLD.lead_id OR NEW.freeze_reason<>OLD.freeze_reason
+ OR (NEW.status<>OLD.status AND (NEW.status IN ('done','cancelled') OR OLD.status IN ('done','cancelled')))
+BEGIN
+ DELETE FROM alarms WHERE task_id=OLD.id;
+ DELETE FROM active_task_notices WHERE task_id=OLD.id;
+END;
+
+CREATE TRIGGER retire_review_stop AFTER UPDATE OF status ON tasks
+WHEN OLD.status='blocked' AND NEW.status<>'blocked' BEGIN
+ DELETE FROM active_task_notices WHERE task_id=OLD.id AND notice='review_stop';
+END;
+
+CREATE TRIGGER retire_deleted_checks AFTER DELETE ON tasks BEGIN
+ DELETE FROM active_task_notices WHERE task_id=OLD.id;
+END;
+
+CREATE TRIGGER bridge_changed AFTER UPDATE OF bridge_identity ON principals WHEN NEW.bridge_identity<>OLD.bridge_identity BEGIN
+ UPDATE tasks SET scope_version=scope_version+1 WHERE lead_id=NEW.id;
+ UPDATE decisions SET task_approval=NULL,status=CASE WHEN status='open' THEN 'canceled' ELSE status END
+  WHERE task_approval IS NOT NULL AND task_id IN (SELECT id FROM tasks WHERE lead_id=NEW.id);
+END;
+
+CREATE TRIGGER task_reading_leave AFTER DELETE ON members BEGIN
+ DELETE FROM task_readings WHERE user_id=OLD.principal_id AND task_id IN
+  (SELECT id FROM tasks WHERE group_id=OLD.group_id);
+ UPDATE task_tidy_items SET state='skipped',content='',reason='' WHERE job_id IN
+  (SELECT id FROM task_tidy WHERE owner=OLD.principal_id) AND task_id IN
+  (SELECT id FROM tasks WHERE group_id=OLD.group_id);
+END;
+
+CREATE TRIGGER task_reading_recall AFTER UPDATE OF recalled_at ON messages
+ WHEN NEW.recalled_at IS NOT NULL AND OLD.recalled_at IS NULL BEGIN
+ DELETE FROM task_readings WHERE task_id IN
+  (SELECT id FROM tasks WHERE group_id=NEW.group_id AND (source_seq=NEW.seq OR delivery_seq=NEW.seq));
+ UPDATE task_tidy_items SET state='skipped',content='',reason='' WHERE task_id IN
+  (SELECT id FROM tasks WHERE group_id=NEW.group_id AND (source_seq=NEW.seq OR delivery_seq=NEW.seq));
+END;
+
+CREATE TRIGGER task_context_recall AFTER UPDATE OF recalled_at ON messages
+ WHEN NEW.recalled_at IS NOT NULL AND OLD.recalled_at IS NULL BEGIN
+ DELETE FROM task_readings WHERE sources<>'[]' AND EXISTS(
+  SELECT 1 FROM json_each(sources) s JOIN tasks t ON t.id=s.value
+  WHERE t.group_id=NEW.group_id AND (t.source_seq=NEW.seq OR t.delivery_seq=NEW.seq));
+ UPDATE task_tidy_items SET state='skipped',content='',reason='',sources='[]' WHERE sources<>'[]' AND EXISTS(
+  SELECT 1 FROM json_each(sources) s JOIN tasks t ON t.id=s.value
+  WHERE t.group_id=NEW.group_id AND (t.source_seq=NEW.seq OR t.delivery_seq=NEW.seq));
+END;
+
+CREATE TRIGGER retire_trashed_checks AFTER INSERT ON task_trash BEGIN
+ DELETE FROM alarms WHERE task_id=NEW.task_id;
+ DELETE FROM active_task_notices WHERE task_id=NEW.task_id;
+END;
+
+ALTER TABLE wakes ADD COLUMN dispatch_task_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE wakes ADD COLUMN dispatch_role TEXT NOT NULL DEFAULT '';
+ALTER TABLE tokens ADD COLUMN dispatch_task_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE tokens ADD COLUMN dispatch_role TEXT NOT NULL DEFAULT '';
+ALTER TABLE jobs ADD COLUMN task_id TEXT REFERENCES tasks(id) ON DELETE SET NULL;
+CREATE INDEX ix_jobs_task ON jobs(task_id, status) WHERE task_id IS NOT NULL;
+
+CREATE TABLE dispatch_shadow_log (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  task_id TEXT NOT NULL,
+  group_id TEXT NOT NULL,
+  target_agent TEXT NOT NULL,
+  role TEXT NOT NULL,
+  commander INTEGER NOT NULL DEFAULT 0,
+  action TEXT NOT NULL,
+  reason TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL
+) STRICT;
+CREATE INDEX ix_dispatch_shadow_created ON dispatch_shadow_log(created_at DESC);
 `}

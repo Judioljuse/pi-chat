@@ -33,6 +33,8 @@ type actor struct {
 	ExecutionID                 string // Stable over listener retries and token rotations.
 	RunSession, RunHost         string // run token: listener main session and host (for message provenance)
 	RunTier                     string // run token: tier it was issued with
+	DispatchTaskID              string // run token: task bound to a server task_dispatch wake
+	DispatchRole                string // run token: assignee | reviewer | supervisor
 	Lang                        string // the person's language, or for an agent its owner's ('' = instance default)
 }
 
@@ -55,6 +57,12 @@ func (a *actor) allowed(access int) bool {
 // canGroup reports whether the token scope allows touching group gid at all.
 func (a *actor) canGroup(gid string) bool {
 	return a.TokenKind != "run" || a.Commander || a.RunGroup == gid
+}
+
+// isReviewerScope reports a restricted run token granted the narrow server-side
+// right to submit a review verdict strictly for its dispatched task.
+func (a *actor) isReviewerScope(taskID string) bool {
+	return a.TokenKind == "run" && a.DispatchRole == "reviewer" && a.DispatchTaskID != "" && (taskID == "" || a.DispatchTaskID == taskID)
 }
 
 func (s *Server) authenticate(w http.ResponseWriter, r *http.Request) (*actor, error) {
@@ -85,10 +93,10 @@ func (s *Server) authenticate(w http.ResponseWriter, r *http.Request) (*actor, e
 	if err == nil {
 		err = func() error {
 			defer conn.Close() // Release before doing any more reads or writes.
-			return conn.QueryRowContext(qctx, `SELECT p.id,p.kind,p.name,p.display_name,p.owner_id,p.is_admin,p.disabled,p.deleted_at,t.kind,t.label,t.run_group,t.run_wake,t.expires_at,t.last_used_at,t.run_session,t.run_host,t.run_tier,t.execution_id,p.handoff_note_seq,
+			return conn.QueryRowContext(qctx, `SELECT p.id,p.kind,p.name,p.display_name,p.owner_id,p.is_admin,p.disabled,p.deleted_at,t.kind,t.label,t.run_group,t.run_wake,t.expires_at,t.last_used_at,t.run_session,t.run_host,t.run_tier,t.execution_id,t.dispatch_task_id,t.dispatch_role,p.handoff_note_seq,
 		CASE WHEN p.kind='human' THEN p.lang ELSE COALESCE((SELECT o.lang FROM principals o WHERE o.id=p.owner_id),'') END
 		FROM tokens t JOIN principals p ON p.id=t.principal_id WHERE t.hash=?`, hash).
-				Scan(&a.ID, &a.Kind, &a.Name, &a.DisplayName, &owner, &admin, &disabled, &deleted, &a.TokenKind, &label, &runGroup, &runWake, &exp, &lastUsed, &runSession, &runHost, &runTier, &a.ExecutionID, &a.AuthorityVersion, &a.Lang)
+				Scan(&a.ID, &a.Kind, &a.Name, &a.DisplayName, &owner, &admin, &disabled, &deleted, &a.TokenKind, &label, &runGroup, &runWake, &exp, &lastUsed, &runSession, &runHost, &runTier, &a.ExecutionID, &a.DispatchTaskID, &a.DispatchRole, &a.AuthorityVersion, &a.Lang)
 		}()
 	}
 	if err != nil {

@@ -165,7 +165,21 @@ func (s *Server) getWorkOverview(c *ctx) (any, error) {
 	if err = s.finishWorkstreamRead(tx, user, gids); err != nil {
 		return nil, err
 	}
-	return etagJSON(c, obj{"tasks": tasks, "plans": plans, "dispatch": dispatch, "clipped": clipped})
+	agents := map[string]obj{}
+	arows, aerr := tx.Query(`SELECT DISTINCT p.id, COALESCE(p.last_seen_at,0) FROM principals p
+		JOIN members m ON m.principal_id=p.id
+		WHERE p.kind='agent' AND p.deleted_at IS NULL AND m.group_id IN (SELECT value FROM json_each(?))`, mustJSON(gids))
+	if aerr == nil {
+		for arows.Next() {
+			var aid string
+			var seen int64
+			if arows.Scan(&aid, &seen) == nil {
+				agents[aid] = obj{"online": s.hub.online(aid), "lastSeenAt": seen}
+			}
+		}
+		arows.Close()
+	}
+	return etagJSON(c, obj{"tasks": tasks, "plans": plans, "dispatch": dispatch, "clipped": clipped, "agents": agents})
 }
 
 func fillWorkPlans(tx *sql.Tx, plans map[string]*workPlan, ids []string, dispatch map[string]string, user string) error {

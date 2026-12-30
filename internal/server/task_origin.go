@@ -14,11 +14,23 @@ func (s *Server) bindTaskOrigin(tx *sql.Tx, a *actor, id string, origin taskOrig
 	if origin.Group == "" && origin.Seq == 0 {
 		return nil
 	}
-	if origin.Group == "" || origin.Seq < 1 || a.TokenKind == "run" && origin.Group != a.RunLabel {
+	if origin.Group == "" || origin.Seq < 1 {
 		return badRequest("跨群来源必须同时指定有效的来源群和消息序号")
 	}
-	if _, err := s.role(tx, a, origin.Group); err != nil {
-		return err
+	// Allow inheriting an origin already recorded on the actor's dispatched parent task.
+	inherited := false
+	if a.TokenKind == "run" && origin.Group != a.RunLabel {
+		if a.DispatchTaskID != "" {
+			tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM task_origins WHERE task_id=? AND group_id=? AND seq=?)`, a.DispatchTaskID, origin.Group, origin.Seq).Scan(&inherited)
+		}
+		if !inherited {
+			return badRequest("跨群来源必须同时指定有效的来源群和消息序号")
+		}
+	}
+	if !inherited {
+		if _, err := s.role(tx, a, origin.Group); err != nil {
+			return err
+		}
 	}
 	res, err := tx.Exec(`INSERT INTO task_origins(task_id,group_id,seq)
 	 SELECT ?,group_id,seq FROM messages WHERE group_id=? AND seq=? AND recalled_at IS NULL`, id, origin.Group, origin.Seq)

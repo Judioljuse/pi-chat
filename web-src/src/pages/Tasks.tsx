@@ -172,6 +172,8 @@ export function Tasks() {
       {snapshot ? (
         <GoalBrowser
           goals={goals}
+          allTasks={tasks ?? []}
+          onReload={reload}
           selected={goal}
           list={list}
           onList={setList}

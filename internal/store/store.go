@@ -72,6 +72,14 @@ func (d *DB) Close() error {
 	return d.W.Close()
 }
 
+// rebuildMigrations lists migrations that drop and rename a parent table.
+// SQLite ignores PRAGMA foreign_keys=OFF inside a transaction, so these run on
+// a pinned connection with foreign keys disabled before BEGIN and verified
+// row-for-row across the parent and every FK child table before COMMIT.
+var rebuildMigrations = map[int][]string{
+	61: {"tasks", "alarms", "task_origins", "swarm_links", "swarm_helpers", "task_trash", "task_readings", "jobs"},
+}
+
 func migrate(db *sql.DB) error {
 	var v int
 	if err := db.QueryRow("PRAGMA user_version").Scan(&v); err != nil {
@@ -81,6 +89,12 @@ func migrate(db *sql.DB) error {
 		slog.Warn("数据库结构比这个程序新（可能是从在线更新的版本回退的），新增的表或列不会被用到", "dbVersion", v, "known", len(migrations))
 	}
 	for i := v; i < len(migrations); i++ {
+		if tables := rebuildMigrations[i+1]; len(tables) > 0 {
+			if err := migrateRebuild(db, i+1, migrations[i], tables); err != nil {
+				return err
+			}
+			continue
+		}
 		tx, err := db.Begin()
 		if err != nil {
 			return err
@@ -96,6 +110,84 @@ func migrate(db *sql.DB) error {
 		if err := tx.Commit(); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+func migrateRebuild(db *sql.DB, version int, stmt string, tables []string) error {
+	ctx := context.Background()
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return fmt.Errorf("migration %d conn: %w", version, err)
+	}
+	defer func() {
+		_, _ = conn.ExecContext(ctx, "PRAGMA foreign_keys = ON")
+		_ = conn.Close()
+	}()
+	if _, err := conn.ExecContext(ctx, "PRAGMA foreign_keys = OFF"); err != nil {
+		return fmt.Errorf("migration %d disable fk: %w", version, err)
+	}
+	var fkState int
+	if err := conn.QueryRowContext(ctx, "PRAGMA foreign_keys").Scan(&fkState); err != nil || fkState != 0 {
+		return fmt.Errorf("migration %d: PRAGMA foreign_keys expected 0 before BEGIN, got %d (%v)", version, fkState, err)
+	}
+	before := make(map[string]int64, len(tables))
+	for _, tbl := range tables {
+		var n int64
+		if err := conn.QueryRowContext(ctx, "SELECT count(*) FROM "+tbl).Scan(&n); err != nil {
+			return fmt.Errorf("migration %d count %s before: %w", version, tbl, err)
+		}
+		before[tbl] = n
+	}
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("migration %d begin: %w", version, err)
+	}
+	if _, err := tx.ExecContext(ctx, stmt); err != nil {
+		tx.Rollback()
+		return fmt.Errorf("migration %d: %w", version, err)
+	}
+	if _, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version=%d", version)); err != nil {
+		tx.Rollback()
+		return fmt.Errorf("migration %d version: %w", version, err)
+	}
+	for _, tbl := range tables {
+		var n int64
+		if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM "+tbl).Scan(&n); err != nil {
+			tx.Rollback()
+			return fmt.Errorf("migration %d count %s after: %w", version, tbl, err)
+		}
+		if n != before[tbl] {
+			tx.Rollback()
+			return fmt.Errorf("migration %d: row count mismatch on %s (before=%d after=%d)", version, tbl, before[tbl], n)
+		}
+	}
+	rows, err := tx.QueryContext(ctx, "PRAGMA foreign_key_check")
+	if err != nil {
+		tx.Rollback()
+		return fmt.Errorf("migration %d foreign_key_check: %w", version, err)
+	}
+	fkErr := rows.Next()
+	var fkInfo string
+	if fkErr {
+		var tbl, parent string
+		var rowid, fkid sql.NullInt64
+		_ = rows.Scan(&tbl, &rowid, &parent, &fkid)
+		fkInfo = fmt.Sprintf("table=%s rowid=%d parent=%s fkid=%d", tbl, rowid.Int64, parent, fkid.Int64)
+	}
+	rows.Close()
+	if fkErr {
+		tx.Rollback()
+		return fmt.Errorf("migration %d: foreign_key_check failed (%s)", version, fkInfo)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("migration %d commit: %w", version, err)
+	}
+	if _, err := conn.ExecContext(ctx, "PRAGMA foreign_keys = ON"); err != nil {
+		return fmt.Errorf("migration %d re-enable fk: %w", version, err)
+	}
+	if err := conn.QueryRowContext(ctx, "PRAGMA foreign_keys").Scan(&fkState); err != nil || fkState != 1 {
+		return fmt.Errorf("migration %d: PRAGMA foreign_keys expected 1 after COMMIT, got %d (%v)", version, fkState, err)
 	}
 	return nil
 }

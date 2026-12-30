@@ -146,6 +146,17 @@ func (w *working) ids(gid string) []string {
 	return out
 }
 
+func (w *working) isAgentBusy(agentID string) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for _, g := range w.m {
+		if g[agentID] != nil {
+			return true
+		}
+	}
+	return false
+}
+
 func (w *working) stop() {
 	w.mu.Lock()
 	defer w.mu.Unlock()

@@ -205,7 +205,7 @@ func (s *Server) requestBrief(c *ctx) (any, error) {
 	rows, err := s.db.R.Query(`SELECT substr(t.title,1,70),t.status,coalesce(a.display_name,''),t.updated_at,
  substr(t.goal,1,100),t.freeze_reason<>'',t.delivery_seq>0 AND t.independent_review=1 FROM live_tasks t
 	 LEFT JOIN principals a ON a.id=t.assignee_id
-	 WHERE NOT EXISTS(SELECT 1 FROM swarm_links WHERE task_id=t.id AND archived=1) AND (t.assignee_id=?1 OR t.created_by=?1 OR t.lead_id=?1) AND (t.status<>'done' OR t.freeze_reason<>'') AND (t.group_id=?2 OR
+	 WHERE NOT EXISTS(SELECT 1 FROM swarm_links WHERE task_id=t.id AND archived=1) AND (t.assignee_id=?1 OR t.created_by=?1 OR t.lead_id=?1) AND (t.status NOT IN ('done','cancelled') OR t.freeze_reason<>'') AND (t.group_id=?2 OR
 	  (?3 AND EXISTS(SELECT 1 FROM members WHERE group_id=t.group_id AND principal_id=?1)
 	      AND EXISTS(SELECT 1 FROM members WHERE group_id=t.group_id AND principal_id=?4)))
 	 ORDER BY t.updated_at DESC LIMIT 3`, c.a.ID, gid, private, sender)

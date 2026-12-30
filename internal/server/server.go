@@ -181,7 +181,11 @@ type Server struct {
 	search    searchState
 	disabled  map[string]bool // built-in tools switched off on the admin page
 
-	uiLang atomic.Value // string: the instance's default language, zh | en (tool_settings 'ui.lang')
+	uiLang       atomic.Value // string: the instance's default language, zh | en (tool_settings 'ui.lang')
+	dispatchMode atomic.Value // string: active | shadow (tool_settings 'dispatch.mode')
+	// offlineSince tracks when an agent with waiting actionable work was first observed offline.
+	offlineMu    sync.Mutex
+	offlineSince map[string]offlineState
 
 	upMu   sync.Mutex
 	upSess map[string]*tools.MCPSession // external MCP server id -> session
@@ -207,8 +211,10 @@ func New(cfg Config, db *store.DB, assets Assets) *Server {
 		started:       time.Now(),
 		hopNotice:     map[string]time.Time{},
 		agentNotice:   map[string]time.Time{},
+		offlineSince:  map[string]offlineState{},
 	}
 	s.wk = newWaker(s)
+	s.loadDispatchMode()
 	s.upd = cfg.Updater
 	if cfg.FetchBlocked == nil {
 		cfg.FetchBlocked = tools.DefaultBlocked

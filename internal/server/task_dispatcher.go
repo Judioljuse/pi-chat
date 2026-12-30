@@ -1,0 +1,957 @@
+package server
+
+import (
+	"crypto/sha256"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"pichat/internal/store"
+)
+
+const (
+	dispatchLeaseMs       = 15 * 60 * 1000
+	dispatchSoftCap       = 2
+	dispatchHardCap       = 6
+	dispatchOfflineWarnMs = 30 * 60 * 1000
+	dispatchOfflineEscMs  = 60 * 60 * 1000
+	dispatchRetryEscMs    = 24 * 60 * 60 * 1000
+	maxBulkCancelTasks    = 200
+)
+
+type offlineState struct {
+	since     time.Time
+	warned    bool
+	escalated bool
+}
+
+var verbalOwnerWaitRe = regexp.MustCompile(`(?i)(等\s*(老板|owner|主人|人类|用户)\s*(批准|审批|拍板|确认|决定|同意)|waiting\s+(for|on)\s+(owner|human|approval|decision))`) // i18n-ignore: semantic detection pattern
+
+func verbalOwnerWait(cause string) bool {
+	return cause != "" && verbalOwnerWaitRe.MatchString(cause)
+}
+
+func (s *Server) loadDispatchMode() {
+	var v string
+	err := s.db.R.QueryRow(`SELECT COALESCE(value,'') FROM tool_settings WHERE key='dispatch.mode'`).Scan(&v)
+	if err != nil || (v != "shadow" && v != "active") {
+		v = "active"
+	}
+	s.dispatchMode.Store(v)
+}
+
+func (s *Server) getDispatchMode() string {
+	if v, ok := s.dispatchMode.Load().(string); ok && (v == "shadow" || v == "active") {
+		return v
+	}
+	return "active"
+}
+
+func (s *Server) adminGetDispatch(c *ctx) (any, error) {
+	mode := s.getDispatchMode()
+	rows, err := s.db.R.Query(`SELECT id,task_id,group_id,target_agent,role,commander,action,reason,created_at FROM dispatch_shadow_log ORDER BY created_at DESC, id DESC LIMIT 100`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	logs := []obj{}
+	for rows.Next() {
+		var id, at int64
+		var cmd int
+		var taskID, gid, agentID, role, action, reason string
+		if err := rows.Scan(&id, &taskID, &gid, &agentID, &role, &cmd, &action, &reason, &at); err != nil {
+			return nil, err
+		}
+		logs = append(logs, obj{"id": id, "taskId": taskID, "groupId": gid, "agentId": agentID, "role": role, "commander": cmd != 0, "action": action, "reason": reason, "at": at})
+	}
+	return obj{"mode": mode, "shadowLogs": logs}, rows.Err()
+}
+
+func (s *Server) adminPutDispatch(c *ctx) (any, error) {
+	var req struct {
+		Mode string `json:"mode"`
+	}
+	if err := c.decode(&req); err != nil {
+		return nil, err
+	}
+	mode := strings.TrimSpace(strings.ToLower(req.Mode))
+	if mode != "active" && mode != "shadow" {
+		return nil, badRequest("dispatchMode 只能是 active 或 shadow")
+	}
+	if err := s.setSetting(s.db.W, "dispatch.mode", &mode, nil); err != nil {
+		return nil, err
+	}
+	s.dispatchMode.Store(mode)
+	return obj{"mode": mode}, nil
+}
+
+// parseNotBeforeRaw parses unix ms/s integers or RFC 3339 / HH:MM strings.
+func parseNotBeforeRaw(raw json.RawMessage, loc *time.Location) (int64, error) {
+	s := strings.TrimSpace(string(raw))
+	if s == "" || s == "null" || s == `""` || s == "0" {
+		return 0, nil
+	}
+	if n, err := strconv.ParseInt(s, 10, 64); err == nil {
+		if n <= 0 {
+			return 0, nil
+		}
+		if n < 1e12 {
+			return n * 1000, nil
+		}
+		return n, nil
+	}
+	var str string
+	if err := json.Unmarshal(raw, &str); err != nil {
+		return 0, badRequest("notBefore 格式无效，请传 unix 时间戳、HH:MM 或 RFC 3339")
+	}
+	str = strings.TrimSpace(str)
+	if str == "" || str == "0" {
+		return 0, nil
+	}
+	if n, err := strconv.ParseInt(str, 10, 64); err == nil {
+		if n <= 0 {
+			return 0, nil
+		}
+		if n < 1e12 {
+			return n * 1000, nil
+		}
+		return n, nil
+	}
+	if t, err := time.Parse(time.RFC3339, str); err == nil {
+		return t.UnixMilli(), nil
+	}
+	if loc == nil {
+		loc = time.Local
+	}
+	nowT := time.Now().In(loc)
+	hm, err := time.ParseInLocation("15:04", str, loc)
+	if err != nil {
+		return 0, badRequest("notBefore 格式无效，请传 unix 时间戳、HH:MM 或 RFC 3339")
+	}
+	t := time.Date(nowT.Year(), nowT.Month(), nowT.Day(), hm.Hour(), hm.Minute(), 0, 0, loc)
+	if !t.After(nowT) {
+		t = t.AddDate(0, 0, 1)
+	}
+	return t.UnixMilli(), nil
+}
+
+func isSupervisorOf(q querier, sup, target string) bool {
+	if sup == "" || target == "" || sup == target {
+		return false
+	}
+	seen := map[string]bool{target: true}
+	frontier := []string{target}
+	for depth := 0; depth < 8 && len(frontier) > 0; depth++ {
+		var next []string
+		for _, cur := range frontier {
+			rows, err := q.Query(`SELECT bot_id FROM bot_helpers WHERE helper_id=?`, cur)
+			if err != nil {
+				return false
+			}
+			for rows.Next() {
+				var boss string
+				if rows.Scan(&boss) == nil {
+					if boss == sup {
+						rows.Close()
+						return true
+					}
+					if !seen[boss] {
+						seen[boss] = true
+						next = append(next, boss)
+					}
+				}
+			}
+			rows.Close()
+		}
+		frontier = next
+	}
+	return false
+}
+
+func (s *Server) canCancelTask(q querier, a *actor, t *taskRow) bool {
+	if a.isHuman() {
+		role, err := s.role(q, a, t.GroupID)
+		if err != nil {
+			return false
+		}
+		if isManager(role) || t.CreatedBy == a.ID || ownerControls(q, a.ID, t.GroupID, t.AssigneeID, t.CreatedBy, t.LeadID) {
+			return true
+		}
+		return false
+	}
+	if taskReadOnly(a) {
+		return false
+	}
+	return a.ID == t.CreatedBy || a.ID == t.LeadID || isSupervisorOf(q, a.ID, t.AssigneeID)
+}
+
+func validateSupersede(tx *sql.Tx, id, sup string) error {
+	if sup == id {
+		return badRequest("替代任务 supersededBy 不存在、已取消或会形成循环")
+	}
+	cur := sup
+	seen := map[string]bool{id: true}
+	for i := 0; i < 32 && cur != ""; i++ {
+		if seen[cur] {
+			return badRequest("替代任务 supersededBy 不存在、已取消或会形成循环")
+		}
+		seen[cur] = true
+		var status, next string
+		err := tx.QueryRow(`SELECT status, coalesce(superseded_by,'') FROM live_tasks WHERE id=?`, cur).Scan(&status, &next)
+		if err != nil || (i == 0 && status == "cancelled") {
+			return badRequest("替代任务 supersededBy 不存在、已取消或会形成循环")
+		}
+		cur = strings.TrimSpace(next)
+	}
+	return nil
+}
+
+func (s *Server) handleCancelledDownstream(tx *sql.Tx, after *[]func(), a *actor, t *taskRow, sup string) error {
+	rows, err := tx.Query(`SELECT DISTINCT dt.id FROM live_tasks dt, json_each(dt.depends_on) j
+		WHERE j.value=? AND dt.status NOT IN ('done','cancelled') AND dt.id<>?`, t.ID, t.ID)
+	if err != nil {
+		return err
+	}
+	var ids []string
+	for rows.Next() {
+		var did string
+		if rows.Scan(&did) == nil {
+			ids = append(ids, did)
+		}
+	}
+	rows.Close()
+	for _, did := range ids {
+		dt, err := s.loadTask(tx, did)
+		if err != nil {
+			continue
+		}
+		if sup != "" {
+			var nextDeps []string
+			seen := map[string]bool{}
+			for _, d := range dt.DependsOn {
+				if d == t.ID {
+					d = sup
+				}
+				if d != dt.ID && !seen[d] {
+					seen[d] = true
+					nextDeps = append(nextDeps, d)
+				}
+			}
+			if _, err := tx.Exec(`UPDATE tasks SET depends_on=?, updated_by=?, updated_at=?, scope_version=scope_version+1 WHERE id=?`,
+				mustJSON(nextDeps), a.ID, now(), dt.ID); err != nil {
+				return err
+			}
+			if err := logTaskEvent(tx, dt, a.ID, "dependencies", mustJSON(nextDeps)); err != nil {
+				return err
+			}
+			if updated, err := s.loadTask(tx, dt.ID); err == nil {
+				_ = s.emitTask(tx, after, updated, false)
+			}
+			continue
+		}
+		msg := s.t("前置任务「%s」已被取消且没有指定替代任务。请决定一并取消、改挂新任务或解除依赖。", t.Title)
+		if err := s.escalateTaskTx(tx, after, dt, "upstream_cancelled", msg); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// POST /api/v1/tasks/bulk-cancel {taskIds, cancelReason, supersededBy?}
+func (s *Server) bulkCancelTasks(c *ctx) (any, error) {
+	var req struct {
+		TaskIDs      []string `json:"taskIds"`
+		CancelReason string   `json:"cancelReason"`
+		SupersededBy string   `json:"supersededBy"`
+	}
+	if err := c.decode(&req); err != nil {
+		return nil, err
+	}
+	reason := cleanProgress(req.CancelReason)
+	if reason == "" || utf8.RuneCountInString(reason) > 300 {
+		return nil, badRequest("取消任务时必须填写 cancelReason（1 到 300 字）")
+	}
+	if len(req.TaskIDs) == 0 || len(req.TaskIDs) > maxBulkCancelTasks {
+		return nil, badRequest("批量取消最多一次 200 张")
+	}
+	if !c.a.isHuman() && taskReadOnly(c.a) {
+		return nil, errf(403, "forbidden", "只有 owner 或具指挥权的上级主管能批量取消任务")
+	}
+	cancelled := []string{}
+	skipped := []obj{}
+	seen := map[string]bool{}
+	for _, rawID := range req.TaskIDs {
+		id := strings.TrimSpace(rawID)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		st := "cancelled"
+		p := taskPatch{Status: &st, CancelReason: &reason}
+		if sup := strings.TrimSpace(req.SupersededBy); sup != "" {
+			p.SupersededBy = &sup
+		}
+		if _, err := s.updateTask(c.a, id, p); err != nil {
+			var ae *apiError
+			msg := err.Error()
+			if errors.As(err, &ae) {
+				msg = ae.text(c.lang)
+			}
+			skipped = append(skipped, obj{"id": id, "error": msg})
+			continue
+		}
+		cancelled = append(cancelled, id)
+	}
+	return obj{"cancelled": cancelled, "skipped": skipped, "count": len(cancelled)}, nil
+}
+
+// POST /api/v1/tasks/{id}/resume-dispatch
+func (s *Server) resumeTaskDispatch(c *ctx) (any, error) {
+	id := c.r.PathValue("id")
+	var out obj
+	var wakeTarget string
+	err := s.tx(func(tx *sql.Tx, after *[]func()) error {
+		t, err := s.loadTask(tx, id)
+		if err != nil {
+			return err
+		}
+		if !s.canCancelTask(tx, c.a, t) {
+			return errf(403, "forbidden", "只有 owner 或具指挥权的上级主管能恢复自动调度")
+		}
+		if t.Status == "done" || t.Status == "cancelled" {
+			return errf(409, "conflict", "已结束的任务无法恢复自动调度")
+		}
+		tsNow := now()
+		if _, err := tx.Exec(`UPDATE tasks SET dispatch_state='active', dispatch_attempts=0, dispatch_lease_run='', dispatch_lease_until=0, next_dispatch_at=0, last_active_at=?, updated_by=?, updated_at=? WHERE id=?`,
+			tsNow, c.a.ID, tsNow, id); err != nil {
+			return err
+		}
+		updated, err := s.loadTask(tx, id)
+		if err != nil {
+			return err
+		}
+		_ = logTaskEvent(tx, updated, c.a.ID, "resume_dispatch", s.t("自动调度已恢复"))
+		_ = s.emitTask(tx, after, updated, false)
+		out = s.tasksJSON(tx, c.a.ID, []taskRow{*updated})[0]
+		wakeTarget = updated.AssigneeID
+		if updated.DeliverySeq > 0 && updated.ReviewerID != "" && updated.ReviewedBy == "" {
+			wakeTarget = updated.ReviewerID
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if wakeTarget != "" {
+		go s.dispatchHint(wakeTarget)
+	}
+	return obj{"task": out}, nil
+}
+
+func isClosedRecordPrereq(t *taskRow) bool {
+	if t == nil || t.Status != "done" || t.DeliverySeq > 0 {
+		return false
+	}
+	if t.IndependentReview {
+		return true
+	}
+	note := strings.ToLower(t.Note)
+	return strings.Contains(t.Note, "归档") || strings.Contains(t.Note, "旧卡") || strings.Contains(note, "closedrecord") // i18n-ignore: archive note heuristics
+}
+
+// taskDepsReady evaluates edge semantics:
+//   - review_of: target has a submitted delivery and is unreviewed and not cancelled
+//   - rework_of: target was rejected or blocked
+//   - depends_on: all normal prerequisites are done with valid delivery (not closedRecord, not cancelled)
+func (s *Server) taskDepsReady(q querier, t *taskRow) (bool, string, *taskRow) {
+	if t.ReviewOf != "" {
+		target, err := s.loadTask(q, t.ReviewOf)
+		if err != nil || target.Status == "cancelled" {
+			return false, "upstream_cancelled", target
+		}
+		if target.DeliverySeq == 0 || target.ReviewedBy != "" {
+			return false, "waiting_delivery", target
+		}
+		return true, "", nil
+	}
+	if t.ReworkOf != "" {
+		target, err := s.loadTask(q, t.ReworkOf)
+		if err != nil || target.Status == "cancelled" {
+			return false, "upstream_cancelled", target
+		}
+		if target.Status == "blocked" || target.RejectedSeq > 0 || target.Rounds > 0 {
+			return true, "", nil
+		}
+		return false, "waiting_reject", target
+	}
+	for _, depID := range t.DependsOn {
+		if depID == "" || depID == t.ID {
+			continue
+		}
+		dep, err := s.loadTask(q, depID)
+		if err != nil {
+			continue
+		}
+		if dep.Status == "cancelled" {
+			return false, "upstream_cancelled", dep
+		}
+		if dep.Status != "done" {
+			return false, "upstream_pending", dep
+		}
+		if isClosedRecordPrereq(dep) {
+			return false, "closed_record", dep
+		}
+	}
+	return true, "", nil
+}
+
+func (s *Server) hasUnreadyDependency(q querier, t *taskRow) bool {
+	if len(t.DependsOn) == 0 && t.ReviewOf == "" && t.ReworkOf == "" {
+		return false
+	}
+	ready, _, _ := s.taskDepsReady(q, t)
+	return !ready
+}
+
+func taskDispatchDigest(t *taskRow, role string) string {
+	fields := []any{t.ID, role, t.Status, t.DeliverySeq, t.ReviewedBy, t.RejectedSeq, t.AssigneeID, t.ReviewerID, t.ScopeVersion, t.AuthorizedBy, t.NotBefore}
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(mustJSON(fields))))[:16]
+}
+
+// ensureCloseoutDecision creates a server-side closeout approval card after an
+// agent reviewer passes a high-risk task that still needs owner sign-off.
+func (s *Server) ensureCloseoutDecision(taskID string) {
+	var t *taskRow
+	var ownerID, posterID string
+	var exists bool
+	if err := func() error {
+		var err error
+		t, err = s.loadTask(s.db.R, taskID)
+		if err != nil || t.Status == "done" || t.Status == "cancelled" {
+			return errors.New("skip")
+		}
+		s.db.R.QueryRow(`SELECT EXISTS(SELECT 1 FROM decisions WHERE task_id=? AND task_approval='pending' AND status='open' AND coalesce(approval_kind,'closeout')='closeout')`, taskID).Scan(&exists)
+		if exists {
+			return errors.New("exists")
+		}
+		if t.LeadID != "" {
+			s.db.R.QueryRow(`SELECT owner_id FROM principals WHERE id=?`, t.LeadID).Scan(&ownerID)
+		}
+		if ownerID == "" && t.AssigneeID != "" {
+			s.db.R.QueryRow(`SELECT owner_id FROM principals WHERE id=?`, t.AssigneeID).Scan(&ownerID)
+		}
+		if ownerID == "" {
+			s.db.R.QueryRow(`SELECT owner_id FROM groups WHERE id=?`, t.GroupID).Scan(&ownerID)
+		}
+		posterID = t.ReviewedBy
+		if posterID == "" {
+			posterID = t.AssigneeID
+		}
+		return nil
+	}(); err != nil || ownerID == "" || posterID == "" {
+		return
+	}
+	targetGroup := t.GroupID
+	var ownerInGroup bool
+	s.db.R.QueryRow(`SELECT EXISTS(SELECT 1 FROM members WHERE group_id=? AND principal_id=?)`, targetGroup, ownerID).Scan(&ownerInGroup)
+	if !ownerInGroup {
+		dm := s.findOwnerDM(ownerID, posterID)
+		if dm == "" {
+			return
+		}
+		targetGroup = dm
+	}
+	q := s.t("任务「%s」已独审通过，等待 owner 批准结案。", t.Title)
+	opts := []string{s.t("批准此任务结案"), s.t("不批准结案")}
+	optJSON, _ := json.Marshal(opts)
+	details := decisionDetails{
+		Scope: &decisionScope{
+			IndependentReview: t.IndependentReview,
+			Question:          q,
+			Title:             t.Title,
+			Goal:              t.Goal,
+			Assignee:          t.AssigneeName,
+			Delivery:          t.DeliverySeq,
+			Author:            t.DeliveredName,
+		},
+	}
+	id := store.NewID("d_")
+	var poster actor
+	s.db.R.QueryRow(`SELECT id,kind,name,display_name,coalesce(owner_id,'') FROM principals WHERE id=?`, posterID).Scan(&poster.ID, &poster.Kind, &poster.Name, &poster.DisplayName, &poster.OwnerID)
+	if poster.ID == "" {
+		return
+	}
+	text := s.t("@%s 【待你决定】%s\n1. %s\n2. %s\n%s", s.principalName(s.db.R, targetGroup, ownerID), q, opts[0], opts[1], t.ID)
+	save := func(tx *sql.Tx, seq int64) error {
+		var openDup bool
+		tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM decisions WHERE task_id=? AND task_approval='pending' AND status='open')`, taskID).Scan(&openDup)
+		if openDup {
+			return errf(409, "conflict", "此任务已有待处理的审批，不要重复申请")
+		}
+		_, err := tx.Exec(`INSERT INTO decisions(id,group_id,seq,agent_id,ask_to,question,options,created_at,task_id,changes,urgent,task_approval,approval_kind,details) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			id, targetGroup, seq, poster.ID, ownerID, q, string(optJSON), now(), t.ID, nil, 0, "pending", "closeout", details.encode())
+		return err
+	}
+	if _, err := s.postMessage(&poster, nil, targetGroup, sendReq{Text: text, Mentions: []string{ownerID}, IgnoreNew: true, saveDecision: save}); err == nil {
+		s.emitDecision(targetGroup, id)
+	}
+}
+
+func (s *Server) findOwnerDM(ownerID, agentID string) string {
+	var gid string
+	_ = s.db.R.QueryRow(`SELECT g.id FROM groups g
+		JOIN members m1 ON m1.group_id=g.id AND m1.principal_id=?
+		JOIN members m2 ON m2.group_id=g.id AND m2.principal_id=?
+		WHERE g.kind='dm' LIMIT 1`, ownerID, agentID).Scan(&gid)
+	return gid
+}
+
+// escalateTaskTx notifies an online supervisor, or terminates at the human owner
+// by creating an open decision card tied to the task.
+func (s *Server) escalateTaskTx(tx *sql.Tx, after *[]func(), t *taskRow, reason, msg string) error {
+	target := t.AssigneeID
+	var onlineSup string
+	if target != "" {
+		seen := map[string]bool{target: true}
+		frontier := []string{target}
+		for depth := 0; depth < 8 && len(frontier) > 0 && onlineSup == ""; depth++ {
+			var next []string
+			for _, cur := range frontier {
+				rows, err := tx.Query(`SELECT b.bot_id FROM bot_helpers b JOIN principals p ON p.id=b.bot_id
+					WHERE b.helper_id=? AND p.deleted_at IS NULL AND p.disabled=0 AND p.successor_id IS NULL`, cur)
+				if err != nil {
+					break
+				}
+				for rows.Next() {
+					var boss string
+					if rows.Scan(&boss) == nil && !seen[boss] {
+						seen[boss] = true
+						var inGroup bool
+						tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM members WHERE group_id=? AND principal_id=?)`, t.GroupID, boss).Scan(&inGroup)
+						if inGroup && s.hub.online(boss) {
+							onlineSup = boss
+							rows.Close()
+							break
+						}
+						next = append(next, boss)
+					}
+				}
+				rows.Close()
+				if onlineSup != "" {
+					break
+				}
+			}
+			frontier = next
+		}
+	}
+	if onlineSup != "" && reason != "unauthorized" {
+		full := s.t("⚠️ 任务「%s」需要介入：%s", t.Title, msg)
+		meta := obj{"type": "task_escalation", "taskId": t.ID, "reason": reason, "agentId": onlineSup, "commander": true}
+		seq, err := s.systemMessageFor(tx, after, t.GroupID, full, meta, onlineSup)
+		if err != nil {
+			return err
+		}
+		sup := onlineSup
+		gid := t.GroupID
+		*after = append(*after, func() { s.wk.schedule(sup, gid, "mention", seq, 0, true) })
+		return nil
+	}
+	// Terminate escalation at human owner via decision card.
+	var ownerID string
+	if t.AssigneeID != "" {
+		tx.QueryRow(`SELECT COALESCE(owner_id,'') FROM principals WHERE id=?`, t.AssigneeID).Scan(&ownerID)
+	}
+	if ownerID == "" && t.LeadID != "" {
+		tx.QueryRow(`SELECT COALESCE(owner_id,'') FROM principals WHERE id=?`, t.LeadID).Scan(&ownerID)
+	}
+	if ownerID == "" {
+		tx.QueryRow(`SELECT owner_id FROM groups WHERE id=?`, t.GroupID).Scan(&ownerID)
+	}
+	if ownerID == "" {
+		return nil
+	}
+	var openExists bool
+	tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM decisions WHERE task_id=? AND status='open')`, t.ID).Scan(&openExists)
+	if openExists {
+		return nil
+	}
+	opts := []string{s.t("改派给在线成员"), s.t("取消此任务"), s.t("暂停并稍后处理")}
+	approvalKind := ""
+	var taskApproval any
+	switch reason {
+	case "unauthorized":
+		opts = []string{s.t("授权并交由执行"), s.t("不授权")}
+		approvalKind = "authorize"
+		taskApproval = "pending"
+	case "closed_record":
+		opts = []string{s.t("继续执行"), s.t("归档取消")}
+	case "upstream_cancelled":
+		opts = []string{s.t("取消此任务"), s.t("保留等待裁决")}
+	}
+	optJSON, _ := json.Marshal(opts)
+	dID := store.NewID("d_")
+	poster := t.AssigneeID
+	if poster == "" {
+		poster = t.CreatedBy
+	}
+	full := s.t("@%s 【待你决定】%s\n1. %s\n2. %s", s.principalName(tx, t.GroupID, ownerID), msg, opts[0], opts[1])
+	if len(opts) > 2 {
+		full += "\n3. " + opts[2]
+	}
+	seq, err := s.systemMessageFor(tx, after, t.GroupID, full, obj{"type": "decision", "taskId": t.ID, "reason": reason}, ownerID)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`INSERT INTO decisions(id,group_id,seq,agent_id,ask_to,question,options,created_at,task_id,urgent,task_approval,approval_kind,details) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		dID, t.GroupID, seq, poster, ownerID, msg, string(optJSON), now(), t.ID, 0, taskApproval, approvalKind, "{}"); err != nil {
+		return err
+	}
+	if t.Status != "done" && t.Status != "cancelled" {
+		_, _ = tx.Exec(`UPDATE tasks SET blocker_kind='decision' WHERE id=?`, t.ID)
+	}
+	gid := t.GroupID
+	*after = append(*after, func() { s.emitDecision(gid, dID) })
+	return nil
+}
+
+// notifyDownstreamOf wakes eligible downstream tasks immediately after commit.
+func (s *Server) notifyDownstreamOf(taskID string) {
+	rows, err := s.db.R.Query(`SELECT DISTINCT dt.id, COALESCE(dt.assignee_id,''), COALESCE(dt.reviewer_id,''), dt.delivery_seq, COALESCE(dt.reviewed_by,'')
+		FROM live_tasks dt LEFT JOIN json_each(dt.depends_on) j ON 1=1
+		WHERE (j.value=? OR dt.review_of=? OR dt.rework_of=?) AND dt.status NOT IN ('done','cancelled') AND dt.dispatch_state='active'`,
+		taskID, taskID, taskID)
+	if err != nil {
+		return
+	}
+	agents := map[string]bool{}
+	for rows.Next() {
+		var did, assignee, reviewer, reviewed string
+		var deliv int64
+		if rows.Scan(&did, &assignee, &reviewer, &deliv, &reviewed) == nil {
+			if deliv > 0 && reviewer != "" && reviewed == "" {
+				agents[reviewer] = true
+			} else if assignee != "" {
+				agents[assignee] = true
+			}
+		}
+	}
+	rows.Close()
+	for agentID := range agents {
+		s.dispatchHint(agentID)
+	}
+}
+
+// onRunFinishedForDispatch clears leases for finished runs and triggers the next task.
+func (s *Server) onRunFinishedForDispatch(agentID, gid, runTaskID string, ok bool) {
+	tsNow := now()
+	if !ok && runTaskID != "" {
+		_, _ = s.db.W.Exec(`UPDATE tasks SET dispatch_lease_run='', dispatch_lease_until=0,
+			dispatch_attempts=CASE WHEN dispatch_attempts>0 THEN dispatch_attempts-1 ELSE 0 END,
+			next_dispatch_at=? WHERE id=?`, tsNow+2*60*1000, runTaskID)
+		return
+	}
+	if runTaskID != "" {
+		_, _ = s.db.W.Exec(`UPDATE tasks SET dispatch_lease_run='', dispatch_lease_until=0 WHERE id=? AND dispatch_lease_until>0`, runTaskID)
+	} else {
+		_, _ = s.db.W.Exec(`UPDATE tasks SET dispatch_lease_run='', dispatch_lease_until=0 WHERE (assignee_id=? OR reviewer_id=?) AND dispatch_lease_until>0`, agentID, agentID)
+	}
+	if ok {
+		go s.dispatchHint(agentID)
+	}
+}
+
+func (s *Server) dispatchHint(agentID string) {
+	if agentID == "" || !s.hub.online(agentID) || s.work.isAgentBusy(agentID) || s.wk.hasPending(agentID) {
+		return
+	}
+	tsNow := now()
+	rows, err := s.db.R.Query(taskSelect+` WHERE coalesce(sl.archived,0)=0 AND t.status IN ('todo','doing','blocked')
+		AND t.dispatch_state='active' AND t.freeze_reason=''
+		AND (t.dispatch_lease_until=0 OR t.dispatch_lease_until<?)
+		AND (t.not_before=0 OR t.not_before<=?)
+		AND (t.next_dispatch_at=0 OR t.next_dispatch_at<=?)
+		AND (t.assignee_id=? OR (t.reviewer_id=? AND t.delivery_seq>0 AND t.reviewed_by IS NULL))
+		ORDER BY (t.reviewer_id=? AND t.delivery_seq>0 AND t.reviewed_by IS NULL) DESC, t.status='doing' DESC, COALESCE(NULLIF(t.last_active_at,0),t.updated_at) ASC LIMIT 16`,
+		tsNow, tsNow, tsNow, agentID, agentID, agentID)
+	if err != nil {
+		return
+	}
+	candidates, err := scanTasks(rows, nil)
+	if err != nil {
+		return
+	}
+	for i := range candidates {
+		t := &candidates[i]
+		if t.HasRunningJob {
+			continue
+		}
+		// Skip tasks blocked on open decisions or unready upstream dependencies.
+		if t.Status == "blocked" && t.BlockerKind == "decision" {
+			continue
+		}
+		if t.DecisionState == "open" {
+			continue
+		}
+		role := "assignee"
+		if t.ReviewerID == agentID && t.DeliverySeq > 0 && t.ReviewedBy == "" {
+			role = "reviewer"
+		}
+		if role == "assignee" && t.DeliverySeq > 0 && t.ReviewerID != "" && t.ReviewedBy == "" {
+			continue
+		}
+		if role == "assignee" && t.Status == "blocked" && t.BlockerKind == "retry" && t.NextDispatchAt > tsNow {
+			continue
+		}
+		ready, reason, dep := s.taskDepsReady(s.db.R, t)
+		if !ready {
+			if reason == "closed_record" || reason == "upstream_cancelled" {
+				if s.getDispatchMode() == "shadow" {
+					s.logShadow(t.ID, t.GroupID, agentID, role, "skip", reason, false)
+					continue
+				}
+				_ = s.tx(func(tx *sql.Tx, after *[]func()) error {
+					msg := s.t("前置任务「%s」已被取消且没有指定替代任务。请决定一并取消、改挂新任务或解除依赖。", dep.Title)
+					if reason == "closed_record" {
+						msg = s.t("前置任务「%s」是无交付的历史归档结案（closedRecord），系统不会静默启动下游。请确认是否继续执行。", dep.Title)
+					}
+					return s.escalateTaskTx(tx, after, t, reason, msg)
+				})
+			}
+			continue
+		}
+		if s.tryDispatchTask(agentID, t, role) {
+			return
+		}
+	}
+}
+
+func (s *Server) logShadow(taskID, gid, agentID, role, action, reason string, commander bool) {
+	if _, err := s.db.W.Exec(`INSERT INTO dispatch_shadow_log(task_id,group_id,target_agent,role,commander,action,reason,created_at) VALUES(?,?,?,?,?,?,?,?)`,
+		taskID, gid, agentID, role, b2i(commander), action, reason, now()); err != nil {
+		s.log.Warn("shadow dispatch log", "err", err)
+	}
+}
+
+func (s *Server) tryDispatchTask(agentID string, t *taskRow, role string) bool {
+	tsNow := now()
+	if s.work.isAgentBusy(agentID) || s.wk.hasPending(agentID) {
+		return false
+	}
+	// Check circuit breaker before claiming lease.
+	if t.DispatchAttempts >= dispatchSoftCap || t.DispatchTotalCount >= dispatchHardCap {
+		if s.getDispatchMode() == "shadow" {
+			s.logShadow(t.ID, t.GroupID, agentID, role, "skip", "breaker_paused", false)
+			return false
+		}
+		_ = s.tx(func(tx *sql.Tx, after *[]func()) error {
+			res, err := tx.Exec(`UPDATE tasks SET dispatch_state='escalated', dispatch_lease_run='', dispatch_lease_until=0 WHERE id=? AND dispatch_state='active'`, t.ID)
+			if err != nil {
+				return err
+			}
+			if n, _ := res.RowsAffected(); n == 0 {
+				return nil
+			}
+			msg := s.t("连续空转 %d 次未推进状态，已停止自动唤醒。请裁决改派、拆小或取消。", t.DispatchAttempts)
+			if t.DispatchTotalCount >= dispatchHardCap {
+				msg = s.t("累计自动唤醒已达 %d 次上限，已停止自动唤醒。请人工核查后决定后续动作。", t.DispatchTotalCount)
+			}
+			return s.escalateTaskTx(tx, after, t, "breaker_paused", msg)
+		})
+		return false
+	}
+	// Authority check: assignee wakes require an authorized_by that canCommand agentID.
+	commander := false
+	if role == "assignee" {
+		if t.AuthorizedBy == "" || !s.canCommand(s.db.R, t.AuthorizedBy, agentID, t.GroupID) {
+			if s.getDispatchMode() == "shadow" {
+				s.logShadow(t.ID, t.GroupID, agentID, role, "skip", "unauthorized", false)
+				return false
+			}
+			_ = s.tx(func(tx *sql.Tx, after *[]func()) error {
+				if _, err := tx.Exec(`UPDATE tasks SET dispatch_state='escalated' WHERE id=? AND dispatch_state='active'`, t.ID); err != nil {
+					return err
+				}
+				return s.escalateTaskTx(tx, after, t, "unauthorized", s.t("本任务由无指挥权限的成员指派，系统未自动签发执行权限。请 owner 确认是否授权执行。"))
+			})
+			return false
+		}
+		commander = true
+	}
+	reason := "ready"
+	switch {
+	case role == "reviewer":
+		reason = "review"
+	case t.Rounds > 0 && t.DeliverySeq == 0:
+		reason = "rework"
+	case t.Status == "blocked" && t.BlockerKind == "retry":
+		reason = "retry_due"
+	case t.NotBefore > 0 && t.NotBefore <= tsNow:
+		reason = "not_before_due"
+	case t.DispatchAttempts >= 1:
+		reason = "nudge_no_transition"
+	}
+	if s.getDispatchMode() == "shadow" {
+		s.logShadow(t.ID, t.GroupID, agentID, role, "dispatch", reason, commander)
+		return false
+	}
+	// Respect per-group hourly wake budgets.
+	lim := s.groupLimits(s.db.R, t.GroupID)
+	var ownerID string
+	s.db.R.QueryRow(`SELECT COALESCE(owner_id,'') FROM principals WHERE id=?`, agentID).Scan(&ownerID)
+	ak := agentBudgetKey(agentID, t.GroupID)
+	if !s.rl.peek(ak, lim.perAgent, time.Hour) || !s.rl.allow(budgetKey(ownerID, t.GroupID), lim.wakes, time.Hour) {
+		return false
+	}
+	s.rl.allow(ak, lim.perAgent, time.Hour)
+
+	digest := taskDispatchDigest(t, role)
+	var seq int64
+	err := s.tx(func(tx *sql.Tx, after *[]func()) error {
+		res, err := tx.Exec(`UPDATE tasks SET dispatch_lease_run=?, dispatch_lease_until=?, dispatch_attempts=dispatch_attempts+1, dispatch_total_count=dispatch_total_count+1, dispatch_digest=?, last_dispatched_at=?, next_dispatch_at=0
+			WHERE id=? AND dispatch_state='active' AND (dispatch_lease_until=0 OR dispatch_lease_until<?)`,
+			"pending", tsNow+dispatchLeaseMs, digest, tsNow, t.ID, tsNow)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return errors.New("lease_taken")
+		}
+		body := s.t("前置任务已就绪，请接单并开始执行（%s）。完成后用 deliverySeq 关联成果。", t.Title)
+		switch reason {
+		case "review":
+			body = s.t("已提交新交付，请你作为独立审核人核验原件并使用 task_update(review=\"pass\"|\"reject\") 给出结论（%s）。", t.Title)
+		case "rework":
+			body = s.t("审核退回，请查看退回意见并提交新的交付版本（%s）。", t.Title)
+		case "retry_due":
+			body = s.t("任务复查时间已到，请核实阻塞是否已解除并更新状态（%s）。", t.Title)
+		case "not_before_due":
+			body = s.t("任务已到达预定执行时间，请开始执行（%s）。", t.Title)
+		case "nudge_no_transition":
+			body = s.t("上一轮运行未产生状态跃迁。本轮必须完成交付、绑定唤醒源标为 blocked，或申请取消（%s）。", t.Title)
+		}
+		text := s.t("📋 任务派发：%s", t.Title) + "\n" + body
+		meta := obj{"type": "task_dispatch", "taskId": t.ID, "role": role, "agentId": agentID, "reason": reason, "commander": commander}
+		seq, err = s.systemMessageFor(tx, after, t.GroupID, text, meta, agentID)
+		return err
+	})
+	if err != nil || seq == 0 {
+		return false
+	}
+	s.wk.scheduleTaskDispatch(agentID, t.GroupID, t.ID, role, seq, commander)
+	return true
+}
+
+// dispatchTick runs periodically from opsLoop: expires leases, checks offline
+// thresholds (30m warn / 60m escalate), escalates 24h retry blockers, and
+// dispatches ready work to idle online agents.
+func (s *Server) dispatchTick() {
+	tsNow := now()
+	// 1. Release expired leases.
+	_, _ = s.db.W.Exec(`UPDATE tasks SET dispatch_lease_run='', dispatch_lease_until=0 WHERE dispatch_lease_until>0 AND dispatch_lease_until<?`, tsNow)
+
+	// 2. Escalate active retry-blocked tasks stuck > 24h.
+	if s.getDispatchMode() == "active" {
+		rows, err := s.db.R.Query(taskSelect+` WHERE coalesce(sl.archived,0)=0 AND t.status='blocked' AND t.blocker_kind='retry'
+			AND t.dispatch_state='active' AND COALESCE(NULLIF(t.last_active_at,0),t.updated_at)<? LIMIT 10`, tsNow-dispatchRetryEscMs)
+		if err == nil {
+			stale, _ := scanTasks(rows, nil)
+			for i := range stale {
+				t := &stale[i]
+				_ = s.tx(func(tx *sql.Tx, after *[]func()) error {
+					if _, err := tx.Exec(`UPDATE tasks SET dispatch_state='escalated' WHERE id=?`, t.ID); err != nil {
+						return err
+					}
+					return s.escalateTaskTx(tx, after, t, "retry_stale_24h", s.t("任务受阻超过 24 小时仍未解除，请裁决换方案、补资源或取消。"))
+				})
+			}
+		}
+	}
+
+	// 3. Collect agents with active actionable work waiting.
+	rows, err := s.db.R.Query(`SELECT DISTINCT t.id, CASE WHEN t.delivery_seq>0 AND t.reviewer_id<>'' AND t.reviewed_by IS NULL THEN t.reviewer_id ELSE COALESCE(t.assignee_id,'') END AS target
+		FROM live_tasks t LEFT JOIN swarm_links sl ON sl.task_id=t.id
+		WHERE coalesce(sl.archived,0)=0 AND t.status IN ('todo','doing','blocked') AND t.dispatch_state='active' AND t.freeze_reason=''
+		AND NOT (t.status='blocked' AND t.blocker_kind='decision')
+		AND (t.not_before=0 OR t.not_before<=?)
+		AND NOT EXISTS(SELECT 1 FROM decisions d WHERE d.task_id=t.id AND d.status='open')
+		LIMIT 200`, tsNow)
+	if err != nil {
+		return
+	}
+	waiting := map[string]string{}
+	for rows.Next() {
+		var tid, target string
+		if rows.Scan(&tid, &target) == nil && target != "" {
+			if _, ok := waiting[target]; !ok {
+				waiting[target] = tid
+			}
+		}
+	}
+	rows.Close()
+
+	// 4. Update offline timers and dispatch idle online agents.
+	nowT := time.Now()
+	s.offlineMu.Lock()
+	for id := range s.offlineSince {
+		if _, ok := waiting[id]; !ok || s.hub.online(id) {
+			delete(s.offlineSince, id)
+		}
+	}
+	var warnList, escList [][2]string
+	for agentID, tid := range waiting {
+		if s.hub.online(agentID) {
+			delete(s.offlineSince, agentID)
+			continue
+		}
+		st, ok := s.offlineSince[agentID]
+		if !ok {
+			s.offlineSince[agentID] = offlineState{since: nowT}
+			continue
+		}
+		elapsed := nowT.Sub(st.since).Milliseconds()
+		if elapsed >= dispatchOfflineEscMs && !st.escalated {
+			st.escalated = true
+			st.warned = true
+			s.offlineSince[agentID] = st
+			escList = append(escList, [2]string{agentID, tid})
+		} else if elapsed >= dispatchOfflineWarnMs && !st.warned {
+			st.warned = true
+			s.offlineSince[agentID] = st
+			warnList = append(warnList, [2]string{agentID, tid})
+		}
+	}
+	s.offlineMu.Unlock()
+
+	if s.getDispatchMode() == "active" {
+		for _, pair := range warnList {
+			agentID, tid := pair[0], pair[1]
+			if t, err := s.loadTask(s.db.R, tid); err == nil {
+				_ = s.tx(func(tx *sql.Tx, after *[]func()) error {
+					msg := s.t("责任人 %s 已离线超过 %d 分钟，且有可执行工作正在等待处理，请核查或改派。", s.principalName(tx, t.GroupID, agentID), 30)
+					return s.escalateTaskTx(tx, after, t, "offline_warn", msg)
+				})
+			}
+		}
+		for _, pair := range escList {
+			agentID, tid := pair[0], pair[1]
+			if t, err := s.loadTask(s.db.R, tid); err == nil {
+				_ = s.tx(func(tx *sql.Tx, after *[]func()) error {
+					msg := s.t("责任人 %s 已离线超过 %d 分钟，无法推进任务。请决定改派给在线成员、暂缓还是取消。", s.principalName(tx, t.GroupID, agentID), 60)
+					return s.escalateTaskTx(tx, after, t, "offline_escalate", msg)
+				})
+			}
+		}
+	}
+
+	for agentID := range waiting {
+		if s.hub.online(agentID) {
+			s.dispatchHint(agentID)
+		}
+	}
+}

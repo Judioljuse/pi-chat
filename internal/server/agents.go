@@ -564,10 +564,11 @@ func (s *Server) createRunToken(c *ctx) (any, error) {
 		return nil, err
 	}
 	commander := false
+	dispatchTaskID, dispatchRole := "", ""
 	if req.WakeID != "" {
 		var cmd int
 		var commandSeq int64
-		if err := tx.QueryRow(`SELECT commander,command_seq FROM wakes WHERE id=? AND agent_id=? AND group_id=?`, req.WakeID, c.a.ID, req.GroupID).Scan(&cmd, &commandSeq); err != nil {
+		if err := tx.QueryRow(`SELECT commander,command_seq,coalesce(dispatch_task_id,''),coalesce(dispatch_role,'') FROM wakes WHERE id=? AND agent_id=? AND group_id=?`, req.WakeID, c.a.ID, req.GroupID).Scan(&cmd, &commandSeq, &dispatchTaskID, &dispatchRole); err != nil {
 			return nil, errf(404, "not_found", "wake 不存在或已过期")
 		}
 		// A wake is a pointer, never an enduring grant. Older unbound
@@ -580,7 +581,12 @@ func (s *Server) createRunToken(c *ctx) (any, error) {
 		}
 		commander = cmd != 0
 	}
-	if req.WakeID == "" || commander {
+	if dispatchTaskID != "" && dispatchRole == "reviewer" {
+		// Scoped reviewer tokens stay restricted (never commander).
+		commander = false
+	} else if dispatchTaskID != "" && commander {
+		// Server-verified task dispatch wake already checked authorized_by -> assignee.
+	} else if req.WakeID == "" || commander {
 		// Inbox-discovered job (e.g. after a reconnect): commander if an unread
 		// mention/reply/dm of this agent was written by someone who can command it.
 		// v1.4.4: a retry whose wake has expired names its range instead: its first attempt already
@@ -654,11 +660,15 @@ func (s *Server) createRunToken(c *ctx) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, err := tx.Exec(`UPDATE tokens SET run_session=?, run_host=?, run_tier=?, execution_id=? WHERE hash=?`,
-		nullStr(cleanSession(req.Session)), nullStr(cleanLabel(req.Host, 64)), tier, req.ExecutionID, store.Hash(tok)); err != nil {
+	if _, err := tx.Exec(`UPDATE tokens SET run_session=?, run_host=?, run_tier=?, execution_id=?, dispatch_task_id=?, dispatch_role=? WHERE hash=?`,
+		nullStr(cleanSession(req.Session)), nullStr(cleanLabel(req.Host, 64)), tier, req.ExecutionID, dispatchTaskID, dispatchRole, store.Hash(tok)); err != nil {
 		return nil, err
 	}
 	res := obj{"authorityVersion": c.a.AuthorityVersion, "token": tok, "expiresAt": exp, "commander": commander, "tier": tier}
+	if dispatchTaskID != "" {
+		res["dispatchTaskId"] = dispatchTaskID
+		res["dispatchRole"] = dispatchRole
+	}
 	if req.ExecutionID != "" {
 		if err := pinDirections(tx, c.a.ID, req.ExecutionID, req.GroupID, req.ThroughSeq); err != nil {
 			return nil, err
@@ -756,6 +766,7 @@ func (s *Server) reportRun(c *ctx) (any, error) {
 	}
 	s.finishRun(req.GroupID, c.a.ID)
 	if err == nil {
+		s.onRunFinishedForDispatch(c.a.ID, req.GroupID, c.a.DispatchTaskID, req.OK)
 		s.failureAlerts(c.a.ID, req.GroupID, req.OK, req.Detail, req.ErrorCode)
 	}
 	return obj{}, err

@@ -386,18 +386,28 @@ func (s *Server) listGroups(c *ctx) (any, error) {
 	// Read the summary, last message and DM peer in one snapshot. Querying those
 	// separately for each group made every refresh cost several trips per group.
 	rows, err := s.db.R.Query(`SELECT g.id,g.kind,g.name,g.topic,g.last_seq,g.work_of,
-		(SELECT COUNT(*) FROM messages x WHERE x.group_id=g.id AND x.seq>m.last_read_seq AND (x.author_id IS NULL OR x.author_id<>m.principal_id)),
-		(SELECT COUNT(*) FROM mentions t WHERE t.target_id=m.principal_id AND t.group_id=g.id AND t.seq>m.last_read_seq AND t.reason IN ('mention','dm','reply')),
+		CASE WHEN g.work_of IS NOT NULL AND ?2='human' THEN
+			(SELECT COUNT(*) FROM messages x WHERE x.group_id=g.id AND x.seq>m.last_read_seq AND (x.author_id IS NOT NULL AND x.author_id<>m.principal_id) AND coalesce(json_extract(x.meta,'$.silent'),0)=0)
+		ELSE
+			(SELECT COUNT(*) FROM messages x WHERE x.group_id=g.id AND x.seq>m.last_read_seq AND (x.author_id IS NULL OR x.author_id<>m.principal_id))
+		END,
+		CASE WHEN g.work_of IS NOT NULL AND ?2='human' THEN
+			(SELECT COUNT(*) FROM mentions t JOIN messages xm ON xm.group_id=t.group_id AND xm.seq=t.seq WHERE t.target_id=m.principal_id AND t.group_id=g.id AND t.seq>m.last_read_seq AND t.reason IN ('mention','dm','reply') AND xm.author_id IS NOT NULL AND coalesce(json_extract(xm.meta,'$.silent'),0)=0)
+		ELSE
+			(SELECT COUNT(*) FROM mentions t WHERE t.target_id=m.principal_id AND t.group_id=g.id AND t.seq>m.last_read_seq AND t.reason IN ('mention','dm','reply'))
+		END,
 		CASE WHEN json_extract(l.meta,'$.type')='swarm' THEN coalesce(json_extract(l.meta,'$.headline'),l.body) ELSE l.body END,
         l.created_at,l.recalled_at,COALESCE(am.nick,author.display_name),
-		peer.id,peer.display_name,peer.kind,peer.platform
+		peer.id,peer.display_name,peer.kind,peer.platform,
+		COALESCE((SELECT p.deleted_at IS NOT NULL FROM principals p WHERE p.id=g.work_of), 0),
+		(SELECT COUNT(*) FROM live_tasks lt WHERE lt.group_id=g.id AND lt.status NOT IN ('done','cancelled'))
 		FROM members m JOIN groups g ON g.id=m.group_id
 		LEFT JOIN messages l ON l.group_id=g.id AND l.seq=g.last_seq
 		LEFT JOIN members am ON am.group_id=g.id AND am.principal_id=l.author_id
 		LEFT JOIN principals author ON author.id=l.author_id
 		LEFT JOIN principals peer ON g.kind='dm' AND peer.id=(
 			SELECT principal_id FROM members WHERE group_id=g.id AND principal_id<>m.principal_id LIMIT 1)
-		WHERE m.principal_id=? ORDER BY COALESCE(l.created_at,g.created_at) DESC`, c.a.ID)
+		WHERE m.principal_id=?1 ORDER BY COALESCE(l.created_at,g.created_at) DESC`, c.a.ID, c.a.Kind)
 	if err != nil {
 		return nil, err
 	}
@@ -405,11 +415,12 @@ func (s *Server) listGroups(c *ctx) (any, error) {
 	out := []obj{}
 	for rows.Next() {
 		var id, kind, name, topic string
-		var lastSeq, unread, ment int64
+		var lastSeq, unread, ment, openTasks int64
+		var workOfDeleted bool
 		var workOf, body, author, pid, dn, peerKind, platform sql.NullString
 		var at, recalled sql.NullInt64
 		if err := rows.Scan(&id, &kind, &name, &topic, &lastSeq, &workOf, &unread, &ment,
-			&body, &at, &recalled, &author, &pid, &dn, &peerKind, &platform); err != nil {
+			&body, &at, &recalled, &author, &pid, &dn, &peerKind, &platform, &workOfDeleted, &openTasks); err != nil {
 			return nil, err
 		}
 		if !c.a.canGroup(id) {
@@ -417,6 +428,10 @@ func (s *Server) listGroups(c *ctx) (any, error) {
 		}
 		sum := obj{"id": id, "kind": kind, "name": name, "topic": topic, "lastSeq": lastSeq, "workOf": nullable(workOf.String),
 			"unread": unread, "mentionsMe": ment, "lastMessage": nil, "working": s.work.ids(id)}
+		if workOf.Valid && workOf.String != "" {
+			sum["workOfDeleted"] = workOfDeleted
+			sum["openTasks"] = openTasks
+		}
 		if at.Valid {
 			who := author.String
 			if !author.Valid {

@@ -41,7 +41,7 @@ import { t } from '@/lib/t'
 
 // One item of a workstream opened up: its steps as columns, and one step's detail.
 
-const DOT: Record<TaskStatus, string> = { doing: 'bg-brand', blocked: 'bg-warning', todo: 'bg-muted-foreground/50', done: 'bg-success' }
+const DOT: Record<TaskStatus, string> = { doing: 'bg-brand', blocked: 'bg-warning', todo: 'bg-muted-foreground/50', done: 'bg-success', cancelled: 'bg-muted-foreground/40' }
 
 const hhmm = (ms: number) => new Date(ms).toTimeString().slice(0, 5)
 const when = (ms: number) => `${dayLabel(ms).date} ${hhmm(ms)}`

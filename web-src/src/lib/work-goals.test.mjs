@@ -208,3 +208,56 @@ test('a pause or a missing lease never claims a process exited', () => {
   assert.match(states, /1 项未收到退出回执/)
   assert.match(states, /已收到 2 项作业的结束回执/)
 })
+
+test('v1.22 decouples permanent buckets and cross-goal dependsOn while keeping parent/review links', () => {
+  const rows = tasks(
+    ['b1', '【运行保障】巡检交易网关', { status: 'blocked', blockedBy: '缺日志' }],
+    ['b2', '【运行保障】升级依赖库', { status: 'doing' }],
+    ['dep1', '准备行情数据', { status: 'doing' }],
+    ['dep2', '因子回测', { status: 'todo', dependsOn: ['dep1'] }],
+    ['p1', '季度总结', { status: 'doing' }],
+    ['p2', '核对现金流', { status: 'todo', parentTaskId: 'p1' }],
+    ['p3', '复核现金流', { status: 'todo', reviewOf: 'p2' }],
+    ['c1', '已作废旧卡', { status: 'cancelled', cancelReason: '重复创建' }],
+  )
+  const gs = buildGoals(snapshot(rows), [], 1000)
+  // b1 and b2 must NOT merge under permanent bucket 运行保障
+  assert.notEqual(gs.find((g) => anchored(g, 'b1')).id, gs.find((g) => anchored(g, 'b2')).id)
+  // dep1 and dep2 must NOT merge via dependsOn, and dep2 should expose externalDeps
+  const gDep1 = gs.find((g) => anchored(g, 'dep1'))
+  const gDep2 = gs.find((g) => anchored(g, 'dep2'))
+  assert.notEqual(gDep1.id, gDep2.id)
+  assert.equal(gDep2.externalDeps?.length, 1)
+  assert.equal(gDep2.externalDeps[0].id, 'dep1')
+  assert.equal(gDep2.externalDeps[0].goalId, gDep1.id)
+  // p1, p2, p3 MUST merge via parentTaskId and reviewOf
+  const gP = gs.find((g) => anchored(g, 'p1'))
+  assert.equal(gP.tasks.length, 3)
+  assert.ok(anchored(gP, 'p2') && anchored(gP, 'p3'))
+  // cancelled goes into history section
+  const gC = gs.find((g) => anchored(g, 'c1'))
+  assert.equal(gC.phase, 'cancelled')
+  assert.equal(gC.section, 'history')
+})
+
+test('v1.22 uses lastActiveAt aging and protects running jobs and future notBefore', () => {
+  const now = 20 * 86400000
+  const old = 1 * 86400000
+  const rows = tasks(
+    ['stale', '陈旧阻塞卡', { status: 'blocked', blockedBy: '缺凭证', createdAt: old, updatedAt: now, lastActiveAt: old }],
+    ['job', '长跑回测', { status: 'doing', createdAt: old, updatedAt: old, lastActiveAt: old, hasRunningJob: true }],
+    ['future', '晚间发布', { status: 'todo', createdAt: old, updatedAt: old, lastActiveAt: old, notBefore: now + 3600000 }],
+    ['paused', '历史冻结卡', { status: 'todo', createdAt: now, updatedAt: now, lastActiveAt: now, dispatchState: 'legacy_paused' }],
+    ['brk', '熔断卡', { status: 'doing', createdAt: now, updatedAt: now, lastActiveAt: now, dispatchState: 'escalated' }],
+  )
+  const gs = buildGoals(snapshot(rows), [], now)
+  const byId = (id) => gs.find((g) => anchored(g, id))
+  assert.equal(byId('stale').inactive, true)
+  assert.equal(byId('stale').section, 'history')
+  assert.equal(byId('job').inactive, false)
+  assert.equal(byId('job').section, 'active')
+  assert.equal(byId('future').inactive, false)
+  assert.equal(byId('future').section, 'active')
+  assert.equal(byId('paused').section, 'history')
+  assert.equal(byId('brk').section, 'attention')
+})

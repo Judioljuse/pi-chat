@@ -26,7 +26,27 @@ export interface WorkSnapshot {
   tasks: Task[]
   dispatch: Record<string, string>
   clipped?: boolean
+  agents?: Record<string, { online: boolean; lastSeenAt: number }>
 }
+
+export interface ExternalDep {
+  id: string
+  title: string
+  status: Task['status']
+  goalId: string
+}
+
+export type GoalSection = 'attention' | 'active' | 'trouble' | 'history'
+
+export interface GoalBrief {
+  done: string
+  now: string
+  blocker?: string
+  next: string
+}
+
+// i18n-ignore: matching Chinese department bucket prefixes in task titles
+const PERMANENT_BUCKETS = new Set(['运行保障', '研究支持', '日常运维', '工程基建', '平台开发', '常规保障', '日常维护'])
 
 export const phaseLabels = {
   decision: tk('等你决定'),
@@ -79,6 +99,7 @@ export type WorkPart = {
   phase: Phase
   progress: string
   depends: string[]
+  externalDeps?: ExternalDep[]
   resolvedPrior?: string
   depth: number
   check: number
@@ -96,6 +117,11 @@ export type WorkGoal = {
   parts: WorkPart[]
   phase: Phase
   summary: string
+  brief?: GoalBrief
+  externalDeps?: ExternalDep[]
+  legacyPaused?: boolean
+  breakerPaused?: boolean
+  section?: GoalSection
   check: number
   updated: number
   created: number
@@ -112,7 +138,7 @@ export function workTitle(title: string) {
 }
 
 function phaseOf(task?: Task, plan?: WorkPlan, step?: SwarmStep, child?: WorkPlan, notice?: string): Phase {
-  if (step?.state === 'cancelled') return 'cancelled'
+  if (step?.state === 'cancelled' || (!step && task?.status === 'cancelled')) return 'cancelled'
   if (step?.state === 'skipped') return 'skipped'
   if (task?.freezeReason || step?.state === 'frozen' || step?.state === 'stale') return 'stale'
   if (!step && task?.status === 'done' && task.historyHint === 'closedRecord') return 'closedRecord'
@@ -219,7 +245,7 @@ function workSummary(g: WorkGoal, now: number) {
     return { phase: 'decision' as const, summary: decisionHeadline({ ...d, options: d.options ?? [] }) }
   }
   if (!focus) {
-    if (g.roots.length && g.roots.every((r) => r.state === 'cancelled'))
+    if ((g.roots.length && g.roots.every((r) => r.state === 'cancelled')) || (g.parts.length && g.parts.every((p) => p.phase === 'cancelled')))
       return { phase: 'cancelled' as const, summary: t('已取消后续派工') }
     if (g.roots.some((r) => r.state === 'running')) return { phase: 'returned' as const, summary: t('等主管汇总并验收') }
     if (g.roots.some((r) => r.state === 'paused')) return { phase: 'paused' as const, summary: t('已暂停派工和验收') }
@@ -386,7 +412,9 @@ export function buildGoals(data: WorkSnapshot, decisions: Decision[] = [], now =
   }
   for (const x of tasks.values()) {
     const line = lines.get(x.id)
-    if (line && x.title.startsWith('[') && !parentsWithChildren.has(JSON.stringify([x.groupId, line]))) {
+    if (line && PERMANENT_BUCKETS.has(line)) {
+      lines.delete(x.id)
+    } else if (line && x.title.startsWith('[') && !parentsWithChildren.has(JSON.stringify([x.groupId, line]))) {
       lines.delete(x.id)
     } else if (line) {
       // Two commands about the same workstream can have different outcomes.
@@ -394,6 +422,9 @@ export function buildGoals(data: WorkSnapshot, decisions: Decision[] = [], now =
       if (!forMessages) link(x.id, JSON.stringify([x.groupId, line]))
     }
     if (x.swarmId && plans.get(x.swarmId)?.groupId === x.groupId) link(x.id, x.swarmId)
+    if (x.parentTaskId && tasks.has(x.parentTaskId)) link(x.id, x.parentTaskId)
+    if (x.reviewOf && tasks.has(x.reviewOf)) link(x.id, x.reviewOf)
+    if (x.reworkOf && tasks.has(x.reworkOf)) link(x.id, x.reworkOf)
   }
   const childIDs = new Set<string>()
   for (const p of plans.values())
@@ -545,7 +576,7 @@ export function buildGoals(data: WorkSnapshot, decisions: Decision[] = [], now =
           : ''
     const starts = [...g.tasks.map((x) => x.createdAt), ...g.plans.map((p) => p.createdAt)].filter((x) => x > 0)
     g.created = starts.length ? Math.min(...starts) : 0
-    g.updated = Math.max(0, ...g.tasks.map((x) => x.updatedAt), ...g.plans.map((x) => x.updatedAt))
+    g.updated = Math.max(0, ...g.tasks.map((x) => x.lastActiveAt || x.updatedAt), ...g.plans.map((x) => x.updatedAt))
     g.groupIds = [
       ...new Set([...g.tasks.map((x) => x.groupId), ...g.plans.flatMap((p) => (p.origin ? [p.groupId, p.origin] : [p.groupId]))]),
     ]
@@ -553,22 +584,74 @@ export function buildGoals(data: WorkSnapshot, decisions: Decision[] = [], now =
     // unrelated, long-idle blocker recent. The detail retains every time.
     if (!g.plans.length && !g.decisions.length) {
       const open = g.parts.filter((p) => !quiet(p.phase) && !closed(p.phase))
-      if (open.length) g.updated = Math.max(...open.map((p) => p.task?.updatedAt || 0))
+      if (open.length) g.updated = Math.max(...open.map((p) => p.task?.lastActiveAt || p.task?.updatedAt || 0))
       if (g.parts.length > 1) {
         const rank = (p: WorkPart) =>
-          closed(p.phase) ? 3 : quiet(p.phase) ? 2 : p.check <= now && idleForWeek(p.task?.updatedAt, now) ? 1 : 0
+          closed(p.phase) ? 3 : quiet(p.phase) ? 2 : p.check <= now && idleForWeek(p.task?.lastActiveAt || p.task?.updatedAt, now) ? 1 : 0
         g.parts.sort((a, b) => rank(a) - rank(b))
       }
     }
     Object.assign(g, workSummary(g, now))
-    // Age changes display order only. An outstanding decision or a running job stays prominent.
+    const hasRunning = g.tasks.some((x) => x.hasRunningJob) || g.plans.some((p) => p.execution?.running || p.execution?.stopping || p.execution?.unknown)
+    const hasFuture = g.tasks.some((x) => !closed(phaseOf(x)) && (x.notBefore || 0) > now)
+    g.legacyPaused = g.tasks.length > 0 && g.tasks.every((x) => closed(phaseOf(x)) || x.dispatchState === 'legacy_paused') && g.tasks.some((x) => !closed(phaseOf(x)) && x.dispatchState === 'legacy_paused')
+    g.breakerPaused = g.tasks.some((x) => !closed(phaseOf(x)) && x.dispatchState === 'escalated')
+    // Age changes display order only. An outstanding decision, future start or running job stays prominent.
     g.inactive = !!(
       idleForWeek(g.updated, now) &&
       !g.decisions.length &&
       !closed(g.phase) &&
       !g.check &&
-      !g.plans.some((p) => p.execution?.running || p.execution?.stopping || p.execution?.unknown)
+      !hasRunning &&
+      !hasFuture
     )
+    const doneParts = g.parts.filter((p) => closed(p.phase)).length
+    const openParts = g.parts.filter((p) => !closed(p.phase))
+    const firstOpen = openParts[0]
+    g.brief = {
+      done: doneParts > 0 ? tp('已完成 {n} 项', doneParts) : t('尚未产出交付'),
+      now: g.summary,
+      ...(g.interruption && firstOpen ? { blocker: partBlocker(firstOpen) } : {}),
+      next:
+        g.decisions.length > 0
+          ? t('等你决定后继续推进')
+          : g.breakerPaused
+            ? t('自动调度已暂停，请确认改派或恢复')
+            : g.legacyPaused
+              ? t('历史遗留任务，可一键清理或恢复调度')
+              : closed(g.phase)
+                ? t('无需进一步操作')
+                : firstOpen?.task?.reading?.next || (firstOpen?.person ? t('由 {who} 继续推进', { who: firstOpen.person }) : t('等待分配负责人')),
+    }
+    g.section =
+      g.phase === 'decision' || g.phase === 'stale' || g.breakerPaused
+        ? 'attention'
+        : closed(g.phase) || g.inactive || quiet(g.phase) || g.legacyPaused
+          ? 'history'
+          : attention(g.phase)
+            ? 'trouble'
+            : 'active'
+  }
+  // Map every task to its final goal id so cross-goal dependsOn become clickable externalDeps tags.
+  const taskGoal = new Map<string, string>()
+  for (const g of groups.values()) for (const x of g.tasks) taskGoal.set(x.id, g.id)
+  for (const g of groups.values()) {
+    const extMap = new Map<string, ExternalDep>()
+    for (const p of g.parts) {
+      if (!p.task?.dependsOn?.length) continue
+      const partExt: ExternalDep[] = []
+      for (const depId of p.task.dependsOn) {
+        const gid = taskGoal.get(depId)
+        if (!gid || gid === g.id) continue
+        const dep = tasks.get(depId)
+        if (!dep) continue
+        const ed: ExternalDep = { id: dep.id, title: dep.reading?.title || workTitle(dep.title), status: dep.status, goalId: gid }
+        partExt.push(ed)
+        extMap.set(ed.id, ed)
+      }
+      if (partExt.length) p.externalDeps = partExt
+    }
+    if (extMap.size) g.externalDeps = [...extMap.values()]
   }
   return [...groups.values()].sort((a, b) => goalRank(a) - goalRank(b) || b.updated - a.updated || a.id.localeCompare(b.id))
 }

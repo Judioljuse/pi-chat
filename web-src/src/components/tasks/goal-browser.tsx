@@ -1,19 +1,20 @@
 import { useDecisionStatus } from '@/components/chat/use-decision-status'
 import { useDeferredValue, useEffect, useMemo, useState } from 'react'
-import { FolderOpen, ListChecks, LoaderCircle, Search, SlidersHorizontal, Users, X } from 'lucide-react'
+import { ChevronDown, FolderOpen, Link2, ListChecks, LoaderCircle, Play, Search, SlidersHorizontal, Users, X } from 'lucide-react'
 import { Empty } from '@/components/pichat/page'
 import { Segmented } from '@/components/pichat/segmented'
 import { Popover, PopoverTrigger, PopoverContent } from '@/components/ui/popover'
 import { api } from '@/lib/api'
 import { BlockTime } from './block-time'
+import { LegacyTriage } from './legacy-triage'
 import { fmtDateTime, fmtTime } from '@/lib/format'
 import { navigate } from '@/lib/router'
-import { useStore } from '@/lib/store'
+import { fail, notify, useStore } from '@/lib/store'
 import { locale, t, tp } from '@/lib/t'
-import { sortTasks, type Task } from '@/lib/tasks'
+import { isOpen, sortTasks, type Task } from '@/lib/tasks'
 import { orgSections, type ChartAgent } from '@/lib/timeline'
 import { cn } from '@/lib/utils'
-import { anchored, attention, closed, goalPath, goalRank, type WorkGoal } from '@/lib/work-goals'
+import { anchored, attention, closed, goalPath, sourcePath, type GoalSection, type WorkGoal } from '@/lib/work-goals'
 import type { TaskRenderer } from './task-row'
 import { GoalDetail, kindLabel, PhaseTag } from './goal-detail'
 
@@ -56,18 +57,22 @@ function matches(g: WorkGoal, f: Filters, chart: Chart, task?: Task) {
 interface Props {
   selected?: string
   goals: WorkGoal[]
+  allTasks?: Task[]
+  onReload?: () => void
   list: boolean
   onList: (v: boolean) => void
   render: TaskRenderer
   filters: Filters
   setFilters: (v: Filters) => void
 }
-export function GoalBrowser({ selected, goals, list, onList, render, filters, setFilters }: Props) {
+export function GoalBrowser({ selected, goals, allTasks = [], onReload = () => {}, list, onList, render, filters, setFilters }: Props) {
   const { status, stale } = useDecisionStatus()
   const me = useStore((s) => s.me?.id)
   const groups = useStore((s) => s.groups)
   const [chart, setChart] = useState<Chart>({ orgs: [], chart: [] })
   const [filtersOpen, open] = useState(false)
+  const [historyOpen, setHistoryOpen] = useState(false)
+  const [resuming, setResuming] = useState('')
   const [limit, setLimit] = useState(80)
   useEffect(() => {
     const ac = new AbortController()
@@ -119,23 +124,34 @@ export function GoalBrowser({ selected, goals, list, onList, render, filters, se
   const total = list && !selected ? cards.length : filtered.length
   const flags = !!(filters.topic || filters.group || filters.owner || filters.status !== 'all' || filters.org)
   const fields = 'h-9 min-w-0 rounded-control border border-border bg-card px-2 text-sm'
-  const headings = [
-    t('等你决定'),
-    t('遇到困难'),
-    t('主线与协作'),
-    t('独立任务'),
-    t('至少 7 天未更新'),
-    t('暂缓、值守与旧记录'),
-    t('已结束'),
+  const sectionsDef: { key: GoalSection; title: string }[] = [
+    { key: 'attention', title: t('需要你介入') },
+    { key: 'active', title: t('正在推进') },
+    { key: 'trouble', title: t('团队排障中') },
+    { key: 'history', title: t('历史积压与已结') },
   ]
-  const sizes = useMemo(() => {
-    const counts = Array<number>(7).fill(0)
-    for (const goal of filtered) counts[goalRank(goal)]++
-    return counts
+  const grouped = useMemo(() => {
+    const map: Record<GoalSection, WorkGoal[]> = { attention: [], active: [], trouble: [], history: [] }
+    for (const goal of filtered) map[goal.section || 'active'].push(goal)
+    return map
   }, [filtered])
-  const currentCount = sizes[0] + sizes[1] + sizes[2] + sizes[3]
-  const historical = sizes[4] + sizes[5] + sizes[6]
-  const page = filtered.slice(0, limit)
+  const currentCount = grouped.attention.length + grouped.active.length + grouped.trouble.length
+  const historical = grouped.history.length
+  const showHistory = historyOpen || !!current.q.trim() || current.status === 'done'
+  const resumeGoal = async (g: WorkGoal) => {
+    const targets = g.tasks.filter((x) => isOpen(x) && (x.dispatchState === 'legacy_paused' || x.dispatchState === 'escalated'))
+    if (!targets.length || resuming) return
+    setResuming(g.id)
+    try {
+      for (const task of targets) await api('POST', `/tasks/${encodeURIComponent(task.id)}/resume-dispatch`, {})
+      notify(t('自动调度已恢复'))
+      onReload()
+    } catch (e) {
+      fail(e)
+    } finally {
+      setResuming('')
+    }
+  }
   const detail = !!selected
   const showList = list && !detail
   const controls = (
@@ -309,6 +325,7 @@ export function GoalBrowser({ selected, goals, list, onList, render, filters, se
             )}
           </div>
           {controls}
+          {!showList && allTasks.length > 0 && <LegacyTriage tasks={allTasks} onDone={onReload} />}
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain" data-goal-list>
           <div className="mx-auto w-full max-w-[820px] space-y-2 px-2.5 pb-10">
@@ -338,67 +355,141 @@ export function GoalBrowser({ selected, goals, list, onList, render, filters, se
                 <ul className="divide-y divide-border">{cards.slice(0, limit).map((x) => render(x))}</ul>
               )
             ) : (
-              headings.map((title, i) => {
-                const rows = page.filter((g) => goalRank(g) === i)
-                if (!rows.length) return null
+              sectionsDef.map(({ key, title }) => {
+                const allRows = grouped[key]
+                if (!allRows.length) return null
+                const isHistory = key === 'history'
+                if (isHistory && !showHistory) {
+                  return (
+                    <section key={key} className="pt-2">
+                      <button
+                        type="button"
+                        onClick={() => setHistoryOpen(true)}
+                        className="flex w-full items-center justify-between rounded-control px-3 py-2 text-[12px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                      >
+                        <span className="tabular-nums">{title} ({allRows.length})</span>
+                        <ChevronDown className="size-4 -rotate-90" />
+                      </button>
+                    </section>
+                  )
+                }
+                const rows = isHistory ? allRows.slice(0, limit) : allRows
                 return (
-                  <section key={i} className="space-y-1">
-                    <h2 className="flex items-baseline gap-2 px-2 pt-3 pb-1 text-[12px] font-medium text-muted-foreground">
-                      <span>{title}</span>
-                      {sizes[i] > 1 && <span className="tabular-nums">{sizes[i]}</span>}
-                    </h2>
+                  <section key={key} className="space-y-1">
+                    <div className="flex items-center justify-between px-2 pt-3 pb-1">
+                      <h2 className="flex items-baseline gap-2 text-[12px] font-medium text-muted-foreground">
+                        <span>{title}</span>
+                        <span className="tabular-nums">{allRows.length}</span>
+                      </h2>
+                      {isHistory && !current.q.trim() && current.status !== 'done' && (
+                        <button
+                          type="button"
+                          onClick={() => setHistoryOpen(false)}
+                          className="text-[12px] text-muted-foreground hover:text-foreground"
+                        >
+                          {t('收起')}
+                        </button>
+                      )}
+                    </div>
                     {rows.map((g) => (
-                      <a
+                      <div
                         key={g.id}
-                        href={goalPath(g.id)}
                         data-goal-row={g.id}
                         aria-current={active === g ? 'true' : undefined}
                         className={cn(
-                          'block space-y-1.5 rounded-card border border-transparent px-3 py-3 text-[13px] [overflow-wrap:anywhere] hover:bg-accent',
+                          'rounded-card border border-transparent px-3 py-3 text-[13px] [overflow-wrap:anywhere] transition-colors hover:bg-accent',
                           active === g && '@min-[740px]/browser:border-brand/20 @min-[740px]/browser:bg-tag/75',
                         )}
                       >
-                        <div className="flex items-start justify-between gap-2">
-                          <span className="line-clamp-2 min-w-0 text-sm font-semibold">{g.title}</span>
-                          <PhaseTag phase={g.phase} />
-                        </div>
-                        <p className="line-clamp-2 leading-[1.55] text-body">{g.summary}</p>
-                        {g.interruption && (
-                          <div className="flex items-center gap-1.5">
-                            <BlockTime since={g.interruption.since} exact />
+                        <a href={goalPath(g.id)} className="block space-y-1.5">
+                          <div className="flex items-start justify-between gap-2">
+                            <span className="line-clamp-2 min-w-0 text-[14px] font-semibold">{g.title}</span>
+                            <PhaseTag phase={g.phase} />
                           </div>
-                        )}
-                        <div className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
-                          {g.kind === 'team' ? (
-                            <Users className="size-3.5 shrink-0" />
+                          {g.brief ? (
+                            <div className="space-y-1 text-[12px] leading-5">
+                              <p className="line-clamp-2 text-body">{g.brief.now}</p>
+                              {g.brief.blocker && (
+                                <p className="line-clamp-1 text-warning">{t('卡点：{text}', { text: g.brief.blocker })}</p>
+                              )}
+                              <p className="line-clamp-1 text-muted-foreground">{t('下一步：{text}', { text: g.brief.next })}</p>
+                            </div>
                           ) : (
-                            <FolderOpen className="size-3.5 shrink-0" />
+                            <p className="line-clamp-2 leading-[1.55] text-body">{g.summary}</p>
                           )}
-                          <span>{kindLabel(g)}</span>
-                          <span className="min-w-0 flex-1 truncate">
-                            {[g.lineCaption && g.lineCaption !== g.title && g.lineCaption, g.tasks[0]?.groupName || g.lead]
-                              .filter(Boolean)
-                              .join(' · ')}
-                          </span>
-                          {!!g.updated && (
-                            <span className="shrink-0 tabular-nums">{t('{time} 更新', { time: fmtDateTime(g.updated) })}</span>
+                          {!!g.externalDeps?.length && (
+                            <div className="flex flex-wrap gap-1">
+                              {g.externalDeps.slice(0, 2).map((ed) => (
+                                <span
+                                  key={ed.id}
+                                  className="inline-flex max-w-full items-center gap-1 rounded-chip bg-muted px-2 py-0.5 text-[12px] text-muted-foreground"
+                                >
+                                  <Link2 className="size-3 shrink-0" />
+                                  <span className="truncate">{t('依赖：{title}', { title: ed.title })}</span>
+                                </span>
+                              ))}
+                            </div>
                           )}
-                        </div>
-                        {(!!g.check || (!g.interruption && !!g.created && g.created !== g.updated)) && (
-                          <div className="flex flex-wrap gap-x-2 text-xs text-muted-foreground tabular-nums">
-                            {!g.interruption && !!g.created && g.created !== g.updated && (
-                              <span>{t('{time} 创建', { time: fmtDateTime(g.created) })}</span>
+                          {g.interruption && (
+                            <div className="flex items-center gap-1.5">
+                              <BlockTime since={g.interruption.since} exact />
+                            </div>
+                          )}
+                          <div className="flex min-w-0 items-center gap-1.5 text-[12px] text-muted-foreground">
+                            {g.kind === 'team' ? (
+                              <Users className="size-3.5 shrink-0" />
+                            ) : (
+                              <FolderOpen className="size-3.5 shrink-0" />
                             )}
-                            {!!g.check && <span>{t('下次检查 {time}', { time: fmtTime(g.check) })}</span>}
+                            <span>{kindLabel(g)}</span>
+                            <span className="min-w-0 flex-1 truncate">
+                              {[g.lineCaption && g.lineCaption !== g.title && g.lineCaption, g.tasks[0]?.groupName || g.lead]
+                                .filter(Boolean)
+                                .join(' · ')}
+                            </span>
+                            {!!g.updated && (
+                              <span className="shrink-0 tabular-nums">{t('{time} 更新', { time: fmtDateTime(g.updated) })}</span>
+                            )}
+                          </div>
+                          {(!!g.check || (!g.interruption && !!g.created && g.created !== g.updated)) && (
+                            <div className="flex flex-wrap gap-x-2 text-[12px] text-muted-foreground tabular-nums">
+                              {!g.interruption && !!g.created && g.created !== g.updated && (
+                                <span>{t('{time} 创建', { time: fmtDateTime(g.created) })}</span>
+                              )}
+                              {!!g.check && <span>{t('下次检查 {time}', { time: fmtTime(g.check) })}</span>}
+                            </div>
+                          )}
+                        </a>
+                        {(g.decisions.length > 0 || g.breakerPaused || g.legacyPaused) && (
+                          <div className="mt-2 flex flex-wrap items-center gap-2">
+                            {g.decisions.length > 0 && (
+                              <a
+                                href={sourcePath(g.decisions[0].groupId, g.decisions[0].seq)}
+                                className="inline-flex h-8 items-center rounded-control bg-brand px-3 text-[12px] font-medium text-primary-foreground transition-opacity hover:opacity-90"
+                              >
+                                {t('去决定')}
+                              </a>
+                            )}
+                            {(g.breakerPaused || g.legacyPaused) && (
+                              <button
+                                type="button"
+                                disabled={resuming === g.id}
+                                onClick={() => resumeGoal(g)}
+                                className="inline-flex h-8 items-center gap-1 rounded-control border border-border bg-card px-3 text-[12px] font-medium text-foreground transition-colors hover:bg-accent disabled:opacity-50"
+                              >
+                                <Play className="size-3" />
+                                {t('恢复调度')}
+                              </button>
+                            )}
                           </div>
                         )}
-                      </a>
+                      </div>
                     ))}
                   </section>
                 )
               })
             )}
-            {total > limit && (
+            {(showList ? cards.length > limit : showHistory && grouped.history.length > limit) && (
               <button className="w-full py-3 text-[13px] text-brand" onClick={() => setLimit((n) => n + 80)}>
                 {t('加载更多')}
               </button>
@@ -414,7 +505,7 @@ export function GoalBrowser({ selected, goals, list, onList, render, filters, se
             </a>
           )}
           {active ? (
-            <GoalDetail goal={active} render={render} />
+            <GoalDetail goal={active} render={render} onReload={onReload} />
           ) : selected ? (
             <Empty title={t('无法打开这个目标')}>
               <a className="text-brand" href="#/tasks">

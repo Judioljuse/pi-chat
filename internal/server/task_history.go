@@ -79,7 +79,7 @@ func removalIssues(tx *sql.Tx, viewer string, ts []taskRow, automatic bool) (map
     WHEN m.role IS NULL OR (m.role NOT IN ('owner','admin') AND t.created_by<>?2) THEN 'permission'
     WHEN r.state IS NOT NULL AND r.state NOT IN ('completed','cancelled') THEN 'swarm'
     WHEN EXISTS(SELECT 1 FROM decisions d WHERE d.task_id=t.id AND d.status='open') THEN 'decision'
-    WHEN EXISTS(SELECT 1 FROM jobs j WHERE j.swarm_task=t.id AND (j.status='running' OR (j.queued=0 AND j.exit_code IS NULL)))
+    WHEN EXISTS(SELECT 1 FROM jobs j WHERE (j.swarm_task=t.id OR j.task_id=t.id) AND (j.status='running' OR (j.queued=0 AND j.exit_code IS NULL)))
      OR EXISTS(SELECT 1 FROM swarm_helpers h WHERE h.task_id=t.id AND (h.state IN ('running','queued','stopping')
       OR (h.started_at>0 AND h.reported_exit_at=0 AND h.state NOT IN ('done','failed')))) THEN 'running'
     ELSE '' END
@@ -111,7 +111,8 @@ func removalIssues(tx *sql.Tx, viewer string, ts []taskRow, automatic bool) (map
 
 	// Ignore retired Swarm cards. Their immutable links are kept for audit.
 	rows, err = tx.Query(`SELECT t.id,d.value FROM live_tasks t, json_each(t.depends_on) d
-    WHERE t.group_id IN (SELECT t2.group_id FROM json_each(?1) x JOIN tasks t2 ON t2.id=x.value)
+    WHERE (t.group_id IN (SELECT t2.group_id FROM json_each(?1) x JOIN tasks t2 ON t2.id=x.value)
+      OR EXISTS(SELECT 1 FROM groups g WHERE g.id=t.group_id AND g.work_of IS NOT NULL))
     AND NOT EXISTS(SELECT 1 FROM swarm_links l WHERE l.task_id=t.id AND l.archived=1)`, mustJSON(ids))
 	if err != nil {
 		return nil, err

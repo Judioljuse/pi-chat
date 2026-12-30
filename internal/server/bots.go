@@ -506,7 +506,11 @@ func (s *Server) toolDelegate(a *actor, args toolArgs) obj {
 			summary = cleanHumanSummary(*args.Summary)
 		}
 		var err error
-		t, err = s.createTaskTx(tx, after, a, ws, newTask{taskDependencies: args.taskDependencies, Title: title, Note: note, Summary: summary, Status: "todo", Assignee: &hid, SourceGroupID: ws, origin: origin, SourceSeq: seq, Risk: strings.TrimSpace(args.Risk), Goal: taskGoalArg(args), IndependentReview: boolOr(args.IndependentReview, false), ReviewerID: taskReviewerArg(args)})
+		nb, nerr := parseNotBeforeRaw(args.NotBefore, s.loc)
+		if nerr != nil {
+			return nerr
+		}
+		t, err = s.createTaskTx(tx, after, a, ws, newTask{taskDependencies: args.taskDependencies, Title: title, Note: note, Summary: summary, Status: "todo", Assignee: &hid, SourceGroupID: ws, origin: origin, SourceSeq: seq, Risk: strings.TrimSpace(args.Risk), Goal: taskGoalArg(args), IndependentReview: boolOr(args.IndependentReview, false), ReviewerID: taskReviewerArg(args), NotBefore: nb, ParentTaskID: strings.TrimSpace(args.ParentTaskID)})
 		return err
 	}
 	res, err := s.postMessage(a, nil, ws, req)

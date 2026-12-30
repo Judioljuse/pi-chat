@@ -18,12 +18,13 @@ import (
 )
 
 type pendingWake struct {
-	agentID, groupID     string
-	reason               string
-	seq, hop, commandSeq int64
-	commander            bool
-	due                  time.Time
-	timer                *time.Timer
+	agentID, groupID           string
+	reason                     string
+	seq, hop, commandSeq       int64
+	commander                  bool
+	dispatchTaskID, dispatchRole string
+	due                        time.Time
+	timer                      *time.Timer
 }
 
 // waker coalesces wakes per (agent, group) and delivers them.
@@ -177,11 +178,66 @@ func (w *waker) scheduleIn(agentID, gid, reason string, seq, hop int64, commande
 	})
 }
 
+func (w *waker) scheduleTaskDispatch(agentID, gid, taskID, role string, seq int64, commander bool) {
+	key := agentID + "|" + gid
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.stopped {
+		return
+	}
+	delay := w.s.WakeDelay
+	due := time.Now().Add(delay)
+	if p := w.pending[key]; p != nil {
+		p.seq = max(p.seq, seq)
+		if commander {
+			p.commandSeq = seq
+		}
+		p.commander = p.commander || commander
+		if p.dispatchTaskID == "" {
+			p.dispatchTaskID, p.dispatchRole = taskID, role
+		}
+		if p.reason == "" {
+			p.reason = "task_dispatch"
+		}
+		if due.Before(p.due) && p.timer.Stop() {
+			p.due = due
+			p.timer.Reset(delay)
+		}
+		return
+	}
+	p := &pendingWake{
+		agentID: agentID, groupID: gid, reason: "task_dispatch", seq: seq,
+		commander: commander, dispatchTaskID: taskID, dispatchRole: role, due: due,
+	}
+	if commander || role == "reviewer" {
+		p.commandSeq = seq
+	}
+	w.pending[key] = p
+	p.timer = time.AfterFunc(delay, func() {
+		w.mu.Lock()
+		delete(w.pending, key)
+		w.mu.Unlock()
+		w.fire(p)
+	})
+}
+
+func (w *waker) hasPending(agentID string) bool {
+	prefix := agentID + "|"
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for k := range w.pending {
+		if len(k) >= len(prefix) && k[:len(prefix)] == prefix {
+			return true
+		}
+	}
+	return false
+}
+
 func (w *waker) fire(p *pendingWake) {
 	s := w.s
 	id := store.NewID("w_")
-	if _, err := s.db.W.Exec(`INSERT INTO wakes(id,agent_id,group_id,cause_hop,commander,created_at,command_seq) VALUES(?,?,?,?,?,?,?)`,
-		id, p.agentID, p.groupID, p.hop, b2i(p.commander), now(), p.commandSeq); err != nil {
+	if _, err := s.db.W.Exec(`INSERT INTO wakes(id,agent_id,group_id,cause_hop,commander,created_at,command_seq,dispatch_task_id,dispatch_role) VALUES(?,?,?,?,?,?,?,?,?)`,
+		id, p.agentID, p.groupID, p.hop, b2i(p.commander), now(), p.commandSeq, p.dispatchTaskID, p.dispatchRole); err != nil {
 		s.log.Error("insert wake", "err", err)
 		return
 	}

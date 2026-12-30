@@ -133,9 +133,13 @@ function Rows({
   const { scrollRef, stopScroll } = useStickToBottomContext()
   const reduce = useReducedMotion()
   const msgs = useMemo(() => {
-    if (!history?.seqs.length) return chat.msgs
-    const live = new Map(chat.msgs.map(m => [m.seq, m]))
-    return history.seqs.map(seq => live.get(seq) ?? chat.quotes[seq]).filter((m): m is Message => !!m)
+    const base = !history?.seqs.length
+      ? chat.msgs
+      : history.seqs.map(seq => {
+          const live = chat.msgs.find(m => m.seq === seq)
+          return live ?? chat.quotes[seq]
+        }).filter((m): m is Message => !!m)
+    return base.filter((m) => !m.meta?.silent)
   }, [chat.msgs, chat.quotes, history])
   const work = useMessageWork(gid, msgs)
   const myRead = info.members.find(m => m.id === meId)?.lastReadSeq ?? 0

@@ -175,7 +175,7 @@ func (t *taskRow) historyHint() string {
 			placeholder.MatchString(t.Progress) || placeholder.MatchString(lastTaskNote(t.Note))) {
 		return "closedRecord"
 	}
-	if t.Status == "done" || t.SwarmID != "" || t.FreezeReason != "" || t.DecisionState == "open" {
+	if t.Status == "done" || t.Status == "cancelled" || t.SwarmID != "" || t.FreezeReason != "" || t.DecisionState == "open" {
 		return ""
 	}
 	if t.DeliverySeq > 0 && t.IndependentReview && t.ReviewedBy == "" {

@@ -57,12 +57,12 @@ func dependencyPatch(raw map[string]json.RawMessage, tool bool) ([]string, error
 
 // A predecessor can be newer than the edited task. Walk upstream in the
 // writer transaction; UNION visits shared ancestors just once, even at joins.
-func validateDependencyEdit(tx *sql.Tx, t *taskRow, ids []string) error {
+func validateDependencyEdit(tx *sql.Tx, a *actor, t *taskRow, ids []string) error {
 	if t.ReviewOf != "" || t.ReworkOf != "" {
 		return badRequest("不能修改审核或返工任务的前置依赖")
 	}
 	d := taskDependencies{DependsOn: ids}
-	if err := d.resolve(tx, t.GroupID); err != nil {
+	if err := d.resolveFor(tx, a, t.GroupID); err != nil {
 		return err
 	}
 	var cycle bool
@@ -70,8 +70,8 @@ func validateDependencyEdit(tx *sql.Tx, t *taskRow, ids []string) error {
 		SELECT value FROM json_each(?)
 		UNION
 		SELECT edge.value FROM upstream u JOIN live_tasks parent ON parent.id=u.id
-		JOIN json_each(parent.depends_on) edge WHERE parent.group_id=?
-	) SELECT EXISTS(SELECT 1 FROM upstream WHERE id=?)`, mustJSON(ids), t.GroupID, t.ID).Scan(&cycle)
+		JOIN json_each(parent.depends_on) edge
+	) SELECT EXISTS(SELECT 1 FROM upstream WHERE id=?)`, mustJSON(ids), t.ID).Scan(&cycle)
 	if err != nil {
 		return err
 	}
@@ -95,8 +95,21 @@ func dependencyReceipt(t obj) string {
 	return text
 }
 
-// New cards only reference existing tasks. Edits additionally check reachability.
+// groupOwnerID returns the owning human of a group (either owner_id or the owner of work_of).
+func groupOwnerID(q querier, gid string) string {
+	var owner string
+	q.QueryRow(`SELECT COALESCE(NULLIF(g.owner_id,''), (SELECT p.owner_id FROM principals p WHERE p.id=g.work_of), '') FROM groups g WHERE g.id=?`, gid).Scan(&owner)
+	return owner
+}
+
+// resolve validates same-group dependencies (legacy helper used by Swarm/tests).
 func (d *taskDependencies) resolve(tx *sql.Tx, gid string) error {
+	return d.resolveFor(tx, nil, gid)
+}
+
+// resolveFor allows same-group dependencies unconditionally, and cross-group dependencies
+// when both groups share the same owner_id and the actor is a member of both groups.
+func (d *taskDependencies) resolveFor(tx *sql.Tx, a *actor, gid string) error {
 	if d.DependsOn == nil {
 		return badRequest("必须提供 dependsOn；无前置任务请传 []")
 	}
@@ -156,12 +169,49 @@ func (d *taskDependencies) resolve(tx *sql.Tx, gid string) error {
 		return badRequest("前置任务最多 %d 个", maxTaskDependencies)
 	}
 	if len(ids) != 0 {
-		var n int
-		if err := tx.QueryRow(`SELECT count(*) FROM live_tasks WHERE group_id=? AND id IN (SELECT value FROM json_each(?))`, gid, mustJSON(ids)).Scan(&n); err != nil {
+		rows, err := tx.Query(`SELECT id, group_id FROM live_tasks WHERE id IN (SELECT value FROM json_each(?))`, mustJSON(ids))
+		if err != nil {
 			return err
 		}
-		if n != len(ids) {
+		found := map[string]string{}
+		for rows.Next() {
+			var id, depGid string
+			if err := rows.Scan(&id, &depGid); err != nil {
+				rows.Close()
+				return err
+			}
+			found[id] = depGid
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		if len(found) != len(ids) {
 			return badRequest("前置任务必须是本群已有任务")
+		}
+		var myOwner, myWorkOf string
+		for _, depGid := range found {
+			if depGid == gid {
+				continue
+			}
+			if a == nil {
+				return badRequest("前置任务必须是本群已有任务")
+			}
+			if myOwner == "" {
+				myOwner = groupOwnerID(tx, gid)
+				tx.QueryRow(`SELECT COALESCE(work_of,'') FROM groups WHERE id=?`, gid).Scan(&myWorkOf)
+			}
+			var depWorkOf string
+			tx.QueryRow(`SELECT COALESCE(work_of,'') FROM groups WHERE id=?`, depGid).Scan(&depWorkOf)
+			if myWorkOf == "" || depWorkOf == "" {
+				return badRequest("前置任务必须是本群已有任务")
+			}
+			depOwner := groupOwnerID(tx, depGid)
+			var member bool
+			tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM members WHERE group_id=? AND principal_id=?)`, depGid, a.ID).Scan(&member)
+			if myOwner == "" || myOwner != depOwner || !member {
+				return badRequest("跨群前置任务必须属于同一 owner 的组织且你在两个群都有成员资格")
+			}
 		}
 	}
 	d.DependsOn = ids

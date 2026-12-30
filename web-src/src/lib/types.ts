@@ -92,6 +92,8 @@ export interface GroupSummary {
   peer?: { id: string; displayName: string; kind: 'human' | 'agent'; platform?: Platform | null }
   /** A bot's private workspace (v0.7.0): the bot's id. */
   workOf?: string | null
+  workOfDeleted?: boolean
+  openTasks?: number
 }
 
 export interface Author {
@@ -172,7 +174,7 @@ export interface Message {
   new?: boolean
   via?: Via | null
   /** Server-written details of a structured system message (v0.4.0). */
-  meta?: { headline?:string; action?:string; type?: 'clarification' | 'alarm' | 'job' | 'forward' | 'notice' | 'progress' | 'visual' | 'swarm' | 'swarm_link'; swarmId?: string; ownerId?: string; sourceSeq?: number; agentId?: string; status?: string; fromGroupId?: string; fromGroupName?: string; items?: ForwardItem[]; visuals?: MessageVisual[] } | null
+  meta?: { silent?: boolean; headline?:string; action?:string; type?: 'clarification' | 'alarm' | 'job' | 'forward' | 'notice' | 'progress' | 'visual' | 'swarm' | 'swarm_link' | 'task_dispatch' | 'task_escalation'; swarmId?: string; ownerId?: string; sourceSeq?: number; agentId?: string; status?: string; fromGroupId?: string; fromGroupName?: string; items?: ForwardItem[]; visuals?: MessageVisual[] } | null
   /** Who this message's reply woke (a human, or an agent asked a question). */
   replyWakes?: string[]
   /** The decision this message asks (v0.4.0). */
@@ -192,6 +194,7 @@ export interface Decision {
   answerOption?: number
   taskId?: string
   taskApproval?: 'pending' | 'approved' | 'declined' | 'comment'
+  approvalKind?: '' | 'authorize' | 'closeout'
   id: string
   groupId: string
   groupName: string

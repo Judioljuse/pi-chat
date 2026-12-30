@@ -1,7 +1,7 @@
 /** Group tasks (v0.3.2): types and pure helpers shared by the chat task panel and the #/tasks board. */
 import { locale, tk } from './t.ts'
 
-export type TaskStatus = 'todo' | 'doing' | 'blocked' | 'done'
+export type TaskStatus = 'todo' | 'doing' | 'blocked' | 'done' | 'cancelled'
 
 export interface TaskPerson {
   id: string
@@ -89,22 +89,39 @@ export interface Task {
   /** Review/rework links accepted by the task API; the server merges their upstream into dependsOn. */
   reviewOf?: string
   reworkOf?: string
+  /** v1.22 active work queue & safety governance fields */
+  notBefore?: number
+  authorizedBy?: string
+  parentTaskId?: string
+  lastActiveAt?: number
+  blockerKind?: '' | 'decision' | 'upstream' | 'retry'
+  cancelReason?: string
+  supersededBy?: string
+  dispatchState?: 'active' | 'legacy_paused' | 'escalated'
+  dispatchAttempts?: number
+  hasRunningJob?: boolean
 }
 
 /** Translation keys: show with t(). */
 export const RISK_LABEL = { low: tk('低风险'), medium: tk('中风险'), high: tk('高风险') } as const
 
-export const TASK_STATUSES: TaskStatus[] = ['doing', 'blocked', 'todo', 'done']
+export const TASK_STATUSES: TaskStatus[] = ['doing', 'blocked', 'todo', 'done', 'cancelled']
 /** Translation keys: show with t(). */
-export const STATUS_LABEL: Record<TaskStatus, string> = { todo: tk('待办'), doing: tk('进行中'), blocked: tk('受阻'), done: tk('已完成') }
+export const STATUS_LABEL: Record<TaskStatus, string> = {
+  todo: tk('待办'),
+  doing: tk('进行中'),
+  blocked: tk('受阻'),
+  done: tk('已完成'),
+  cancelled: tk('已取消'),
+}
 export const TITLE_MAX = 200
 export const NOTE_MAX = 4000
 /** Server cap after merging reviewOf/reworkOf upstream into dependsOn. */
 export const MAX_TASK_DEPENDENCIES = 32
 
-const STATUS_RANK: Record<TaskStatus, number> = { doing: 0, blocked: 1, todo: 2, done: 3 }
+const STATUS_RANK: Record<TaskStatus, number> = { doing: 0, blocked: 1, todo: 2, done: 3, cancelled: 4 }
 
-export const isOpen = (t: Pick<Task, 'status'>) => t.status !== 'done'
+export const isOpen = (t: Pick<Task, 'status'>) => t.status !== 'done' && t.status !== 'cancelled'
 
 function person(raw: unknown): TaskPerson | null {
   if (!raw || typeof raw !== 'object') return null
@@ -208,6 +225,20 @@ export function normalizeTask(raw: unknown): Task | null {
     ...(Array.isArray(r.dependsOn) ? { dependsOn: dependsOn(r.dependsOn)! } : {}),
     ...(str(r.reviewOf) ? { reviewOf: str(r.reviewOf) } : {}),
     ...(str(r.reworkOf) ? { reworkOf: str(r.reworkOf) } : {}),
+    ...(num(r.notBefore) > 0 ? { notBefore: num(r.notBefore) } : {}),
+    ...(str(r.authorizedBy) ? { authorizedBy: str(r.authorizedBy) } : {}),
+    ...(str(r.parentTaskId) ? { parentTaskId: str(r.parentTaskId) } : {}),
+    ...(num(r.lastActiveAt) > 0 ? { lastActiveAt: num(r.lastActiveAt) } : {}),
+    ...(r.blockerKind === 'decision' || r.blockerKind === 'upstream' || r.blockerKind === 'retry'
+      ? { blockerKind: r.blockerKind }
+      : {}),
+    ...(str(r.cancelReason) ? { cancelReason: str(r.cancelReason) } : {}),
+    ...(str(r.supersededBy) ? { supersededBy: str(r.supersededBy) } : {}),
+    ...(r.dispatchState === 'active' || r.dispatchState === 'legacy_paused' || r.dispatchState === 'escalated'
+      ? { dispatchState: r.dispatchState }
+      : {}),
+    ...(num(r.dispatchAttempts) > 0 ? { dispatchAttempts: num(r.dispatchAttempts) } : {}),
+    ...(r.hasRunningJob === true ? { hasRunningJob: true } : {}),
   }
 }
 
@@ -218,15 +249,16 @@ export function normalizeTasks(list: unknown): Task[] {
 
 /** Keep quiet history below actionable work, including in a blocked-only list. */
 export function sortTasks(list: Task[], now = Date.now()): Task[] {
+  const actAt = (task: Task) => task.lastActiveAt || task.updatedAt
   const rank = (task: Task) => {
-    if (task.status === 'done') return 3
-    if (task.freezeReason || task.swarmId) return 0
-    if (quietHistory(task.historyHint)) return 2
-    return (task.nextCheckAt || 0) <= now && idleForWeek(task.updatedAt, now) ? 1 : 0
+    if (task.status === 'done' || task.status === 'cancelled') return 3
+    if (task.freezeReason || task.swarmId || task.hasRunningJob || task.dispatchState === 'escalated') return 0
+    if (quietHistory(task.historyHint) || task.dispatchState === 'legacy_paused') return 2
+    return (task.nextCheckAt || 0) <= now && (task.notBefore || 0) <= now && idleForWeek(actAt(task), now) ? 1 : 0
   }
   return [...list].sort(
     (a, b) =>
-      rank(a) - rank(b) || STATUS_RANK[a.status] - STATUS_RANK[b.status] || b.updatedAt - a.updatedAt || a.id.localeCompare(b.id),
+      rank(a) - rank(b) || STATUS_RANK[a.status] - STATUS_RANK[b.status] || actAt(b) - actAt(a) || a.id.localeCompare(b.id),
   )
 }
 

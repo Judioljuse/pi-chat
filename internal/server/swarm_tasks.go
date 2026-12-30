@@ -31,8 +31,8 @@ func swarmTask(q querier, id string) (*swarmRun, *swarmStep, error) {
 // Called inside updateTask, including the REST, CLI and MCP paths. An old
 // issued task stays in history but may never supply a replacement's result.
 func (s *Server) guardSwarm(tx *sql.Tx, r *swarmRun, v *swarmStep, a *actor, t *taskRow, p taskPatch) error {
-	if p.CheckMinutes != nil && (r == nil || p.Progress == nil || strings.TrimSpace(*p.Progress) == "" || *p.CheckMinutes < 1 || *p.CheckMinutes > 1440) {
-		return badRequest("仅协作步骤可在进度中指定 1 到 1440 分钟后的检查")
+	if p.CheckMinutes != nil && (p.Progress == nil && r != nil || (r != nil && strings.TrimSpace(*p.Progress) == "") || *p.CheckMinutes < 1 || *p.CheckMinutes > 1440) {
+		return badRequest("checkMinutes 必须是 1 到 1440 之间的分钟数")
 	}
 	if r == nil {
 		return nil

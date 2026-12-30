@@ -56,7 +56,7 @@ import { t, tp } from '@/lib/t'
 // close timing: solid links are written dependencies, dashed links are inferred.
 
 const HEALTH_DOT: Record<Health, string> = { ok: 'bg-success', risk: 'bg-warning', blocked: 'bg-destructive' }
-const STATUS_DOT: Record<TaskStatus, string> = { doing: 'bg-brand', blocked: 'bg-warning', todo: 'bg-muted-foreground/50', done: 'bg-success' }
+const STATUS_DOT: Record<TaskStatus, string> = { doing: 'bg-brand', blocked: 'bg-warning', todo: 'bg-muted-foreground/50', done: 'bg-success', cancelled: 'bg-muted-foreground/40' }
 
 const hhmm = (ms: number) => new Date(ms).toTimeString().slice(0, 5)
 /** The one-line summary: at most 40 characters; the full text stays in the tooltip. */

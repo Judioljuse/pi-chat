@@ -389,3 +389,98 @@ INSERT INTO task_tidy_items(job_id,pos,task_id,digest,state) VALUES('j1',1,'t1',
 		t.Fatalf("trigger failed to clear item lease: state=%q lease=%q exp=%d err=%v", state, lease, exp, err)
 	}
 }
+
+func TestMigration61PreservesForeignKeyChildren(t *testing.T) {
+	db, err := sql.Open("sqlite", dsn(filepath.Join(t.TempDir(), "pichat.db")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	for _, migration := range migrations[:60] {
+		if _, err = db.Exec(migration); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, err = db.Exec(`
+PRAGMA user_version=60;
+INSERT INTO principals(id,kind,name,display_name,created_at) VALUES('u','human','me','Me',1);
+INSERT INTO principals(id,kind,name,display_name,owner_id,created_at) VALUES('a','agent','bot','Bot','u',1);
+INSERT INTO groups(id,kind,name,owner_id,created_at) VALUES('g','group','test','u',1);
+INSERT INTO members(group_id,principal_id,nick,role,joined_at) VALUES('g','u','Me','owner',1),('g','a','Bot','member',1);
+INSERT INTO messages(group_id,seq,kind,author_id,body,created_at) VALUES('g',1,'text','u','origin',10);
+INSERT INTO tasks(id,group_id,title,status,assignee_id,created_by,created_at,updated_by,updated_at,done_at) VALUES
+ ('t_open','g','open card','blocked','a','u',10,'u',900,NULL),
+ ('t_trash','g','trashed card','todo','a','u',10,'u',20,NULL),
+ ('t_done','g','done card','done','a','u',10,'u',50,50);
+INSERT INTO task_events(task_id,group_id,at,actor_id,kind,status,assignee_id,title,detail) VALUES
+ ('t_open','g',10,'u','created','todo','a','open card',''),
+ ('t_open','g',25,'u','status','blocked','a','open card','waiting'),
+ ('t_open','g',900,'u','note','blocked','a','open card','inventory check');
+INSERT INTO alarms(id,agent_id,group_id,task_id,fire_at,commander,created_at) VALUES('al1','a','g','t_open',99999,1,10);
+INSERT INTO task_origins(task_id,group_id,seq) VALUES('t_open','g',1);
+INSERT INTO swarm_runs(id,group_id,lead_id,origin,source_seq,state,revision,plan,created_at,updated_at) VALUES('sw1','g','a','g',1,'running',1,'{}',10,10);
+INSERT INTO swarm_links(task_id,run_id,step) VALUES('t_open','sw1','s1');
+INSERT INTO swarm_helpers(id,run_id,task_id,agent_id,step,version,name,brief,workspace,state,created_at,updated_at) VALUES('sh1','sw1','t_open','a','s1',1,'h1','b','ws','done',10,10);
+INSERT INTO task_trash(task_id,actor,batch,label,removed_at) VALUES('t_trash','u','b1','old',30);
+INSERT INTO task_readings(user_id,task_id,digest,content,job_id) VALUES('u','t_open','d1','{}','j1');
+INSERT INTO jobs(id,agent_id,group_id,label,commander,secret_hash,timeout_min,status,started_at) VALUES('j1','a','g','bg',1,X'01',60,'running',10);
+INSERT INTO decisions(id,group_id,seq,agent_id,ask_to,question,options,status,created_at,task_id,task_approval) VALUES('d1','g',1,'a','u','approve?','["yes","no"]','open',10,'t_open','pending');
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = migrate(db); err != nil {
+		t.Fatal(err)
+	}
+	for tbl, want := range map[string]int{
+		"tasks": 3, "alarms": 1, "task_origins": 1, "swarm_links": 1,
+		"swarm_helpers": 1, "task_trash": 1, "task_readings": 1, "jobs": 1,
+	} {
+		var got int
+		if err := db.QueryRow("SELECT count(*) FROM " + tbl).Scan(&got); err != nil || got != want {
+			t.Errorf("%s count: got %d, want %d (err=%v)", tbl, got, want, err)
+		}
+	}
+	var liveCount int
+	if err := db.QueryRow("SELECT count(*) FROM live_tasks").Scan(&liveCount); err != nil || liveCount != 2 {
+		t.Errorf("live_tasks count (trashed must stay hidden): got %d, want 2 (err=%v)", liveCount, err)
+	}
+	var state, authBy string
+	var lastActive int64
+	if err := db.QueryRow("SELECT dispatch_state,authorized_by,last_active_at FROM tasks WHERE id='t_open'").Scan(&state, &authBy, &lastActive); err != nil {
+		t.Fatal(err)
+	}
+	if state != "legacy_paused" || authBy != "u" || lastActive != 25 {
+		t.Errorf("t_open backfill: state=%q authBy=%q lastActive=%d (want legacy_paused, u, 25)", state, authBy, lastActive)
+	}
+	var doneState string
+	if err := db.QueryRow("SELECT dispatch_state FROM tasks WHERE id='t_done'").Scan(&doneState); err != nil || doneState != "active" {
+		t.Errorf("t_done dispatch_state=%q want active (err=%v)", doneState, err)
+	}
+	var approvalKind string
+	if err := db.QueryRow("SELECT approval_kind FROM decisions WHERE id='d1'").Scan(&approvalKind); err != nil || approvalKind != "closeout" {
+		t.Errorf("d1 approval_kind=%q want closeout (err=%v)", approvalKind, err)
+	}
+	if _, err := db.Exec(`INSERT INTO tasks(id,group_id,title,status,created_by,created_at,updated_by,updated_at) VALUES('t_cancel','g','dropped','cancelled','u',100,'u',100)`); err != nil {
+		t.Fatalf("cancelled status rejected: %v", err)
+	}
+	var newState string
+	if err := db.QueryRow("SELECT dispatch_state FROM tasks WHERE id='t_cancel'").Scan(&newState); err != nil || newState != "active" {
+		t.Errorf("new task default dispatch_state=%q want active (err=%v)", newState, err)
+	}
+	// Verify authorize decisions survive delivery_seq update while closeout decisions are cleared.
+	if _, err := db.Exec(`INSERT INTO decisions(id,group_id,seq,agent_id,ask_to,question,options,status,created_at,task_id,task_approval,approval_kind) VALUES('d_auth','g',1,'a','u','release?','["yes","no"]','answered',10,'t_open','approved','authorize')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE tasks SET delivery_seq=1 WHERE id='t_open'`); err != nil {
+		t.Fatal(err)
+	}
+	var closeoutSt, authSt sql.NullString
+	if err := db.QueryRow(`SELECT task_approval FROM decisions WHERE id='d1'`).Scan(&closeoutSt); err != nil || closeoutSt.Valid {
+		t.Errorf("closeout approval should be cleared on delivery_seq change, got %v (err=%v)", closeoutSt, err)
+	}
+	if err := db.QueryRow(`SELECT task_approval FROM decisions WHERE id='d_auth'`).Scan(&authSt); err != nil || !authSt.Valid || authSt.String != "approved" {
+		t.Errorf("authorize approval must survive delivery_seq change, got %v (err=%v)", authSt, err)
+	}
+}
