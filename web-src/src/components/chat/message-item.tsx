@@ -483,7 +483,7 @@ const MessageRow = memo(function MessageRow({
           aria-label={t('选择这条消息')}
           className={cn(
             'absolute top-1/2 left-1 grid size-5 -translate-y-1/2 place-items-center rounded-full border',
-            selected ? 'border-brand bg-brand text-white' : 'border-border bg-card',
+            selected ? 'border-brand bg-brand text-primary-foreground' : 'border-border bg-card',
           )}
         >
           {selected && <Check className="size-3" />}

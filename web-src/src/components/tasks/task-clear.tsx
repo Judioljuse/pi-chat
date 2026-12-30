@@ -75,7 +75,7 @@ function Confirmation({ target, onClose }: { target: Target; onClose: () => void
         if (!open && !busy) onClose()
       }}
     >
-      <DialogContent className="flex max-h-[88dvh] min-w-0 flex-col sm:max-w-lg" onOpenAutoFocus={(e) => e.preventDefault()}>
+      <DialogContent className="flex max-h-[88dvh] min-w-0 flex-col sm:max-w-lg">
         <DialogHeader className="pr-7 [overflow-wrap:anywhere]">
           <DialogTitle>{line ? t('清除主线「{line}」', { line }) : t('清除这个任务？')}</DialogTitle>
           <DialogDescription>
