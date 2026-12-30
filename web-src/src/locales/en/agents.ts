@@ -364,14 +364,14 @@ export const agents: Record<string, string> = {
   'webhook 密钥只显示这一次，请现在复制保存。': 'The webhook secret is shown only once; copy and save it now.',
   '<本地名>': '<local name>',
   '重置「{name}」的会话？': 'Reset the session of "{name}"?',
-  '下次被唤醒时，listener 会开一个全新的主会话，agent 会丢失之前的全部上下文（对话记忆、读过的文件、做到一半的计划）。旧会话的记录还在本机，但不再被使用。':
-    'On the next wake the listener starts a brand-new main session and the agent loses all earlier context (conversation, files it read, half-done plans). The old session stays on the machine but is no longer used.',
+  '新版 Listener 会停止续用主会话、各群和任务的旧会话。旧会话记录仍在本机，任务和已保存的记忆都会保留。':
+    'The updated Listener stops resuming old main, group and task sessions. Local transcripts, tasks and saved memories are kept.',
   '重置会话': 'Reset session',
   'listener 不在线，没有重置。等它上线后再点一次': 'The listener is offline, so nothing was reset. Try again once it is online',
   '已通知 listener，下次运行会用新会话': 'Listener notified; the next run uses a new session',
   '运行状态': 'Runtime',
-  'listener 对这个 agent 只用一个主会话：所有群、私聊和档位共用同一段上下文。在终端里 attach 时，后台唤醒会排队，退出后再处理。':
-    'The listener uses one main session for this agent: all groups, DMs and tiers share the same context. While a terminal is attached, background wakes queue and run after it exits.',
+  '新版 Listener 把主会话留给你和这个 Agent 的私聊。群聊、任务执行和独立审核分开续聊。终端接管期间收到的消息会排队。':
+    'The updated Listener keeps the main session for your private chat. Groups, task work and independent reviews resume separately. Incoming messages queue while a terminal is attached.',
   '知道了，清除提示': 'Got it, clear the notice',
   '知道了': 'Got it',
   '主机': 'Host',

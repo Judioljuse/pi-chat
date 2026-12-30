@@ -111,6 +111,9 @@ await runViews(async ({ page, base, gid, api, messages, desktop, screenshot }) =
       .getByText(/受阻不足 1 分钟/)
       .first()
       .waitFor()
+    // Routine monitoring belongs to folded history rather than the blocked queue.
+    assert.equal(await text('例行值守').count(), 0)
+    await page.getByRole('button', { name: /更早历史/ }).click()
     await text('例行值守').first().waitFor()
     await page
       .getByText(/等财务补齐/)

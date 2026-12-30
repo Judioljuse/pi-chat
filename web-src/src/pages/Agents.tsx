@@ -1349,7 +1349,7 @@ function Runtime({ a, state }: { a: Agent; state: ReturnType<typeof agentStateOf
     const yes = await ask({
       title: t('重置「{name}」的会话？', { name: a.displayName }),
       description: t(
-        '下次被唤醒时，listener 会开一个全新的主会话，agent 会丢失之前的全部上下文（对话记忆、读过的文件、做到一半的计划）。旧会话的记录还在本机，但不再被使用。',
+        '新版 Listener 会停止续用主会话、各群和任务的旧会话。旧会话记录仍在本机，任务和已保存的记忆都会保留。',
       ),
       confirmText: t('重置会话'),
       destructive: true,
@@ -1378,7 +1378,7 @@ function Runtime({ a, state }: { a: Agent; state: ReturnType<typeof agentStateOf
   return (
     <Row
       label={t('运行状态')}
-      hint={t('listener 对这个 agent 只用一个主会话：所有群、私聊和档位共用同一段上下文。在终端里 attach 时，后台唤醒会排队，退出后再处理。')}
+      hint={t('新版 Listener 把主会话留给你和这个 Agent 的私聊。群聊、任务执行和独立审核分开续聊。终端接管期间收到的消息会排队。')}
     >
       {notice && (
         <Alert key={`${notice}-${rt?.noticeAt ?? ''}`} variant="warning" className="p-3">
