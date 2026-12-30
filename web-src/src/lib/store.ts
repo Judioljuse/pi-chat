@@ -114,6 +114,7 @@ export function resetState() {
   taskLoads.clear()
   taskRefresh?.()
   refreshOrigins?.()
+  refreshHeader?.()
   resetApiSession()
   setState(initial())
 }
@@ -721,6 +722,17 @@ function refreshTaskOrigins() {
   })
 }
 
+// Until the panel has loaded, an event alone cannot tell whether this task
+// was already open. Coalesce bursts and refresh only the visible group.
+let refreshHeader: (() => void) | undefined
+function refreshTaskCount(gid: string) {
+  if (state.route.name !== 'chat' || state.route.gid !== gid || state.tasks[gid]) return
+  refreshHeader?.()
+  refreshHeader = deferPageRead(150, () => { refreshHeader = undefined }, () => {
+    if (state.route.name === 'chat' && state.route.gid === gid && !state.tasks[gid]) loadInfo(gid).catch(() => {})
+  })
+}
+
 /** SSE 'task' {groupId, task}; a delete carries `deleted: true` (or only a taskId). */
 export function applyTaskEvent(e: { refresh?: boolean; groupId?: string; task?: unknown; taskId?: string; id?: string; deleted?: boolean }) {
   const t = normalizeTask(e.task)
@@ -728,6 +740,7 @@ export function applyTaskEvent(e: { refresh?: boolean; groupId?: string; task?: 
   const id = t?.id || e.taskId || e.id || ''
   if (!gid || !id || outsideGroups(gid)) return
   const deleted = !!e.deleted || !t || (e.task as { deleted?: boolean } | undefined)?.deleted === true
+  refreshTaskCount(gid)
   // A change to a different task can invalidate a private comparison.
   if ((e.refresh && !deleted) || state.tasks[gid]?.some((x) => x.reading?.related)) refreshTaskOrigins()
   const next = deleted ? null : { ...t!, groupId: gid }

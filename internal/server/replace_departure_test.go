@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"strings"
 	"testing"
 )
@@ -42,7 +43,7 @@ func TestReplaceKeepsPreviousBossWork(t *testing.T) {
 				query = `SELECT COUNT(*) FROM group_hooks WHERE group_id=?1`
 			}
 			a.ok("POST", "/org/replace", obj{"from": old.id, "to": next.id})
-			e.s.sweepEmptyWorkspaces()
+			e.s.sweepEmptyWorkspaces(context.Background())
 			if wsOf(t, a, boss.id) != ws || !memberOfGID(a, ws, boss.id) || memberOfGID(a, ws, next.id) || e.s.bossOf(next.id) != "" {
 				t.Fatal("previous workspace or reporting line changed incorrectly")
 			}

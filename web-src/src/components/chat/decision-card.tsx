@@ -344,7 +344,7 @@ export function DecisionCard({ d, canAnswer, source, original }: DecisionCardPro
             ) : <p>{t('等 {name} 解释，尚未做决定。', {name: d.agent.name})}</p>}
           </section>
         )}
-        {mayAnswer && dialog}
+        {(mayAnswer || canDrop) && dialog}
         {mayAnswer && asking && (
           <div className="space-y-1">
             <p className="text-xs text-muted-foreground">{t('追问会发到原对话，所有成员可见。只请对方解释，不批准或执行。')}</p>

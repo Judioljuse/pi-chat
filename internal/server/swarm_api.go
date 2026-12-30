@@ -1,6 +1,8 @@
 package server
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
 	"slices"
 )
@@ -22,7 +24,7 @@ func (s *Server) postSwarm(c *ctx) (any, error) {
 }
 
 func (s *Server) swarmIndex(a *actor) (obj, error) {
-	tx, err := s.db.R.Begin()
+	tx, err := s.db.R.BeginTx(context.Background(), &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, err
 	}
@@ -108,7 +110,7 @@ func (s *Server) swarmIndex(a *actor) (obj, error) {
 }
 
 func (s *Server) swarmViewChannel(a *actor, id string, before int64, channel string) (obj, error) {
-	tx, err := s.db.R.Begin()
+	tx, err := s.db.R.BeginTx(context.Background(), &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, err
 	}

@@ -603,7 +603,7 @@ export function TaskTidy({ openTrash }: { openTrash: () => void }) {
     await act('cancel')
   }
   const label = running
-    ? t('整理 {done}/{total}', { done: job.ready, total: job.total })
+    ? t('整理 {done}/{total}', { done: job.ready + job.skipped, total: job.total })
     : job?.state === 'paused'
       ? t('整理已暂停')
       : reviewing

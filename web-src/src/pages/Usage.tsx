@@ -5,7 +5,7 @@ import { Segmented } from '@/components/pichat/segmented'
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { getAndKeep, lastGet } from '@/lib/api'
-import { fail, useStore } from '@/lib/store'
+import { useStore } from '@/lib/store'
 import { getLang, t, tp } from '@/lib/t'
 
 interface Stat {
@@ -56,9 +56,9 @@ function Tile({ label, value, sub }: { label: string; value: string; sub?: strin
 /** Tokens per day as bars (input + output), with run counts under each day. */
 function DayBars({ days }: { days: Usage['byDay'] }) {
   const max = Math.max(1, ...days.map((d) => d.inputTokens + d.outputTokens))
-  const step = days.length > 10 ? 5 : 1
+  const step = days.length > 10 ? 6 : 1
   return (
-    <div className="flex h-36 gap-1.5" role="img" aria-label={t('每天的 token 用量')}>
+    <div className={`flex h-36 px-3 ${step > 1 ? 'gap-0.5' : 'gap-1.5'}`} role="img" aria-label={t('每天的 token 用量')}>
       {days.map((d, i) => {
         const sum = d.inputTokens + d.outputTokens
         const showLabel = step === 1 || i % step === 0 || i === days.length - 1
@@ -67,7 +67,7 @@ function DayBars({ days }: { days: Usage['byDay'] }) {
             <div className="flex w-full flex-1 items-end">
               <div className="w-full rounded-t-[4px] bg-brand/70" style={{ height: `${Math.max(2, (sum / max) * 100)}%` }} />
             </div>
-            <span className="text-[11px] text-muted-foreground tabular-nums">{showLabel ? d.day.slice(5) : ''}</span>
+            <span className="h-4 shrink-0 text-[11px] whitespace-nowrap text-muted-foreground tabular-nums">{showLabel ? d.day.slice(5) : ''}</span>
           </div>
         )
       })}
@@ -114,21 +114,21 @@ export function Usage() {
   const isAdmin = useStore((s) => !!s.me?.isAdmin)
   const [days, setDays] = useState('7')
   const [scope, setScope] = useState<'mine' | 'all'>('mine')
-  const [u, setU] = useState<Usage | null>(() => lastGet<Usage>(`/usage?days=${days}&scope=${scope}`) ?? null)
-  const [err, setErr] = useState(false)
+  const path = `/usage?days=${days}&scope=${scope}`
+  const [result, setResult] = useState<{ path: string; data: Usage | null }>()
   const [reload, setReload] = useState(0)
+  // Never pair a new range or scope with the previous selection's numbers.
+  const u = result?.path === path ? result.data : lastGet<Usage>(path)
+  const err = u === null
   useEffect(() => {
-    const path = `/usage?days=${days}&scope=${scope}`
-    const kept = lastGet<Usage>(path)
-    if (kept) setU(kept)
-    setErr(false)
-    let alive = true
-    getAndKeep<Usage>(path).then(
-      (data) => { if (alive) setU(data) },
-      (e) => { if (alive) { setErr(true); fail(e) } },
+    const controller = new AbortController()
+    const { signal } = controller
+    getAndKeep<Usage>(path, { signal }).then(
+      (data) => { if (!signal.aborted) setResult({ path, data }) },
+      () => { if (!signal.aborted) setResult({ path, data: null }) },
     )
-    return () => { alive = false }
-  }, [days, scope, reload])
+    return () => controller.abort()
+  }, [path, reload])
   const tot = u?.total
   const daysFilled = useMemo(() => {
     if (!u) return []
@@ -174,8 +174,8 @@ export function Usage() {
       {!u || !tot ? (
         err ? (
           <div className="flex flex-col items-center gap-2 rounded-card border border-border bg-card p-6 text-center text-sm text-muted-foreground">
-            <p>{t('用量加载失败。')}</p>
-            <Button type="button" size="sm" variant="outline" onClick={() => setReload((n) => n + 1)}>{t('重试')}</Button>
+            <p role="alert">{t('用量加载失败。')}</p>
+            <Button type="button" size="sm" variant="outline" onClick={() => { setResult(undefined); setReload((n) => n + 1) }}>{t('重试')}</Button>
           </div>
         ) : (
           <div className="h-24 animate-pulse rounded-card bg-muted/60" aria-busy="true" />

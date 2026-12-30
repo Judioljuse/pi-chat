@@ -119,11 +119,11 @@ func logWorkstreamProgress(tx *sql.Tx, a *actor, t *taskRow) error {
 // Filter before the cap. Read just IDs and titles until the page fills, not hundreds
 // of unrelated notes, member names and other task details for ordinary issue tags.
 func (s *Server) listWorkstreamTasks(c *ctx, conds []string, args []any) (any, error) {
-	tx, err := s.db.R.BeginTx(c.r.Context(), &sql.TxOptions{ReadOnly: true})
+	tx, release, err := s.beginSnapshot(c.r.Context())
 	if err != nil {
 		return nil, err
 	}
-	defer tx.Rollback()
+	defer release()
 	gids, err := scanStrings(tx.Query(workstreamGroups, c.a.ID))
 	if err != nil {
 		return nil, err
@@ -165,6 +165,12 @@ func (s *Server) listWorkstreamTasks(c *ctx, conds []string, args []any) (any, e
 			return nil, err
 		}
 		res["tasks"] = s.tasksJSON(tx, c.a.ID, ts)
+	}
+	if err := c.r.Context().Err(); err != nil {
+		return nil, err
+	}
+	if err := c.r.Context().Err(); err != nil {
+		return nil, err
 	}
 	if err := s.finishWorkstreamRead(tx, c.a.ID, gids); err != nil {
 		return nil, err
@@ -227,11 +233,11 @@ func (s *Server) finishWorkstreamRead(tx *sql.Tx, viewer string, gids []string) 
 }
 
 func (s *Server) readWorkstream(c *ctx, listWorking func(string) []obj) (any, error) {
-	tx, err := s.db.R.BeginTx(c.r.Context(), &sql.TxOptions{ReadOnly: true})
+	tx, release, err := s.beginSnapshot(c.r.Context())
 	if err != nil {
 		return nil, err
 	}
-	defer tx.Rollback()
+	defer release()
 	gids, err := scanStrings(tx.Query(workstreamGroups, c.a.ID))
 	if err != nil {
 		return nil, err
@@ -345,6 +351,9 @@ func (s *Server) readWorkstream(c *ctx, listWorking func(string) []obj) (any, er
 		}
 		rows.Close()
 		for _, g := range gids {
+			if err := c.r.Context().Err(); err != nil {
+				return nil, err
+			}
 			// workingList also includes helpers from other workspaces.
 			for _, w := range listWorking(g) {
 				w["groupId"] = g
@@ -355,16 +364,39 @@ func (s *Server) readWorkstream(c *ctx, listWorking func(string) []obj) (any, er
 			}
 		}
 	}
+	if err := c.r.Context().Err(); err != nil {
+		return nil, err
+	}
 	people := map[string]obj{}
+	pids := make([]string, 0, len(peopleIDs))
 	for id := range peopleIDs {
-		if id == "" {
-			continue
+		if id != "" {
+			pids = append(pids, id)
 		}
-		var name, kind string
-		if err := tx.QueryRow(`SELECT display_name,kind FROM principals WHERE id=?`, id).Scan(&name, &kind); err != nil && err != sql.ErrNoRows {
+	}
+	if len(pids) > 0 {
+		pr, err := tx.Query(`SELECT id,display_name,kind FROM principals WHERE id IN (SELECT value FROM json_each(?))`, mustJSON(pids))
+		if err != nil {
 			return nil, err
 		}
-		people[id] = obj{"id": id, "name": name, "kind": kind}
+		for pr.Next() {
+			var pid, name, kind string
+			if err := pr.Scan(&pid, &name, &kind); err != nil {
+				pr.Close()
+				return nil, err
+			}
+			people[pid] = obj{"id": pid, "name": name, "kind": kind}
+		}
+		if err := pr.Err(); err != nil {
+			pr.Close()
+			return nil, err
+		}
+		pr.Close()
+		for _, id := range pids {
+			if _, ok := people[id]; !ok {
+				people[id] = obj{"id": id, "name": "", "kind": ""}
+			}
+		}
 	}
 	// Oldest first, with a stable tie-break for rows logged in the same millisecond.
 	sort.SliceStable(evs, func(i, j int) bool {

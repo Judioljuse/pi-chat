@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"testing"
@@ -223,7 +224,7 @@ func TestWorkspaceFollowsRename(t *testing.T) {
 	}
 	// A workspace whose name was left behind (made before v0.9.2) is fixed at start.
 	e.s.db.W.Exec(`UPDATE groups SET name='old 的工作区' WHERE id=?`, ws)
-	e.s.renameWorkspaces()
+	e.s.renameWorkspaces(context.Background())
 	if name() != "CEO 的工作区" {
 		t.Fatalf("after backfill: %s", name())
 	}

@@ -35,7 +35,7 @@ export function ChatHeader({
   workingIds?: Set<string>
 }) {
   const [inviteOpen, setInviteOpen] = useState(false)
-  const openTasks = useStore((s) => openCount(s.tasks[gid]))
+  const openTasks = useStore((s) => (s.tasks[gid] ? openCount(s.tasks[gid]) : (info?.openTasks ?? 0)))
   const isDm = (info?.kind ?? summary?.kind) === 'dm'
   const name = summary?.name || info?.name || (isDm ? t('私聊') : '')
   const sub = isDm ? (summary?.peer?.kind === 'agent' ? t('agent 私聊') : t('私聊')) : info?.topic
@@ -49,7 +49,7 @@ export function ChatHeader({
     }))
 
   return (
-    <header className="flex h-12 shrink-0 items-center gap-2 border-b border-border px-2 min-[900px]:px-4">
+    <header className="flex h-12 shrink-0 items-center gap-2 border-b border-border px-2 max-sm:pointer-coarse:gap-0.5 max-sm:pointer-coarse:px-1 min-[900px]:px-4">
       <Button asChild variant="ghost" size="icon-sm" className="text-muted-foreground pointer-coarse:min-h-11 pointer-coarse:min-w-11 min-[900px]:hidden">
         <a href="#/" aria-label={t('返回')}>
           <ChevronLeft />
@@ -123,12 +123,12 @@ export function ChatHeader({
             <Users />
           </Button>
           {info.kind !== 'dm' && (
-            <Button variant="ghost" size="icon-sm" className="text-muted-foreground" aria-label={t('邀请成员')} title={t('邀请成员')} onClick={() => setInviteOpen(true)}>
+            <Button variant="ghost" size="icon-sm" className="text-muted-foreground pointer-coarse:min-h-11 pointer-coarse:min-w-11" aria-label={t('邀请成员')} title={t('邀请成员')} onClick={() => setInviteOpen(true)}>
               <UserPlus />
             </Button>
           )}
           {info.kind !== 'dm' && (
-            <Button asChild variant="ghost" size="icon-sm" className="text-muted-foreground">
+            <Button asChild variant="ghost" size="icon-sm" className="text-muted-foreground pointer-coarse:min-h-11 pointer-coarse:min-w-11">
               <a href={`#/g/${gid}/settings`} aria-label={t('群设置')} title={t('群设置')}>
                 <Settings />
               </a>
