@@ -347,3 +347,27 @@ test('leaving between login and the recent chats prefetch never starts requests 
   assert.equal(calls.filter(url => url.includes('/groups/')).length, 2)
   assert.equal(getEventListeners(host, 'beforeunload').length, 0)
 })
+
+test('task events refresh the visible chat count without fetching an unopened task panel', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  globalThis.window = new EventTarget()
+  t.after(() => { delete globalThis.window })
+  const calls = []
+  t.mock.method(globalThis, 'fetch', async url => {
+    calls.push(url)
+    return Response.json({ group: { id: gid, members: [], openTasks: 2 } })
+  })
+  setState({ route: { name: 'chat', gid }, info: { [gid]: { id: gid, openTasks: 1 } } })
+  const event = { groupId: gid, task: { id: 't1', groupId: gid, title: 'demo', status: 'doing' } }
+  applyTaskEvent(event)
+  applyTaskEvent(event)
+  t.mock.timers.tick(300)
+  await setImmediate()
+  assert.deepEqual(calls, ['/api/v1/groups/' + gid])
+  assert.equal(getState().info[gid].openTasks, 2)
+  applyTaskEvent({ groupId: gid, taskId: 't1', deleted: true })
+  setState({ route: { name: 'chat', gid: 'g_other' } })
+  t.mock.timers.tick(300)
+  await setImmediate()
+  assert.equal(calls.length, 1)
+})

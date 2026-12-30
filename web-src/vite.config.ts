@@ -87,6 +87,7 @@ export default defineConfig({
       input: demo ? undefined : { index: 'index.html', session: 'src/lib/session.ts' },
       output: { codeSplitting: { groups: [
         { name: 'react-runtime', test: /[\\/]node_modules[\\/](react|react-dom|scheduler)[\\/]/ },
+        { name: 'motion-runtime', test: /[\\/]node_modules[\\/](motion|framer-motion|motion-dom|motion-utils)[\\/]/ },
       ] } },
     },
     emptyOutDir: true,

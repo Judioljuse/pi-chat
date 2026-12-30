@@ -101,3 +101,20 @@ test('a guest with no hint stays logged out without an expiry alert', async t =>
   assert.equal(await session.probeSession(), null)
   assert.equal(expired, 0)
 })
+
+test('an obsolete session recheck cannot sign out another account', async t => {
+  const { session } = await start(t, '1')
+  await session.probeSession()
+  let expired = 0
+  api.setUnauthorizedHandler(() => expired++)
+  t.after(() => api.setUnauthorizedHandler(() => {}))
+  const pending = Promise.withResolvers()
+  const started = Promise.withResolvers()
+  t.mock.method(globalThis, 'fetch', () => { started.resolve(); return pending.promise })
+  const check = session.probeSession()
+  await started.promise
+  api.resetApiSession()
+  pending.resolve(Response.json({ error: { code: 'expired' } }, { status: 401 }))
+  await assert.rejects(check, { name: 'AbortError' })
+  assert.equal(expired, 0)
+})

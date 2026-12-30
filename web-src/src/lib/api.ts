@@ -1,5 +1,6 @@
 import { getLang, t } from './t.ts'
-import { setSessionUnauthorizedHandler } from './session.ts'
+import { advanceSession, checkSession, onUnauthorized, sessionGeneration } from './session-state.ts'
+export { setUnauthorizedHandler } from './session-state.ts'
 
 export class ApiError extends Error {
   status: number
@@ -12,13 +13,6 @@ export class ApiError extends Error {
     this.code = err?.code || ''
     this.data = err || {}
   }
-}
-
-let onUnauthorized = () => {}
-let sessionGeneration = 0
-export const setUnauthorizedHandler = (f: () => void) => {
-  onUnauthorized = f
-  setSessionUnauthorizedHandler(f)
 }
 
 type Method = 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE'
@@ -71,7 +65,7 @@ export async function api<T = Record<string, unknown>>(
     text = ''
   }
   // A previous account's response must not update the store or handle a stale 401.
-  if (generation !== sessionGeneration) throw new DOMException('Session changed', 'AbortError')
+  checkSession(generation)
   return parseBody<T>(r, path, text)
 }
 
@@ -125,6 +119,6 @@ export function forgetGets() {
 }
 
 export function resetApiSession() {
-  sessionGeneration++
+  advanceSession()
   forgetGets()
 }

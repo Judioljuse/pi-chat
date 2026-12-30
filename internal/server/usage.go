@@ -1,6 +1,7 @@
 package server
 
 import (
+	"sort"
 	"strconv"
 	"time"
 )
@@ -20,60 +21,95 @@ func (s *Server) getUsage(c *ctx) (any, error) {
 	if !all {
 		cond, args = cond+` AND p.owner_id=?`, append(args, c.a.ID)
 	}
-	// COALESCE: with no runs in the range the sums are NULL (a fresh instance's usage page).
-	const agg = `COUNT(*),COALESCE(SUM(1-r.ok),0),COALESCE(SUM(r.duration_ms),0),COALESCE(SUM(r.input_tokens),0),COALESCE(SUM(r.output_tokens),0),COALESCE(SUM(r.cache_tokens),0),COALESCE(SUM(r.cost_usd),0)`
-	row := func(scan func(...any) error, extra ...any) (obj, error) {
-		var runs, failed, dur, in, out, cache int64
-		var cost float64
-		if err := scan(append(extra, &runs, &failed, &dur, &in, &out, &cache, &cost)...); err != nil {
-			return nil, err
-		}
-		return obj{"runs": runs, "failed": failed, "durationMs": dur, "inputTokens": in, "outputTokens": out, "cacheTokens": cache, "costUsd": cost}, nil
+	type counters struct {
+		runs, failed, dur, in, out, cache int64
+		cost                              float64
 	}
-	q := func(sel, group string) ([]obj, error) {
-		rows, err := s.db.R.Query(`SELECT `+sel+`,`+agg+` FROM runs r JOIN principals p ON p.id=r.agent_id LEFT JOIN groups g ON g.id=r.group_id
-			WHERE `+cond+` GROUP BY `+group+` ORDER BY 1`, args...)
-		if err != nil {
+	add := func(dst *counters, x counters) {
+		dst.runs += x.runs
+		dst.failed += x.failed
+		dst.dur += x.dur
+		dst.in += x.in
+		dst.out += x.out
+		dst.cache += x.cache
+		dst.cost += x.cost
+	}
+	toObj := func(x counters) obj {
+		return obj{"runs": x.runs, "failed": x.failed, "durationMs": x.dur, "inputTokens": x.in, "outputTokens": x.out, "cacheTokens": x.cache, "costUsd": x.cost}
+	}
+	// i18n-ignore: translated below
+	rows, err := s.db.R.Query(`SELECT r.agent_id, p.display_name, COALESCE(r.group_id,''),
+		COALESCE(CASE WHEN g.kind='dm' THEN '私聊' ELSE g.name END,''),
+		strftime('%Y-%m-%d', (r.created_at/1000)+`+strconv.Itoa(off)+`, 'unixepoch'),
+		COUNT(*),COALESCE(SUM(1-r.ok),0),COALESCE(SUM(r.duration_ms),0),COALESCE(SUM(r.input_tokens),0),COALESCE(SUM(r.output_tokens),0),COALESCE(SUM(r.cache_tokens),0),COALESCE(SUM(r.cost_usd),0)
+		FROM runs r JOIN principals p ON p.id=r.agent_id LEFT JOIN groups g ON g.id=r.group_id
+		WHERE `+cond+` GROUP BY r.agent_id, r.group_id, 5`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	type named struct {
+		name string
+		c    counters
+	}
+	var total counters
+	agentsMap := map[string]*named{}
+	groupsMap := map[string]*named{}
+	daysMap := map[string]*counters{}
+	for rows.Next() {
+		var aid, aname, gid, gname, day string
+		var x counters
+		if err := rows.Scan(&aid, &aname, &gid, &gname, &day, &x.runs, &x.failed, &x.dur, &x.in, &x.out, &x.cache, &x.cost); err != nil {
 			return nil, err
 		}
-		defer rows.Close()
-		out := []obj{}
-		for rows.Next() {
-			var k1, k2 string
-			o, err := row(rows.Scan, &k1, &k2)
-			if err != nil {
-				return nil, err
+		add(&total, x)
+		if e := agentsMap[aid]; e != nil {
+			add(&e.c, x)
+		} else {
+			agentsMap[aid] = &named{name: aname, c: x}
+		}
+		if e := groupsMap[gid]; e != nil {
+			add(&e.c, x)
+		} else {
+			if gname == "私聊" { // i18n-ignore
+				gname = c.t("私聊")
 			}
-			o["id"], o["name"] = k1, k2
+			groupsMap[gid] = &named{name: gname, c: x}
+		}
+		if e := daysMap[day]; e != nil {
+			add(e, x)
+		} else {
+			cp := x
+			daysMap[day] = &cp
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	sortedNamed := func(m map[string]*named) []obj {
+		keys := make([]string, 0, len(m))
+		for k := range m {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		out := make([]obj, 0, len(keys))
+		for _, k := range keys {
+			o := toObj(m[k].c)
+			o["id"], o["name"] = k, m[k].name
 			out = append(out, o)
 		}
-		return out, rows.Err()
+		return out
 	}
-	byAgent, err := q(`r.agent_id, p.display_name`, `r.agent_id`)
-	if err != nil {
-		return nil, err
+	dayKeys := make([]string, 0, len(daysMap))
+	for k := range daysMap {
+		dayKeys = append(dayKeys, k)
 	}
-	byGroup, err := q(`COALESCE(r.group_id,''), COALESCE(CASE WHEN g.kind='dm' THEN '私聊' ELSE g.name END,'')`, `r.group_id`) // i18n-ignore: translated below
-	if err != nil {
-		return nil, err
+	sort.Strings(dayKeys)
+	byDay := make([]obj, 0, len(dayKeys))
+	for _, k := range dayKeys {
+		o := toObj(*daysMap[k])
+		o["day"] = k
+		byDay = append(byDay, o)
 	}
-	for _, g := range byGroup {
-		if n, _ := g["name"].(string); n == "私聊" { // i18n-ignore
-			g["name"] = c.t("私聊")
-		}
-	}
-	byDay, err := q(`strftime('%Y-%m-%d', (r.created_at/1000)+`+strconv.Itoa(off)+`, 'unixepoch'), ''`, `1`)
-	if err != nil {
-		return nil, err
-	}
-	for _, d := range byDay {
-		d["day"] = d["id"]
-		delete(d, "id")
-		delete(d, "name")
-	}
-	total, err := row(s.db.R.QueryRow(`SELECT `+agg+` FROM runs r JOIN principals p ON p.id=r.agent_id WHERE `+cond, args...).Scan)
-	if err != nil {
-		return nil, err
-	}
-	return obj{"days": days, "since": start.UnixMilli(), "total": total, "agents": byAgent, "groups": byGroup, "byDay": byDay, "scope": map[bool]string{true: "all", false: "mine"}[all]}, nil
+	return obj{"days": days, "since": start.UnixMilli(), "total": toObj(total), "agents": sortedNamed(agentsMap), "groups": sortedNamed(groupsMap), "byDay": byDay, "scope": map[bool]string{true: "all", false: "mine"}[all]}, nil
 }

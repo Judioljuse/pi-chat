@@ -1,3 +1,4 @@
+import { checkSession, onUnauthorized, sessionGeneration } from './session-state.ts'
 import { localStore } from './storage.ts'
 import type { Me } from './types'
 
@@ -5,12 +6,6 @@ import type { Me } from './types'
 // cannot tell us whether a cookie is still valid.
 export const SESSION_HINT = 'pichat:session'
 const LANG_KEY = 'pichat:lang'
-
-const UNAUTH_KEY = Symbol.for('pichat:on401')
-const getOn401 = () => (globalThis as Record<symbol, (() => void) | undefined>)[UNAUTH_KEY]
-export const setSessionUnauthorizedHandler = (f: () => void) => {
-  ;(globalThis as Record<symbol, (() => void) | undefined>)[UNAUTH_KEY] = f
-}
 
 function sessionHeaders(): Record<string, string> {
   const lang = localStore.getItem(LANG_KEY) === 'en' ? 'en' : 'zh'
@@ -39,7 +34,7 @@ function parseSession(r: Response, text: string, notify401: boolean): Me {
     /* non-JSON body */
   }
   if (!r.ok) {
-    if (r.status === 401 && notify401) getOn401()?.()
+    if (r.status === 401 && notify401) onUnauthorized()
     throw new SessionError(r.status, data?.error ?? (!json ? { code: 'http' } : undefined))
   }
   if (r.status !== 204 && r.status !== 205 && (!json || !data || typeof data !== 'object')) {
@@ -48,10 +43,14 @@ function parseSession(r: Response, text: string, notify401: boolean): Me {
   return data as unknown as Me
 }
 
-async function fetchMe(notify401: boolean): Promise<Me> {
+async function fetchMe(): Promise<Me> {
+  const generation = sessionGeneration
+  const marker = localStore.getItem(SESSION_HINT)
   const r = await fetch('/api/v1/me', { method: 'GET', credentials: 'same-origin', headers: sessionHeaders() })
   const text = await r.text()
-  return parseSession(r, text, notify401)
+  checkSession(generation)
+  if (localStore.getItem(SESSION_HINT) !== marker) throw new DOMException('Session changed', 'AbortError')
+  return parseSession(r, text, true)
 }
 
 // This module also runs as an independent entry while the UI downloads. Don't
@@ -76,7 +75,9 @@ function invalidate(event: StorageEvent) {
 // App installs the 401 handler before consuming the response. Concurrent mounts
 // share this work, but a later remount always checks the session again.
 async function consume(): Promise<Me | null> {
+  const generation = sessionGeneration
   const early = await initial
+  checkSession(generation)
   const current = localStore.getItem(SESSION_HINT)
   const valid = initial && current === hint && Date.now() - started < 5000
   initial = undefined
@@ -90,11 +91,12 @@ async function consume(): Promise<Me | null> {
     // a delayed response if a different tab has since logged in.
     const response = await fetch('/api/v1/me', { credentials: 'same-origin', headers: sessionHeaders() })
     const text = await response.text()
-    if (localStore.getItem(SESSION_HINT) !== current) return fetchMe(true)
+    checkSession(generation)
+    if (localStore.getItem(SESSION_HINT) !== current) return fetchMe()
     if (response.status === 401) return null
     return parseSession(response, text, false)
   }
-  return valid && early ? parseSession(early.response, early.text, true) : fetchMe(true)
+  return valid && early ? parseSession(early.response, early.text, true) : fetchMe()
 }
 
 let pending: Promise<Me | null> | undefined

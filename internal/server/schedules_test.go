@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
@@ -128,7 +129,7 @@ func TestDefaultTidySchedule(t *testing.T) {
 	}
 	// Deleting it is final: a restart's backfill doesn't add it again.
 	alice.ok("DELETE", "/schedules/"+sc["id"].(string), nil)
-	e.s.backfillDefaultSchedules()
+	e.s.backfillDefaultSchedules(context.Background())
 	for _, x := range alice.ok("GET", "/agents/"+a1.id+"/schedules", nil)["schedules"].([]any) {
 		if x.(map[string]any)["name"] == defaultTidyName {
 			t.Fatal("tidy came back")

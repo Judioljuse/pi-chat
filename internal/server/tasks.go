@@ -221,17 +221,31 @@ func (t *taskRow) json() obj {
 // tasksJSON renders tasks for viewer: a dm's groupName is the other member's display name.
 func (s *Server) tasksJSON(q querier, viewer string, ts []taskRow) []obj {
 	peers := map[string]string{}
+	dmIDs := []string{}
+	seenDM := map[string]bool{}
+	for i := range ts {
+		if ts[i].GroupKind == "dm" && !seenDM[ts[i].GroupID] {
+			seenDM[ts[i].GroupID] = true
+			dmIDs = append(dmIDs, ts[i].GroupID)
+		}
+	}
+	if len(dmIDs) > 0 {
+		if rows, err := q.Query(`SELECT m.group_id, p.display_name FROM members m JOIN principals p ON p.id=m.principal_id WHERE m.group_id IN (SELECT value FROM json_each(?)) AND m.principal_id<>?`, mustJSON(dmIDs), viewer); err == nil {
+			for rows.Next() {
+				var gid, name string
+				if rows.Scan(&gid, &name) == nil {
+					peers[gid] = name
+				}
+			}
+			rows.Close()
+		}
+	}
 	var sourced []obj
 	out := make([]obj, 0, len(ts))
 	for i := range ts {
 		t := &ts[i]
 		if t.GroupKind == "dm" {
-			name, ok := peers[t.GroupID]
-			if !ok {
-				q.QueryRow(`SELECT p.display_name FROM members m JOIN principals p ON p.id=m.principal_id WHERE m.group_id=? AND m.principal_id<>?`, t.GroupID, viewer).Scan(&name)
-				peers[t.GroupID] = name
-			}
-			t.GroupName = name
+			t.GroupName = peers[t.GroupID]
 		}
 		item := t.json()
 		out = append(out, item)
