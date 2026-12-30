@@ -245,6 +245,39 @@ console.log(JSON.stringify({event:'result', result:{conversation_id:'${randomUUI
   assert.equal(response[0].decision.id, open[0].id);
   assert.equal((await index()).runs.length, 4);
   console.log('PASS: authorised agy requests one structured decision without granting it or starting new work');
+  // An ordinary request without product or parallelism keywords. Only
+  // the model response is scripted. The receipt and handoff come from HTTP.
+  const buyer = await pair('Buyer', 'claude'), analyst = await pair('StockCheck', 'claude');
+  const room = await team(buyer,[analyst]);
+  const buyerDm = (await call('POST','/chats',{with:buyer.id})).group.id;
+  const memPath = id => '/agents/' + id + '/memories';
+  await call('POST',memPath(buyer.id),{groupId:buyerDm, content:'Private: compare wholesale margin',topic:'库存'});
+  await call('POST',memPath(analyst.id),{groupId:room, content:'Quarantine damaged goods',topic:'库存'});
+  const ordinary = (await call('POST','/groups/'+buyerDm+'/messages',
+    {text:'帮我核对门店库存，给我补货清单，可以吗？',ignoreNew:true})).message;
+  await turn(buyer,buyerDm,async (body,child) => {
+    assert.match(body,/续办或返工沿用原任务/);
+    assert.match(body,/compare wholesale margin/);
+    const args={helper:analyst.id,task:'核对南区库存',limits:'只读，禁止下单',acceptance:'按货号给出可售与待检数',dependsOn:[],sourceSeq:ordinary.seq};
+    for(let n=0;n<2;n++) await coordTool(base,child.PICHAT_TOKEN,'delegate',args);
+    return '我已派工，已经接单，马上下单。';
+  });
+  const reply = (await messages(buyerDm)).find(m=>m.replyTo===ordinary.seq);
+  assert.match(reply.text,/已派出 1 项任务，暂未确认接单/);
+  assert.doesNotMatch(reply.text,/已经接单|马上下单/);
+  const assigned = (await call('GET','/groups/'+room+'/tasks?status=all')).tasks;
+  assert.equal(assigned.length,1);
+  await turn(analyst,room,async (body,child) => {
+    assert.match(body,/本轮任务交接/);
+    assert.match(body,/"acceptance":"按货号给出可售与待检数"/);
+    assert.match(body,/Quarantine damaged goods/);
+    assert.doesNotMatch(body,/compare wholesale margin/);
+    await coordTool(base,child.PICHAT_TOKEN,'task_update',{taskId:assigned[0].id,status:'doing'});
+    return '正在核对南区库存，待检品单列。';
+  });
+  assert.equal((await call('GET','/groups/'+room+'/tasks?status=all')).tasks[0].status,'doing');
+  assert.equal((await index()).runs.length,4);
+  console.log('PASS: no keyword → one ordinary delegation, retry deduplicated, different scoped memories and verified pickup');
 } finally {
   await srv.close();
 }

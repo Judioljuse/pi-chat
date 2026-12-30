@@ -5,6 +5,10 @@ import "pichat/internal/i18n"
 // English versions of server text (work area), keyed by the Chinese format string.
 func init() {
 	i18n.Add(map[string]string{
+		"说明证据能支持什么、哪些结论仍不确定。样本不足时标明适用范围。": "State what the evidence supports and what remains uncertain. Describe the limits of a small sample.",
+		"用接收人的权限核对原件能否打开，确保引用的是这次交付的文件。": "Verify that the recipient can open the originals and that references point to this delivery.",
+		"再次执行前先查上次记录和回执。结果不明时先核实，避免重复提交。": "Check the previous record and receipt before trying again. Verify uncertain outcomes to avoid duplicate submissions.",
+		"对照原任务逐项核对允许的操作和范围。额外操作先停下，交给有权的人决定。": "Check the original scope and permitted actions. Pause any additional action for the authorized decision maker.",
 		"交付前核对正文、索引和附件的版本，标明共同的数据日期。": "Check that the document, index and attachments use the same version and identify the common data date.",
 		"逐条给结论附上能打开的来源，查不到依据的部分标为待核实。": "Link each conclusion to an accessible source and flag anything that still needs verification.",
 		"先标明单位和计算口径，换算一致后再汇总或比较。": "State the units and calculation basis, then convert to a common basis before comparing totals.",

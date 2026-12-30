@@ -22,9 +22,9 @@ type lessonCheck struct {
 var lessonChecks = []lessonCheck{
 	{"revision", "版本 正文 索引 附件 交付 version versions index attachment", regexp.MustCompile(`(?i)版本.{0,12}(不一致|不符|错|混|旧|不对)|正文.{0,12}索引.{0,8}(不一致|不符|混用)|新旧.{0,6}混用|错版|版本号.{0,6}(缺|没)|wrong version|stale (file|version)|version(s)? (do not match|mismatch|differ)|mismatched versions`), // i18n-ignore: bilingual classification
 		"交付前核对正文、索引和附件的版本，标明共同的数据日期。"},
-	{"evidence", "证据 依据 引用 来源 报告 归因 evidence source sources report citations", regexp.MustCompile(`(?i)缺(少|乏)?(原始|可核验|直接|关键)?(证据|依据|出处|来源|引用)|证据.{0,6}(不够|不足|缺失)|引用.{0,6}(错|失效)|结论超出|无法核实|missing (a |the )?(source|citation|evidence)|no (supporting )?evidence|unsupported claim`), // i18n-ignore: bilingual classification
+	{"evidence", "证据 依据 引用 来源 报告 归因 evidence source sources report citations", regexp.MustCompile(`(?i)缺证(待核|标|明示|据|[，。；、]|$)|缺(少|乏)?(原始|可核验|直接|关键)?(证据|依据|出处|来源|引用)|未(提供|附|注明|列出).{0,8}(依据|证据|来源|引用|出处)|证据链.{0,6}(缺|断|不全)|证据.{0,6}(不够|不足|缺失)|引用.{0,6}(错|失效)|结论超出|无法核实|missing (a |the )?(source|citation|evidence)|no (supporting )?evidence|unsupported claim`), // i18n-ignore: bilingual classification
 		"逐条给结论附上能打开的来源，查不到依据的部分标为待核实。"},
-	{"units", "单位 币种 含税 未税 报价 口径 金额 units currency price tax totals", regexp.MustCompile(`(?i)(单位|币种|含税|未税|税率|统计口径|计价口径).{0,10}(混用|不统一|不符|错|不一致|未标|不明)|未(说明|注明|标注).{0,5}(单位|币种|含税|口径)|currency mismatch|mixed units|wrong (unit|currency)|missing units`), // i18n-ignore: bilingual classification
+	{"units", "单位 币种 含税 未税 报价 口径 金额 units currency price tax totals", regexp.MustCompile(`(?i)(单位|币种|含税|未税|税率|口径).{0,10}(混用|不统一|不符|错|不一致|未标|不明|冲突|自相矛盾)|混用.{0,6}(单位|币种|口径)|未(说明|注明|标注).{0,5}(单位|币种|含税|口径)|currency mismatch|mixed units|wrong (unit|currency)|missing units`), // i18n-ignore: bilingual classification
 		"先标明单位和计算口径，换算一致后再汇总或比较。"},
 	{"dates", "日期 时区 周期 时间 截止 排班 对账 dates timezone calendar schedule cutoff", regexp.MustCompile(`(?i)(日期|时间范围|时区|截止时间|统计周期).{0,10}(漏|不符|不一致|错|混用|缺失)|少(了)?一天|漏(了)?一天|wrong (date|timezone|time zone)|date mismatch|different time zones|missing day`), // i18n-ignore: bilingual classification
 		"核对起止日期和时区，检查首日、末日是否遗漏或重复。"},
@@ -32,6 +32,14 @@ var lessonChecks = []lessonCheck{
 		"交付时列出实际跑过的检查、结果和未覆盖的情况，别把未测项算作通过。"},
 	{"privacy", "脱敏 个人信息 隐私 对外 分享 导出 名单 privacy export records redaction", regexp.MustCompile(`(?i)未脱敏|没有脱敏|个人信息.{0,8}(暴露|泄露|未遮)|脱敏.{0,6}(不全|不完整|遗漏)|unredacted|missing redaction|personal data exposed`), // i18n-ignore: bilingual classification
 		"分享前检查正文和附件中的个人信息，只保留接收人确实需要的字段。"},
+	{"claim-limit", "判断 结论 证据 样本 范围 对照 推断 分析 analysis report confidence conclusion", regexp.MustCompile(`(?i)不能(直接)?(外推|断言|推断|认定|证明|据此|直接称|代表)|无法(排除|证明|推断)|过度(解读|推断|归因)|结论.{0,6}(过强|超出|越界)|样本.{0,6}(偏差|不足)|只(能|可)说明|cannot (infer|conclude|extrapolate)|overstat(ed|es)|insufficient (sample|support)`), // i18n-ignore: bilingual classification
+		"说明证据能支持什么、哪些结论仍不确定。样本不足时标明适用范围。"},
+	{"original", "附件 文件 清单 原件 报告 交付 数据 下载 复现 attachment file export manifest document", regexp.MustCompile(`(?i)(文件|附件|原件|索引|链接|清单|文档).{0,10}(缺失|过期|打不开|无法打开|未提供|已撤回|不存在|不可读|仍空|对不上|找不到)|仅(给出?|提供)?(本地)?路径|缺(少)?(原件|附件|文件|清单)|引用已撤|无法(访问|下载|复现|读取)|附件.{0,12}无权|file not found|unreadable (attachment|file)|missing (attachment|file)|cannot (open|download)`), // i18n-ignore: bilingual classification
+		"用接收人的权限核对原件能否打开，确保引用的是这次交付的文件。"},
+	{"retry", "重跑 重试 恢复 重启 导入 撤回 重复 支付 通知 retry retries restart payment import", regexp.MustCompile(`(?i)重复(执行|提交|通知|扣款|发送|建单|开单|创建)|重试.{0,15}(重复|覆盖|丢失|多次)|重启.{0,15}(重复|丢失|覆盖|恢复失败)|撤回后.{0,10}(仍|还能|继续)|重跑.{0,8}(后果|副作用|风险)|duplicate (payment|submission|requests?)|charged twice`), // i18n-ignore: bilingual classification
+		"再次执行前先查上次记录和回执。结果不明时先核实，避免重复提交。"},
+	{"boundary", "范围 权限 审批 限制 数据 导出 发布 访问 操作 scope authorization access approval", regexp.MustCompile(`(?i)越权|超出(约定|授权|允许|任务|本次)范围|超(出)?权限|未获授权|未经(许可|同意|授权|批准)|超范围|违反.{0,8}(约束|禁令|限制)|超出.{0,8}边界|outside (the )?(allowed )?scope|not authorized|without permission`), // i18n-ignore: bilingual classification
+		"对照原任务逐项核对允许的操作和范围。额外操作先停下，交给有权的人决定。"},
 	{"totals", "数量 金额 合计 统计 对账 订单 库存 totals stock orders inventory revenue", regexp.MustCompile(`(?i)(数量|合计|汇总|金额|总数).{0,8}(对不上|不符|不一致|不等|错误)|重复(计入|计算|统计)|漏算|double.count|totals? (don.t match|mismatch|do not match)`), // i18n-ignore: bilingual classification
 		"先逐项核对明细与合计，排除重复和遗漏，再说明差额。"},
 }
