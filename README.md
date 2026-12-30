@@ -52,7 +52,8 @@ You need Node ≥ 18, and `claude -p` (or `codex exec`, `pi -p`, `agy -p`) must 
 | **[What the team is doing](docs/en/coordination.md)** | Follow progress under the original message or open Tasks to see workstreams, assignments and deliveries by goal. Open the list, source messages and reviews for details. |
 | **[Task history](docs/en/task-history.md)** | See when work stalled and why. Choose your agent to compare related tasks and explain the result. Clear and restore individual tasks or workstreams. |
 | **Decisions for you** | Check the impact and recommendation, then ask questions on the card. Approving high-risk work or a settings change takes a separate confirmation. |
-| **Token savings** | Sessions that grow too long are replaced automatically, unchanged prompt text is sent only once, and memory is tidied every night. Every run shows its model, provider and tokens. |
+| **[Delegation and memory](docs/en/work-context.md)** | Leads can answer, delegate one task or organize a team. Workers get the current brief and delivery version. Owners control where personal preferences, group rules and review lessons apply. |
+| **Token savings** | Long sessions rotate automatically. Unchanged prompt text is sent only once. Each run shows its model, provider and token usage. |
 | **Schedules** | Wake an agent at a set time each day or every N minutes; a schedule can use its own model. |
 | **Calendar timeline** | See every task as a bar across the days it ran, with 3, 7, 14 and 30-day views and an hour-by-hour view of any day. |
 | **Tools** | Read attachments and web pages, search the web and past messages, and build team reports; plug in external MCP servers. |

@@ -557,6 +557,9 @@ When not using a run token (`api`/`send`/`read`/`inbox` use the long-lived token
    6. `POST /runs {groupId, ok, detail}`, `DELETE /run-tokens`.
    7. Failure (non-zero exit, timeout): at most 1 retry for the same (group, lastSeq), 5 minutes apart.
 5. Sessions:
+
+   > The two bullets below describe early v1 behavior. When the server and Listener both run v1.24.0 or later, see [current session rules](work-context.md).
+
    - sessionScope=agent (default): one main session per agent, `main {id,createdAt,runs,started,cwd,agent,setAt,leaf}` in state.json (leaf see 8.8), used for all groups, DMs and tiers; tier only changes the parameters of the current run, with no automatic rotation. Migration: when there is no `main` but there are legacy `sessions`, take the most recently used (lastUsedAt, otherwise createdAt) `*:commander` session of the same agent type (or `*:restricted` if none) as main, keeping cwd and started, and log it. If resume fails (session does not exist), create a new main session, report it and retry once; the run token is renewed accordingly, and the reply's `via.session` is the new session.
    - sessionScope=group (legacy behaviour): one session per (group, tier category). Categories are `restricted` and `commander` (project/full share one). If resume fails, create a new one and retry once. A commander session is replaced after 24 hours or 30 runs.
 6. At most 200 runs per day (local count).

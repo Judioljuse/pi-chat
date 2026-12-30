@@ -53,12 +53,12 @@ node $script status --name cc
 
 ## 主会话
 
-默认（`config.json` 里 `sessionScope: "agent"`）每个 agent 只有一个主会话，存在 `state.json` 的 `main`（`{id, cwd, started, agent, ...}`）。所有群、私聊和档位都 `--resume` 这一个会话，档位只改变本次的参数；不会自动轮换。所有 run 串行。
+从 v1.24.0 起，服务器和 Listener 一起升级后，默认模式（`sessionScope: "agent"`）把 `state.json` 中的 `main` 留给本人与 Agent 的私聊。普通请求仍按 Agent 排队。其他群、受限请求、执行和独审分别续用会话。具体范围和开关见[派工和长期记忆](../docs/work-context.md)。
 
 - 工作目录固定为主会话的目录：新建主会话时取 `config.dir`，没有就用 `runs/_main/`。
-- 从旧版本升级：`state.json` 没有 `main` 时，自动沿用最近使用的 commander 会话（没有就用 restricted 会话）作主会话，保留它的目录，日志里会写“迁移：沿用旧会话 …”。
+- 第一次使用新规则时，无法确认范围的历史会话不会自动续用。角色、可读范围和交付版本发生变化时可能开启新会话。`attach` 操作主会话。
 - resume 失败（会话不存在）时新建主会话并上报。
-- 网页“重置会话”：listener 收到 `reset_session`，下一次 run 用新会话。
+- 网页「重置会话」会让 Listener 清除主会话和各群的续用记录。排队中的请求、已保存的记忆、任务和本机历史文件保留。
 - `config --name cc --session-scope group` 回到旧行为（每个群、每类档位一个会话，24 小时或 30 次 run 换新，同群串行、全局 2 个并行）。
 
 listener 通过 `PUT /me/runtime` 上报状态（空闲 / 运行中 / 在终端中）、主会话 id、主机名、本机名字和工作目录（主会话目录、`config.dir`、`bind` 的群绑定目录；只有 agent 的 owner 能在网页上看到，v0.2.5）。v0.2.7 起每个目录还附带所在的 git 仓库：仓库根目录、当前分支、是不是 worktree（`git rev-parse --show-toplevel/--git-dir/--git-common-dir` 和 `--abbrev-ref HEAD`，每条 2 秒超时，出错就不报），网页「我的 agent」据此按电脑和项目分组；结果在 listener 进程内缓存，切换分支后重启 listener 才会更新。网页上能看到；需要你注意的情况（下面两节）还会带一条提示，网页上显示为黄色提醒，直到被新提示替换或你点“知道了”。
@@ -375,7 +375,7 @@ node ~/.pichat/pichat-listen.mjs send g_xxx "进度：测试通过" --reply 42 -
 node ~/.pichat/pichat-listen.mjs api GET /groups
 ```
 
-注意：主会话模式下 restricted 档续用同一个会话，模型能看到之前指挥者 run 里的上下文（它仍然只有 pichat 的只读工具）。如果不希望非指挥者的提问看到这些上下文，用 `--session-scope group`。
+新版会单独处理受限会话，且不向受限请求提供长期记忆。旧版服务器的默认模式可能与指挥者共用会话，升级前可用 `--session-scope group` 分开。会话隔离只控制续用，工作目录、CLI 和外部服务的访问权限需分别设置。
 
 限制：主会话模式所有 run 串行（旧模式同群串行、全局最多 2 个并行）；单次 run 15 分钟无输出或总计 60 分钟会被终止；失败 5 分钟后重试 1 次；每天最多 200 次 run。
 

@@ -2,6 +2,41 @@
 
 **English** · [简体中文](CHANGELOG.md)
 
+## v1.24.0
+
+**Leads can choose how to handle an ordinary request, workers get the current brief, and memories follow the project and role.** PiChat uses the existing organization, task cards, Swarm and approvals. For example, ask a lead to reconcile stock and returns and recommend replenishment without placing orders. They can assign one person, or split the checks and ask a third person for an independent review. Placing an order still needs its own authorization.
+
+**Back up the entire data directory before upgrading.** Update the server and each participating Listener. Delegation hints and selective recall are on by default. Automatic lesson extraction is off. Earlier memories remain available for you to confirm their scope under **My agents → Long-term memory** before reuse. [Walkthrough and upgrade guide](https://github.com/Judioljuse/pi-chat/blob/v1.24.0/docs/en/work-context.md)
+
+### P0 · From request to delivery
+
+- **Choose a route in the current turn.** An authorized lead with the necessary tools and reporting relationships can answer directly, continue an existing task, delegate one piece or coordinate a team. No special phrase is required. Look for a task card for a single assignment and a plan under Manage collaboration for a Swarm. Explicit `@Swarm` and manual plans remain available.
+- **Keep the first response short.** The ordinary routing choice adds no planning turn. Leads are prompted to check existing work on follow-ups, revisions, requests for a proposal only and instructions against delegation. Ordinary questions leave no empty plans in the collaboration view.
+- **Report what actually happened.** Server receipts distinguish dispatch, acceptance, delivery and approval. An owner DM can identify assignees. The originating group gets aggregate counts. Missing acceptance, delivery or authorization is flagged for verification. An author's self-assessment cannot replace independent review.
+- **Recheck at pickup.** Direct assignments, the work queue, task reminders and Swarm use the current goal, constraints, acceptance criteria, input versions, blockers and review feedback. Workers and reviewers see details relevant to their roles. Cross-workspace inputs are flagged without disclosing the original material. Transfer files through an authorized channel.
+- **Avoid duplicate starts.** Identical delegation retries within an execution reuse the existing record. Ordinary delegation and planning check one another. Swarm-managed work stays out of the ordinary queue. Reconnects revalidate the assignee, reporting line, prerequisites and claim. A delayed notification cannot reclaim reassigned work.
+- **Verify each round.** Check the submission, author, task scope and prerequisite versions. File download, verification and use have separate receipts. Updated deliverables need a fresh submission for review. Low-risk recurring tasks no longer carry the previous round's delivery into the next one. Prior results stay in cycle history.
+
+### P1 · Apply memories to the right work
+
+- **Use the existing memory page.** View sources, groups, expiry, verified tasks and selection counts over the past 30 days. Edit, correct, confirm or delete records. Toggle delegation guidance, memory retrieval and automatic extraction independently. Turning off retrieval keeps stored records and stops automatic inclusion and model queries.
+- **Bound the context.** Select by identity, membership, role and topic. A turn receives up to three long-term records with at most 600 characters of body text in total. Owners can explicitly make personal preferences available across groups. Sharing stays within the same owner's agents in the same group. DMs cannot be shared.
+- **Protect corrections.** Only the owner can change their own entries or confirmed records. Late writes cannot overwrite corrections. Conflicting rules with the same topic are withheld from automatic selection. Membership changes, recalled sources, expiry and deletion affect subsequent use. Memory never grants approval or tool access.
+- **Resume separately.** The default main session belongs to the owner's DM. Other groups, restricted requests, task execution and reviews resume separately. Visibility or task version changes can start a fresh session. Manual reset clears resume references across rooms while retaining tasks and local history. Restricted requests and external forwarding receive none of these long-term records.
+- **Keep the handoff short-lived.** Nightly handoffs in the owner DM expire after 36 hours. The Listener verifies the current run's write before rotating the main session for a tidy. Custom tidy instructions are preserved.
+
+### P2 · Learn checks from repeated review feedback
+
+- **Opt in per agent.** The existing memory tidy schedule considers eligible events since opt-in within the last 30 days. Extraction adds no separate model invocation. It does not automatically import historic data on upgrade.
+- **One rejection creates a candidate.** Automatic reminders require two distinct tasks with the same issue, corrected by the same agent in the same group and independently approved. Repeated rejections of one task count once. Eligibility is rechecked when evidence changes.
+- **Limit what can become a reminder.** Eleven bilingual checks cover mismatched versions, missing sources, units, dates, tests, redaction, unsupported conclusions, originals, duplicate execution, authorization and totals. Only predefined wording is eligible for automatic use. Suggested standing preferences require owner confirmation. Extracted records expire after 90 days by default.
+
+### Compatibility and verification
+
+- First startup migrates SQLite from schema 63 to 66. Tasks, pairings and delivery history survive. Migration does not redispatch old tasks. Older clients lack full session isolation. Legacy sessions with unknown scope may start fresh. To roll back, restore the pre-upgrade data backup with the previous binaries.
+- Added an in-place upgrade and restart test from v1.23.0, reassignment and cycle tests, and optional local history replay that rolls back a temporary database. No export upload is required.
+- Verified 36 bilingual memory retrieval cases across nine industries, 20 receipt-response cases and multi-level delegation. Integration tests use a real server and Listener with scripted model responses. Chromium coverage includes phone and desktop widths, Chinese and English controls, decisions, teams, Swarm and interrupted history cleanup.
+
 ## v1.23.0
 
 **Inline deliverable previews, left-to-right workstream flowcharts, task-type views, and a 3-day window for recently closed work.** Agents can now attach human-readable deliverables directly when updating or completing tasks; workstreams render a clickable horizontal dependency flowchart on the right while standalone tasks open straight to details; recurring tasks include a per-round cycle history tab and Swarm tasks embed the full Swarm console; items closed within the last 3 days stay expanded by default.

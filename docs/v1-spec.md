@@ -551,6 +551,9 @@ node pichat-listen.mjs inbox                         # 列出有未读的群
    6. `POST /runs {groupId, ok, detail}`，`DELETE /run-tokens`。
    7. 失败（非 0 退出、超时）：同一 (group, lastSeq) 最多重试 1 次，间隔 5 分钟。
 5. 会话：
+
+   > 下面两项记录早期 v1 行为。服务端和 Listener 同为 v1.24.0 或以上时，请以[当前会话规则](work-context.md)为准。
+
    - sessionScope=agent（默认）：每个 agent 一个主会话，state.json 的 `main {id,createdAt,runs,started,cwd,agent,setAt,leaf}`（leaf 见 8.8），所有群、私聊和档位都用它，tier 只改变本次参数，不自动轮换。迁移：没有 `main` 但有旧 `sessions` 时，取同 agent 类型、最近使用（lastUsedAt，否则 createdAt）的 `*:commander` 会话（没有就取 `*:restricted`）作为 main，保留 cwd 和 started，写日志。resume 失败（会话不存在）就新建主会话、上报并重试一次；run token 随之换新，回复的 `via.session` 是新会话。
    - sessionScope=group（旧行为）：每个 (group, tier 类别) 一个会话。类别是 `restricted` 和 `commander`（project/full 共用一个）。resume 失败就新建并重试一次。commander 会话超过 24 小时或 30 次 run 换新。
 6. 每天最多 200 次 run（本地计数）。

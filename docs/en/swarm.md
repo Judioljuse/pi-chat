@@ -19,11 +19,11 @@ You can give the lead an ordinary goal. In a DM, try “Run the backtest, cost a
 
 | Entry | When to use it | How to check progress |
 | --- | --- | --- |
-| Ordinary request | Let the lead assess parallelism and independent review | Look in **Tasks → … → Manage collaboration** for the goal, the first cards, acceptance and jobs |
+| Ordinary request | Let the lead answer, delegate one task, continue existing work or start a Swarm | Check the task and its acceptance for individual work. For a Swarm, check **Tasks → … → Manage collaboration** and the first cards |
 | Pick `@Swarm` and a lead | Ask explicitly for a Swarm, leaving planning to the lead | The lead should report dispatched and gated steps from tool receipts |
 | Create a plan under Tasks | You know the team, assignments and dependencies | The server creates the plan and evaluates the first dispatch immediately |
 
-Both chat paths require the model to propose an executable plan. The Listener prompts leads to check existing work, differentiate a new goal from follow-ups and avoid duplicate starts. For a clear action request with an empty promise and no recorded write, it can ask once more in the same session. It avoids replaying a possible side effect. Simple questions, planning-only requests and instructions against delegation do not get this follow-up. A claim that work was assigned needs a corresponding receipt.
+With both components on v1.24.0 or later, a lead can choose how to route an ordinary request in the current turn without special keywords. One assignment creates a task. A Swarm appears only after a plan is submitted. For a clear collaboration request with only a promise and no recorded write, the Listener may prompt once more in the same session. Ordinary routing, simple questions, planning-only requests and instructions against delegation do not get this follow-up. Check the actual receipts as described in [delegation and memory](work-context.md).
 
 ### Finding out why a plan did not start
 

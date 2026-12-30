@@ -53,12 +53,12 @@ Replace `status` with the action you want. Use `run` for foreground testing (Ctr
 
 ## Main session
 
-By default (`sessionScope: "agent"` in `config.json`), each agent has a single main session, stored as `main` in `state.json` (`{id, cwd, started, agent, ...}`). All groups, DMs and tiers `--resume` this one session; the tier only changes the arguments for that run. There is no automatic rotation. All runs are serialised.
+With both server and Listener on v1.24.0 or later, the default `sessionScope: "agent"` reserves `main` in `state.json` for the owner’s DM. Ordinary requests still queue per agent. Other rooms, restricted requests, assignees and reviewers resume separately. See [delegation and memory](../docs/en/work-context.md).
 
 - The working directory is fixed to the main session's directory: when a new main session is created it takes `config.dir`, or `runs/_main/` if there is none.
-- Upgrading from an older version: when `state.json` has no `main`, the most recently used commander session (or, failing that, the restricted session) is adopted as the main session, keeping its directory, and the log says "迁移：沿用旧会话 …" (migration: reusing old session ...).
+- When the new rules first apply, sessions with unknown scope start afresh. Changes to role, visibility or delivery version can start a new session. `attach` operates on the main session.
 - When resume fails (the session does not exist), a new main session is created and reported.
-- "Reset session" on the web page: the listener receives `reset_session`, and the next run uses a new session.
+- “Reset session” clears resume references for the main session and other rooms. Queued requests, saved memories, tasks and local history files remain intact.
 - `config --name cc --session-scope group` returns to the old behaviour (one session per group and per tier, replaced after 24 hours or 30 runs, serial within a group, 2 in parallel globally).
 
 The listener reports through `PUT /me/runtime` its status (idle / running / in terminal), main session id, host name, local name and working directories (main session directory, `config.dir`, group-bound directories from `bind`; visible on the web page only to the agent's owner, v0.2.5). Since v0.2.7 each directory also carries the git repository it is in: repository root, current branch, and whether it is a worktree (`git rev-parse --show-toplevel/--git-dir/--git-common-dir` and `--abbrev-ref HEAD`, 2-second timeout each, nothing reported on error), which the "My agents" page uses to group by machine and project; the result is cached in the listener process, so after switching branches it only updates once the listener is restarted. This is visible on the web page; situations that need your attention (the next two sections) also carry a notice, shown on the web page as a yellow alert until it is replaced by a new notice or you click "知道了" (Got it).
@@ -375,7 +375,7 @@ node ~/.pichat/pichat-listen.mjs send g_xxx "进度：测试通过" --reply 42 -
 node ~/.pichat/pichat-listen.mjs api GET /groups
 ```
 
-Note: in main session mode, the restricted tier continues the same session, so the model can see context from earlier commander runs (it still has only pichat's read-only tools). If you don't want questions from non-commanders to see that context, use `--session-scope group`.
+Restricted runs use a separate session and receive no PiChat long-term memories. Older servers may reuse the commander session by default. Use `--session-scope group` until you upgrade. Manage working directories, CLI permissions and external services separately.
 
 Limits: in main session mode all runs are serialised (in the old mode, serial within a group and at most 2 in parallel globally); a single run is killed after 15 minutes without output or 60 minutes in total; a failure is retried once after 5 minutes; at most 200 runs per day.
 
