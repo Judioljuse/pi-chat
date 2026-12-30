@@ -10,6 +10,7 @@ const STORE_KEY = 'pichat:lang'
 let current: Lang = initialLang()
 const subs = new Set<() => void>()
 let enDict: Record<string, string> = {}
+let enReady = false
 let enLoading: Promise<void> | undefined
 
 function loadEn() {
@@ -17,6 +18,7 @@ function loadEn() {
   enLoading = import('../locales/en/index.ts')
     .then((m) => {
       enDict = m.en
+      enReady = true
       subs.forEach((f) => f())
     })
     .catch(() => {
@@ -24,6 +26,8 @@ function loadEn() {
     })
   return enLoading
 }
+
+export const langKey = () => (current === 'en' && !enReady ? 'en:loading' : current)
 
 export function ensureLang(l: Lang): Promise<void> {
   return l === 'en' ? loadEn() : Promise.resolve()

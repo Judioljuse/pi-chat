@@ -2,7 +2,17 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { activityText } from './activity.ts'
-import { ensureLang, setLang } from './t.ts'
+import { ensureLang, langKey, setLang } from './t.ts'
+
+test('langKey transitions from en:loading to en once the lazy dict finishes', async () => {
+  globalThis.document ??= { documentElement: {} }
+  setLang('en')
+  assert.equal(langKey(), 'en:loading')
+  await ensureLang('en')
+  assert.equal(langKey(), 'en')
+  setLang('zh')
+  assert.equal(langKey(), 'zh')
+})
 
 test('activity line follows the interface language', async () => {
   globalThis.document ??= { documentElement: {} }
