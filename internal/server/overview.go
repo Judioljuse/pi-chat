@@ -144,11 +144,12 @@ func (s *Server) agentsOverview(c *ctx) (any, error) {
 		a["checkup"] = s.checkup(id, dayStart)
 		a["bossId"] = s.bossOf(id)
 		a["orgId"] = s.orgOf(id)
-		a["host"] = s.loadRuntime(id).Host
-		if l := s.loadRuntime(id).Listener; l != nil && l.Provider != "" {
+		rt := s.loadRuntime(id)
+		a["host"] = rt.Host
+		if l := rt.Listener; l != nil && l.Provider != "" {
 			a["provider"] = l.Provider
 		}
-		if l := s.loadRuntime(id).Listener; l != nil {
+		if l := rt.Listener; l != nil {
 			a["forward"] = l.Forward
 		}
 

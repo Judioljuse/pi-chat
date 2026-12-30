@@ -7,6 +7,7 @@ package server
 // bot reports the result back to the group it came from with send_message.
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -323,8 +324,11 @@ func (s *Server) setHelpers(tx *sql.Tx, after *[]func(), owner *actor, bot strin
 
 // sweepEmptyWorkspaces (v1.6.2): dissolve every workspace whose bot has no helper left. Run once at
 // startup for the workspaces left behind before this version; idempotent, it logs each one it removed.
-func (s *Server) sweepEmptyWorkspaces() {
-	rows, err := s.db.R.Query(`SELECT g.id,g.work_of,COALESCE(p.display_name,'') FROM groups g LEFT JOIN principals p ON p.id=g.work_of
+func (s *Server) sweepEmptyWorkspaces(ctx context.Context) {
+	if ctx.Err() != nil {
+		return
+	}
+	rows, err := s.db.R.QueryContext(ctx, `SELECT g.id,g.work_of,COALESCE(p.display_name,'') FROM groups g LEFT JOIN principals p ON p.id=g.work_of
 		WHERE g.work_of IS NOT NULL AND g.work_of <> ''
 		AND NOT EXISTS (SELECT 1 FROM bot_helpers h JOIN principals hp ON hp.id=h.helper_id WHERE h.bot_id=g.work_of AND hp.deleted_at IS NULL)`)
 	if err != nil {
@@ -340,6 +344,9 @@ func (s *Server) sweepEmptyWorkspaces() {
 	}
 	rows.Close()
 	for _, w := range list {
+		if ctx.Err() != nil {
+			return
+		}
 		var removed bool
 		err := s.tx(func(tx *sql.Tx, after *[]func()) error {
 			var err error

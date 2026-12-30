@@ -163,6 +163,8 @@ type Server struct {
 	updOnce      sync.Once
 	httpSrv      *http.Server
 	restarting   atomic.Bool
+	bgCancel     context.CancelFunc
+	bgWG         sync.WaitGroup
 	listenerOnce sync.Once
 	listenerSum  string
 
@@ -251,17 +253,20 @@ func (s *Server) Run(ctx context.Context) error {
 		return err
 	}
 	s.checkFilesDir()
-	go s.cleanupLoop(ctx)
-	go s.systemMonitorLoop(ctx)
-	go s.opsLoop(ctx)
-	go s.backfillDefaultSchedules()
-	go s.renameWorkspaces()
-	go s.sweepEmptyWorkspaces() // v1.6.2: workspaces left behind by an org change before this version
+	bgCtx, bgCancel := context.WithCancel(ctx)
+	s.bgCancel = bgCancel
+	defer bgCancel()
+	s.bgWG.Go(func() { s.cleanupLoop(bgCtx) })
+	s.bgWG.Go(func() { s.systemMonitorLoop(bgCtx) })
+	s.bgWG.Go(func() { s.opsLoop(bgCtx) })
+	s.bgWG.Go(func() { s.backfillDefaultSchedules(bgCtx) })
+	s.bgWG.Go(func() { s.renameWorkspaces(bgCtx) })
+	s.bgWG.Go(func() { s.sweepEmptyWorkspaces(bgCtx) }) // v1.6.2: workspaces left behind by an org change before this version
 	srv := &http.Server{Addr: s.cfg.Listen, Handler: s.mux, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 120 * time.Second}
 	s.httpSrv = srv
-	s.startUpdates(ctx)
+	s.bgWG.Go(func() { s.updateLoop(bgCtx) })
 	if self := update.Detect(version); self.Installed {
-		go update.HealthyAfter(s.cfg.Data, version, time.Minute, ctx.Done())
+		s.bgWG.Go(func() { update.HealthyAfter(s.cfg.Data, version, time.Minute, bgCtx.Done()) })
 	}
 	errc := make(chan error, 1)
 	go func() { errc <- srv.ListenAndServe() }()
@@ -271,9 +276,14 @@ func (s *Server) Run(ctx context.Context) error {
 		if errors.Is(err, http.ErrServerClosed) && s.restarting.Load() {
 			select {} // restartInto shuts down and execs the new binary
 		}
+		bgCancel()
+		s.Close()
+		s.waitBG(5 * time.Second)
 		return err
 	case <-ctx.Done():
+		bgCancel()
 		s.Close()
+		s.waitBG(5 * time.Second)
 		sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		err := srv.Shutdown(sctx)
@@ -363,7 +373,24 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	json.NewEncoder(w).Encode(v)
 }
 
+func (s *Server) waitBG(timeout time.Duration) {
+	done := make(chan struct{})
+	go func() {
+		s.bgWG.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(timeout):
+		s.log.Warn("等待后台任务退出超时", "timeout", timeout)
+	}
+}
+
 func (s *Server) writeErr(w http.ResponseWriter, lang string, err error) {
+	if errors.Is(err, context.Canceled) {
+		s.log.Debug("request canceled", "err", err)
+		return
+	}
 	var ae *apiError
 	if !errors.As(err, &ae) {
 		s.log.Error("internal error", "err", err)
@@ -522,6 +549,31 @@ type querier interface {
 	QueryRow(query string, args ...any) *sql.Row
 	Query(query string, args ...any) (*sql.Rows, error)
 	Exec(query string, args ...any) (sql.Result, error)
+}
+
+// A client disconnect can interrupt pool acquisition. Once the snapshot is
+// open, check the request between queries instead of rolling back under Scan.
+func (s *Server) beginSnapshot(req context.Context) (*sql.Tx, func(), error) {
+	if err := req.Err(); err != nil {
+		return nil, nil, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	stop := context.AfterFunc(req, cancel)
+	tx, err := s.db.R.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	stop()
+	if err != nil {
+		cancel()
+		return nil, nil, err
+	}
+	release := func() {
+		tx.Rollback()
+		cancel()
+	}
+	if err := req.Err(); err != nil {
+		release()
+		return nil, nil, err
+	}
+	return tx, release, nil
 }
 
 // tx runs f in a write transaction; post-commit actions are run afterwards in order.
