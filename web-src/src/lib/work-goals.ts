@@ -147,6 +147,7 @@ function phaseOf(task?: Task, plan?: WorkPlan, step?: SwarmStep, child?: WorkPla
   if (plan?.state === 'cancelled') return 'cancelled'
   if (plan?.state === 'paused' || plan?.heldByParent) return 'paused'
   if (!step && task?.recurrence && task.status === 'todo' && (task.notBefore || 0) > now) return 'recurring'
+  if (!step && task?.risk === 'high' && task.deliverySeq && task.reviewedBy && task.status !== 'done' && task.status !== 'cancelled') return 'approval'
   if (!step && task?.historyHint) return task.historyHint
   if (!step && task?.status === 'blocked' && task.reading?.category) return task.reading.category
   if (step?.state === 'blocked' || task?.status === 'blocked') return 'blocked'

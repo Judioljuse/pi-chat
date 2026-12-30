@@ -2,6 +2,19 @@
 
 [English](CHANGELOG.en.md) · **简体中文**
 
+## v1.22.2
+
+**修复高风险任务独审通过后未弹出 owner 结案审批卡、仍被误标「受阻」并反复回派给执行人的问题。** 升级后调度器会在 15 秒内自动补齐所有已独审通过但缺少审批卡的历史高风险任务（自动解除误标的 `blocked` 状态并推送结案审批卡给 owner）。
+
+### 修复内容
+
+- **修复结案审批卡静默失败**：`ensureCloseoutDecision` 创建 `closeout` 审批卡时遗漏了读取代理的 `handoff_note_seq`（`AuthorityVersion`），导致所有经历过交接/重置的 Agent（`handoff_note_seq > 0`）均被 `currentActor` 以 `409 authority_changed` 拒绝且错误被静默吞掉。现已补齐 `handoff_note_seq`、校验 `disabled=0 AND deleted_at IS NULL`，并在失败时记录告警日志。
+- **独审通过自动解除遗留「受阻」**：高风险任务在 `review="pass"` 触发 `autoCloseout` 时，一律迁回 `doing` 并清空 `blocked_by`、`block_count`、`blocker_kind`、`blocked_at`、`next_dispatch_at`，不再保留旧的 `blocked` / `retry` 状态。
+- **已独审待批结案绝不再回派执行人**：`dispatchHint` 与 `dispatchTick` 新增 `needsOwnerCloseout` 保护，跳过已独审通过等待 owner 结案的高风险任务；`dispatchTick` 增加自愈扫描，对已独审但缺少待处理 `closeout` 审批卡的在办/受阻/已升级高风险任务自动补发审批卡并解除误标 `blocked`。
+- **界面状态更清晰**：已交付且通过独立审核但尚未结案的高风险任务在任务总览中显示为「待批准」，有待答复决定卡时直接浮现为「等你决定」，不再误显示为「受阻」。
+
+[查看与 v1.22.1 的完整差异](https://github.com/Judioljuse/pi-chat/compare/v1.22.1...v1.22.2)
+
 ## v1.22.1
 
 **修复 v1.22.0 生产实测暴露的 3 个调度缺陷，并补齐一等公民周期任务机制（`recurrence` + `cycleDone`）。** 独立审核人现在获得与执行人一致的 `authorized_by` 指挥权校验与正常执行档位（支持 Claude、Codex、agy、pi 原生读代码、跑测试、做复现实验）；已交付但未审核的任务不再回派给执行人，缺失审核人时自动路由直属上级或升级给 owner；第一次空转后补回 15 分钟冷却，避免数秒内连催触发熔断；周期任务完成本轮后通过 `cycleDone` 推算下一轮 `notBefore` 并清零轮次计数，不再借壳 `blocked`。

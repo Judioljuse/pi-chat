@@ -287,3 +287,72 @@ func TestV1221RecurringCycleDoneAndRunNow(t *testing.T) {
 		t.Fatalf("expected 1 cycle_done event, got %d", evCount)
 	}
 }
+
+func TestV1222CloseoutWithNonZeroHandoffSeqAndNoAssigneeRedispach(t *testing.T) {
+	e := newEnv(t)
+	owner := e.human("owner")
+	g := owner.group("closeout-fix")
+	dev := e.agent(owner, "Dev", g)
+	qa := e.agent(owner, "QA", g)
+
+	// Simulate real agents whose handoff_note_seq > 0 after handoffs/resets.
+	if _, err := e.s.db.W.Exec(`UPDATE principals SET handoff_note_seq=3 WHERE id IN (?,?)`, dev.id, qa.id); err != nil {
+		t.Fatal(err)
+	}
+
+	task := taskOf(owner.ok("POST", "/groups/"+g+"/tasks", obj{
+		"title":      "High risk reviewed card",
+		"assigneeId": dev.id,
+		"reviewerId": qa.id,
+		"risk":       "high",
+		"status":     "doing",
+		"dependsOn":  []string{},
+	}))
+	id := task["id"].(string)
+	dSeq := dev.send(g, obj{"text": "delivered report #1 with checks", "ignoreNew": true})["message"].(obj)["seq"]
+	dev.ok("PATCH", "/tasks/"+id, obj{"deliverySeq": dSeq})
+
+	// Put task into blocked+retry (reproducing t_i5lfm3emxmfgxyoa before review=pass).
+	if _, err := e.s.db.W.Exec(`UPDATE tasks SET status='blocked', blocker_kind='retry', blocked_by='old wait', block_count=1 WHERE id=?`, id); err != nil {
+		t.Fatal(err)
+	}
+
+	passed := taskOf(qa.ok("PATCH", "/tasks/"+id, obj{"review": "pass"}))
+	if passed["status"] != "doing" || passed["blockedBy"] != "" || passed["blockerKind"] != "" || passed["reviewedBy"] != qa.id {
+		t.Fatalf("expected review=pass to clear blocked and keep doing with reviewedBy=%s, got %v", qa.id, passed)
+	}
+	var decCnt int
+	e.s.db.R.QueryRow(`SELECT COUNT(*) FROM decisions WHERE task_id=? AND status='open' AND approval_kind='closeout' AND ask_to=?`, id, owner.id).Scan(&decCnt)
+	if decCnt != 1 {
+		t.Fatalf("expected 1 open closeout decision with handoff_note_seq>0, got %d", decCnt)
+	}
+
+	// Simulate an already-reviewed blocked+escalated card with no open decision (SV state).
+	// 1) dispatchHint(dev) must NEVER re-dispatch dev.
+	e.s.db.W.Exec(`DELETE FROM decisions WHERE task_id=?`, id)
+	e.s.db.W.Exec(`UPDATE tasks SET status='blocked', blocker_kind='retry', blocked_by='stale', dispatch_state='active', next_dispatch_at=0 WHERE id=?`, id)
+	sub := e.s.hub.subscribe(dev.id, true)
+	defer e.s.hub.unsubscribe(sub)
+	e.s.dispatchHint(dev.id)
+	var devDisp int
+	e.s.db.R.QueryRow(`SELECT COUNT(*) FROM messages WHERE group_id=? AND json_extract(meta,'$.type')='task_dispatch' AND json_extract(meta,'$.taskId')=? AND json_extract(meta,'$.agentId')=?`, g, id, dev.id).Scan(&devDisp)
+	if devDisp != 0 {
+		t.Fatalf("expected 0 dispatches back to assignee for already-reviewed high-risk task, got %d", devDisp)
+	}
+
+	// 2) dispatchTick self-heals escalated/blocked already-reviewed cards without open closeout decision.
+	e.s.db.W.Exec(`DELETE FROM decisions WHERE task_id=?`, id)
+	e.s.db.W.Exec(`UPDATE tasks SET status='blocked', blocker_kind='retry', blocked_by='stale', dispatch_state='escalated' WHERE id=?`, id)
+	e.s.dispatchTick()
+	healed, err := e.s.loadTask(e.s.db.R, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if healed.Status != "doing" || healed.BlockedBy != "" || healed.BlockerKind != "" {
+		t.Fatalf("expected dispatchTick self-heal to clear blocked, got status=%s blockedBy=%q blockerKind=%q", healed.Status, healed.BlockedBy, healed.BlockerKind)
+	}
+	e.s.db.R.QueryRow(`SELECT COUNT(*) FROM decisions WHERE task_id=? AND status='open' AND approval_kind='closeout'`, id).Scan(&decCnt)
+	if decCnt != 1 {
+		t.Fatalf("expected dispatchTick self-heal to create 1 open closeout decision, got %d", decCnt)
+	}
+}

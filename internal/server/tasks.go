@@ -718,10 +718,7 @@ func (s *Server) updateTaskUsing(a *actor, id string, p taskPatch, transact func
 			st := "done"
 			if run == nil && t.LeadID == "" && a.isAgent() && !p.changesEvidence() && !p.SetAssignee && p.Title == nil && p.Risk == nil && t.Risk == "high" && t.DeliverySeq > 0 && t.DeliveredBy != a.ID && (t.ReviewerID == "" || t.ReviewerID == a.ID) && s.highNeedsOwner(tx, t.AssigneeID, a.ID) {
 				if !taskApproved(tx, t.ID, t.AssigneeID, a.OwnerID) {
-					st = t.Status
-					if st == "todo" {
-						st = "doing"
-					}
+					st = "doing"
 					autoCloseout = true
 				}
 			}
@@ -1035,6 +1032,11 @@ func (s *Server) updateTaskUsing(a *actor, id string, p taskPatch, transact func
 			// Store the new explanation only after that trigger has finished.
 			if p.BlockedBy != nil && !p.CycleDone {
 				if _, err := tx.Exec(`UPDATE tasks SET blocked_by=?,block_count=? WHERE id=?`, newCause, newCount, id); err != nil {
+					return err
+				}
+			}
+			if autoCloseout {
+				if _, err := tx.Exec(`UPDATE tasks SET blocked_by='', block_count=0, blocker_kind='', blocked_at=0, next_dispatch_at=0 WHERE id=?`, id); err != nil {
 					return err
 				}
 			}

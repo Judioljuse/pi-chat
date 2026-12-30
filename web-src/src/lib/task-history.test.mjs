@@ -324,3 +324,16 @@ test('recurring standby tasks stay calm in active section instead of trouble/his
   const [due] = goals({ ...rec, notBefore: now - 1000 })
   assert.equal(due.phase, 'todo')
 })
+
+test('reviewed high-risk task renders as awaiting owner approval instead of blocked', () => {
+  const reviewed = card('hr-pass', {
+    status: 'blocked',
+    risk: 'high',
+    independentReview: true,
+    deliverySeq: 5545,
+    reviewedBy: 'a_lead',
+    blockedBy: '等待 owner 结卡',
+  })
+  const [g] = goals(reviewed)
+  assert.equal(g.phase, 'approval')
+})

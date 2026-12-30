@@ -137,6 +137,14 @@ func needsReview(t *taskRow) bool {
 	return t != nil && t.DeliverySeq > 0 && t.ReviewedBy == "" && (t.IndependentReview || t.ReviewerID != "" || t.Risk == "high")
 }
 
+// needsOwnerCloseout reports a high-risk task that already passed independent
+// review and now awaits owner closeout approval (never re-dispatch to assignee).
+func needsOwnerCloseout(q querier, s *Server, t *taskRow) bool {
+	return t != nil && t.Risk == "high" && t.DeliverySeq > 0 && t.ReviewedBy != "" &&
+		t.Status != "done" && t.Status != "cancelled" && t.LeadID == "" &&
+		s.highNeedsOwner(q, t.AssigneeID, t.ReviewedBy)
+}
+
 func findDirectSupervisorInGroup(q querier, gid, agentID string) string {
 	if gid == "" || agentID == "" {
 		return ""
@@ -621,7 +629,8 @@ func (s *Server) ensureCloseoutDecision(taskID string) {
 	}
 	id := store.NewID("d_")
 	var poster actor
-	s.db.R.QueryRow(`SELECT id,kind,name,display_name,coalesce(owner_id,'') FROM principals WHERE id=?`, posterID).Scan(&poster.ID, &poster.Kind, &poster.Name, &poster.DisplayName, &poster.OwnerID)
+	s.db.R.QueryRow(`SELECT id,kind,name,display_name,coalesce(owner_id,''),handoff_note_seq FROM principals WHERE id=? AND disabled=0 AND deleted_at IS NULL`, posterID).
+		Scan(&poster.ID, &poster.Kind, &poster.Name, &poster.DisplayName, &poster.OwnerID, &poster.AuthorityVersion)
 	if poster.ID == "" {
 		return
 	}
@@ -632,13 +641,27 @@ func (s *Server) ensureCloseoutDecision(taskID string) {
 		if openDup {
 			return errf(409, "conflict", "此任务已有待处理的审批，不要重复申请")
 		}
-		_, err := tx.Exec(`INSERT INTO decisions(id,group_id,seq,agent_id,ask_to,question,options,created_at,task_id,changes,urgent,task_approval,approval_kind,details) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-			id, targetGroup, seq, poster.ID, ownerID, q, string(optJSON), now(), t.ID, nil, 0, "pending", "closeout", details.encode())
-		return err
+		if _, err := tx.Exec(`INSERT INTO decisions(id,group_id,seq,agent_id,ask_to,question,options,created_at,task_id,changes,urgent,task_approval,approval_kind,details) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			id, targetGroup, seq, poster.ID, ownerID, q, string(optJSON), now(), t.ID, nil, 0, "pending", "closeout", details.encode()); err != nil {
+			return err
+		}
+		if t.Status == "blocked" {
+			if _, err := tx.Exec(`UPDATE tasks SET status='doing', blocked_by='', block_count=0, blocker_kind='', blocked_at=0, next_dispatch_at=0, dispatch_attempts=0, updated_at=? WHERE id=? AND status='blocked'`, now(), taskID); err != nil {
+				return err
+			}
+		}
+		return nil
 	}
-	if _, err := s.postMessage(&poster, nil, targetGroup, sendReq{Text: text, Mentions: []string{ownerID}, IgnoreNew: true, saveDecision: save}); err == nil {
-		s.emitDecision(targetGroup, id)
+	if _, err := s.postMessage(&poster, nil, targetGroup, sendReq{Text: text, Mentions: []string{ownerID}, IgnoreNew: true, saveDecision: save}); err != nil {
+		s.log.Warn("closeout decision failed", "task", taskID, "err", err)
+		return
 	}
+	if updated, err := s.loadTask(s.db.R, taskID); err == nil {
+		_ = s.tx(func(tx *sql.Tx, after *[]func()) error {
+			return s.emitTask(tx, after, updated, false)
+		})
+	}
+	s.emitDecision(targetGroup, id)
 }
 
 func (s *Server) findOwnerDM(ownerID, agentID string) string {
@@ -849,6 +872,13 @@ func (s *Server) dispatchHint(agentID string) {
 		if t.DecisionState == "open" {
 			continue
 		}
+		if needsOwnerCloseout(s.db.R, s, t) {
+			if s.getDispatchMode() == "active" {
+				tid := t.ID
+				go s.ensureCloseoutDecision(tid)
+			}
+			continue
+		}
 		role := "assignee"
 		if needsReview(t) {
 			if t.ReviewerID == agentID {
@@ -1051,6 +1081,26 @@ func (s *Server) dispatchTick() {
 		}
 	}
 
+	// 2b. Self-heal already-reviewed high-risk tasks missing an open closeout decision.
+	if s.getDispatchMode() == "active" {
+		rows, err := s.db.R.Query(taskSelect + ` WHERE coalesce(sl.archived,0)=0
+			AND t.status IN ('todo','doing','blocked') AND t.risk='high'
+			AND t.delivery_seq>0 AND t.reviewed_by IS NOT NULL
+			AND t.lead_id IS NULL AND t.freeze_reason=''
+			AND t.dispatch_state IN ('active','escalated')
+			AND NOT EXISTS(SELECT 1 FROM decisions d WHERE d.task_id=t.id AND d.status='open')
+			LIMIT 20`)
+		if err == nil {
+			reviewed, _ := scanTasks(rows, nil)
+			for i := range reviewed {
+				t := &reviewed[i]
+				if needsOwnerCloseout(s.db.R, s, t) && !taskApproved(s.db.R, t.ID, t.AssigneeID, "") {
+					s.ensureCloseoutDecision(t.ID)
+				}
+			}
+		}
+	}
+
 	// 3. Collect agents with active actionable work waiting.
 	rows, err := s.db.R.Query(`SELECT t.id, t.group_id, COALESCE(t.assignee_id,''), COALESCE(t.reviewer_id,''), t.delivery_seq, COALESCE(t.reviewed_by,''), t.independent_review, t.risk, COALESCE(t.delivered_by,''), COALESCE(t.created_by,''), t.title
 		FROM live_tasks t LEFT JOIN swarm_links sl ON sl.task_id=t.id
@@ -1081,6 +1131,9 @@ func (s *Server) dispatchTick() {
 	waiting := map[string]string{}
 	var missingRev []waitItem
 	for _, it := range items {
+		if it.risk == "high" && it.delivSeq > 0 && it.reviewed != "" {
+			continue
+		}
 		target := it.assignee
 		if it.delivSeq > 0 && it.reviewed == "" && (it.indReview || it.reviewer != "" || it.risk == "high") {
 			if it.reviewer != "" {

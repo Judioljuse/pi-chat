@@ -2,6 +2,19 @@
 
 **English** · [简体中文](CHANGELOG.md)
 
+## v1.22.2
+
+**Fixes high-risk tasks staying stuck as `blocked` and re-dispatching to assignees after passing independent review without an owner closeout card.** Within 15 seconds of upgrading, the dispatcher automatically self-heals already-reviewed high-risk tasks missing an open closeout decision (clears stale `blocked` state and posts the owner closeout card).
+
+### Fixes
+
+- **Fixed silent closeout decision failures**: `ensureCloseoutDecision` did not scan `handoff_note_seq` into `poster.AuthorityVersion`, causing `currentActor` to reject closeout cards with `409 authority_changed` for any agent with `handoff_note_seq > 0` while swallowing the error. Now loads `handoff_note_seq`, requires `disabled=0 AND deleted_at IS NULL`, and logs failures.
+- **Clear stale `blocked` on `review="pass"`**: When `review="pass"` triggers `autoCloseout` on a high-risk task, status moves to `doing` and `blocked_by`, `block_count`, `blocker_kind`, `blocked_at` and `next_dispatch_at` are cleared.
+- **Never re-dispatch reviewed high-risk tasks awaiting closeout**: Added `needsOwnerCloseout` guards in `dispatchHint` and `dispatchTick`. Added a self-healing pass in `dispatchTick` that clears stale `blocked` status and opens the missing `closeout` decision card for already-reviewed high-risk tasks (including `escalated` ones).
+- **Clearer UI phase**: High-risk tasks that are delivered and reviewed but not yet closed render as "Awaiting approval" instead of "Blocked" (or "Needs your decision" once the decision card is open).
+
+[All changes since v1.22.1](https://github.com/Judioljuse/pi-chat/compare/v1.22.1...v1.22.2)
+
 ## v1.22.1
 
 **Fixes three dispatcher bugs observed in v1.22.0 production and introduces first-class recurring tasks (`recurrence` + `cycleDone`).** Independent reviewers now receive the same `authorized_by` command check and normal execution tier as assignees (allowing Claude, Codex, agy and pi reviewers to read code, run tests and reproduce results natively). Delivered unreviewed tasks are never re-dispatched back to their assignees; missing reviewers auto-route to a direct supervisor or escalate to the owner. A 15-minute cooldown prevents rapid spin-breaker loops after the first empty run, and recurring tasks advance to their next window via `cycleDone` instead of abusing `blocked`.
