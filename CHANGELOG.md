@@ -2,6 +2,39 @@
 
 [English](CHANGELOG.en.md) · **简体中文**
 
+## v1.22.0
+
+**任务现在会在交付、独立审核、owner 审批和下游依赖之间自动接力；事前授权（`authorize`）与事后验收（`closeout`）彻底拆分，并增加最早开始时间门禁（`notBefore`）；任务总览改为四段式指挥官看板，同时静音后台工作区、默认冻结升级前的存量未结任务（`legacy_paused`）待人工按需恢复。**
+
+**升级建议** 先独立备份数据目录并检查磁盘空间（v1.21.2 在线更新前会先写入 `<数据目录>/bin/pre-1.21.2.db.gz`），再更新服务端，最后更新各台机器上的监听器。首次启动会在独立连接上先关闭外键约束、再开启事务将 SQLite 从结构 60 升至 61，并逐表核对 8 张核心表迁移前后行数 1:1 一致及 0 外键错误。所有升级前未结任务默认设为 `legacy_paused`（升级瞬间 0 自动唤醒），可在任务页通过「批量处理」按需恢复或取消。管理员也可通过 `PUT /api/v1/admin/dispatch` 将调度器切换至 `shadow` 观察模式。
+
+### 自动接力、时间门禁与审批分流
+
+- 新增 `cancelled` 终态。取消任务必须填写 `cancelReason`，若任务仍有关联的运行中后台作业则拒绝取消；指定 `supersededBy` 时自动改挂下游 `dependsOn`，未指定替代任务时升级唤醒上级或 owner 裁决。
+- 新增 `notBefore` 最早可执行时间门禁（支持 Unix 时间戳、`HH:MM` 或 RFC 3339）。未到时间前禁止 Agent 提前交付或结案。
+- 审批接口新增显式 `approvalKind`（`authorize` 事前授权 / `closeout` 事后验收）：批准 `authorize` 仅解除阻塞并记录授权人，绝不将任务标为 `done`，且会等到 `notBefore` 到达后才唤醒执行人；申请 `closeout` 校验已提交交付及必需的独立审核，批准时在同一事务内将非 Swarm 任务标为 `done` 并解锁下游。未传 `approvalKind` 的旧调用保持原有按钮与行为，兼容现有流程与 Swarm 审批。
+- 普通高风险任务（未设置 `leadId`）由 Agent 审核通过（`review="pass"`）时，改为记录 `reviewedBy` 并自动为 owner 发起 `closeout` 决定卡，不再直接返回 `409`。
+- 区分依赖边就绪条件：`reviewOf` 在原任务提交交付（`doing` 且 `deliverySeq > 0`）后即就绪；`reworkOf` 在被打回或受阻后就绪；无交付的归档结案前置（`closedRecord`）不会静默启动下游，改为升级请求确认。
+- 在群聊或私聊中被唤醒的具指挥权 `run token`，可以继续向自己的专属工作区（`work_of == agentId`）创建 `alarms` 和绑定 `taskId` 的 `jobs` 并保留 `commander=true`。
+
+### 主动推活调度器、权限隔离与熔断治理
+
+- 新增事件驱动 + 每 15 秒空闲拉取的任务调度器（支持 `active | shadow` 双模式，管理员通过 `GET/PUT /api/v1/admin/dispatch` 查看 `dispatch_shadow_log` 并切换），统一受群级每小时唤醒预算限制。
+- 增加 `authorized_by` 权限校验：无权指挥目标 Agent 的成员建卡或指派时，调度器不会自动签发指挥档令牌，而是将任务置为 `escalated` 并向 owner 发起 `authorize` 决定卡。
+- 对无指挥关系的同级 `reviewer`，签发受限只读 `run token` 与服务端窄作用域，仅允许对派发的任务提交 `review="pass"` 或 `"reject"`。
+- 实现 15 分钟接单租约防重入与硬状态跃迁熔断器：仅修改 `progress` 或 `note` 不再清零 `dispatch_attempts` 与 `last_active_at`；连续 2 次无状态跃迁空转或累计达 6 次自动派发即置为 `escalated` 停发并升级；网关或运行失败（`ok=false`）走退避而不消耗业务空转次数。
+- 仅当有可执行工作正在等待离线成员时开始离线计时（30 分钟预警上级、60 分钟升级改派）；`retry` 阻塞超 24 小时也会升级。升级链沿「责任人 → 在线直属/隔级上级 → 人类 owner」行走，顶层指挥官卡住时必定落到人类待决定卡。
+- Agent 主动将任务设为 `blocked` 时须绑定唤醒源 `blockerKind`（`decision`、`upstream` 或带 `checkMinutes` 的 `retry`），未创建关联决定卡前拒绝口头「等待 owner 批准」的阻塞。
+
+### 指挥官四段式任务中心与后台工作区静音
+
+- 左侧栏将 `work_of` 私有工作区收至底部默认折叠的「后台工作区」，为人类成员静音其中的系统与定时消息未读及 `@我` 角标，自动隐藏已删除且无活跃任务的工作区；聊天列表自动隐藏 `meta.silent` 静默消息。
+- 目标归组不再按永久部门筐前缀（如「运行保障」「研究支持」「日常运维」「工程基建」「平台开发」等）或跨目标 `dependsOn` 合并主线：仅按 `Swarm`、`parentTaskId`、`reviewOf`/`reworkOf` 及具体工作流前缀归组，跨目标依赖改为可点击跳转的外部前置标签。
+- 任务总览改为四段式布局（「需要你介入」「正在推进」「团队排障中」，以及默认折叠的「历史积压与已结」），统一按 `lastActiveAt` 判定陈旧并保护有运行中作业、待答复决定或未来 `notBefore` 的任务。目标卡展示四行白话摘要及「去决定」「恢复调度」快捷入口；详情页改为纵向三段式流水线（「已完成前置」「当前推进」「后续待解锁」），并修复历史区折叠时仍显示「加载更多」的问题。
+- 新增 `legacy_paused` 批量处理向导（对接 `POST /api/v1/tasks/bulk-cancel` 与 `POST /api/v1/tasks/{id}/resume-dispatch`）；指挥官运行可通过 `GET /tasks?mine=true` 与 MCP `task_list(mine: true)` 跨群查询本人任务（保持原有 `GET /tasks?assignee=me` 单群范围不变）；允许同一 owner 下属的两个私有工作区之间声明 `dependsOn` 并补齐删卡引用保护。
+
+[查看与 v1.21.2 的完整差异](https://github.com/Judioljuse/pi-chat/compare/v1.21.2...v1.22.0)
+
 ## v1.21.2
 
 **打开群聊时先看消息，任务列表按需加载，整理任务时能分清已处理、失败和排队，断线重连后也更少遇到消息或任务状态跳回旧值。** 本次还改进了手机操作、审批刷新和在线更新前的备份。

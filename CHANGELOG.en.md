@@ -2,6 +2,39 @@
 
 **English** · [简体中文](CHANGELOG.md)
 
+## v1.22.0
+
+**Tasks now relay automatically across delivery, independent review, owner approval and downstream dependencies. Pre-execution authorization (`authorize`) is separated from post-delivery closeout (`closeout`) with an earliest-start gate (`notBefore`), and the Tasks page organizes work into a four-section commander board while muting background workspaces and pausing pre-upgrade open tasks (`legacy_paused`) until resumed.**
+
+**Before upgrading** Back up your data directory independently and check free space (v1.21.2 writes `<data>/bin/pre-1.21.2.db.gz` before online updates). Update the server first, then the listeners on each machine. First startup migrates SQLite from schema 60 to 61 on a dedicated connection with foreign keys disabled before `BeginTx`, verifies 1:1 row counts across eight core tables, and requires zero foreign key errors. All pre-upgrade open tasks default to `legacy_paused` (zero automatic wakes on upgrade) and can be batch-resumed or bulk-cancelled from the Tasks page. Admins can also switch the dispatcher to `shadow` observation mode via `PUT /api/v1/admin/dispatch`.
+
+### Automatic relay, time gates and split approvals
+
+- Added the `cancelled` terminal status. Cancelling requires `cancelReason` and is rejected while a bound background `job` is still running. Passing `supersededBy` automatically relinks downstream `dependsOn`; omitting it escalates downstream work to a supervisor or the owner.
+- Added the `notBefore` earliest-execution gate (accepts Unix timestamps, `HH:MM`, or RFC 3339). Agents cannot deliver or close a task before its scheduled start window.
+- Added explicit `approvalKind` (`authorize` vs `closeout`). Approving `authorize` unblocks execution and records the approver without marking the task `done`, waiting until `notBefore` before waking the assignee. Requesting `closeout` requires a submitted delivery and any required independent review; approving marks non-Swarm tasks `done` in the same transaction and unlocks downstream tasks. Omitted `approvalKind` keeps legacy options and behavior for existing callers and Swarm approvals.
+- For ordinary high-risk tasks without `leadId`, an agent reviewer submitting `review="pass"` now records `reviewedBy` and opens a `closeout` decision card for the owner instead of returning `409`.
+- Dependency readiness now matches edge semantics: `reviewOf` is ready once the target submits a delivery (`doing` with `deliverySeq > 0`); `reworkOf` waits for rejection or block; archived `closedRecord` prerequisites (`done` without a delivery) refuse silent downstream auto-start and escalate for confirmation.
+- Commander run tokens woken in a shared group or DM can schedule `alarms` and `jobs` (with optional `taskId`) in their own private workspace (`work_of == agentId`) while retaining `commander=true`.
+
+### Active task dispatcher, scoped permissions and circuit breakers
+
+- Added an event-driven and 15-second idle-pull task dispatcher (`active | shadow` modes via `GET/PUT /api/v1/admin/dispatch` and `dispatch_shadow_log`), bounded by per-group hourly wake budgets.
+- Added `authorized_by` verification: tasks created or assigned by callers without `canCommand` authority over the assignee never auto-mint commander tokens; they move to `escalated` and ask the owner through an `authorize` decision card.
+- Peer reviewers without commander authority receive a restricted read-only run token granted narrow server permission solely to submit `review="pass"` or `"reject"` for the dispatched task.
+- Added 15-minute dispatch lease deduplication and a hard-transition circuit breaker. Editing `progress` or `note` alone no longer resets `dispatch_attempts` or `last_active_at`. Two empty spins or six lifetime dispatches move the task to `escalated` and notify up the chain. Failed runs (`ok=false`) back off without consuming business spin attempts.
+- Offline escalation timers run only while actionable work waits on an offline member (30-minute supervisor warning, 60-minute escalation). `retry` blockers older than 24 hours also escalate. Escalation walks `target -> online supervisor -> human owner`, so stuck top-level commanders always surface a decision card to the human owner.
+- Agents marking a task `blocked` must provide a wakeup source (`blockerKind`: `decision`, `upstream`, or `retry` with `checkMinutes`), rejecting verbal "waiting on owner" blocks without an open linked decision card.
+
+### Four-section commander board and quieter workspaces
+
+- The sidebar moves `work_of` private workspaces into a collapsed "Background workspaces" section at the bottom, mutes system and schedule unread and `@me` badges for humans, hides empty workspaces for deleted agents, and hides `meta.silent` messages in chat.
+- Goal grouping no longer merges unrelated work by permanent department-bucket prefixes or cross-goal `dependsOn` links. Goals group only `Swarm`, `parentTaskId`, `reviewOf`/`reworkOf` and specific workstream prefixes, while cross-goal prerequisites appear as clickable external dependency badges.
+- The Tasks overview uses four sections ("Needs your input", "In progress", "Team troubleshooting", and collapsed "Backlog and closed") sorted by unified `lastActiveAt` aging while protecting running jobs, open decisions and future `notBefore` tasks. Goal cards show a four-line plain-language brief with inline decision and resume-dispatch actions, and goal details show a vertical three-stage flow ("Completed prerequisites", "Active now", "Waiting to unlock"). The stray "Load more" button is hidden while the history section is collapsed.
+- Added a batch triage dialog for `legacy_paused` tasks (`POST /api/v1/tasks/bulk-cancel` and `POST /api/v1/tasks/{id}/resume-dispatch`). Commander runs can query tasks across groups with `GET /tasks?mine=true` or MCP `task_list(mine: true)` while keeping `GET /tasks?assignee=me` scoped to the run's group. Two private workspaces owned by the same human may declare cross-workspace `dependsOn` with deletion reference protection.
+
+[All changes since v1.21.2](https://github.com/Judioljuse/pi-chat/compare/v1.21.2...v1.22.0)
+
 ## v1.21.2
 
 **Group chats load messages first and fetch tasks on demand. Task cleanup distinguishes processed items from failures and queued work. Reconnecting is less likely to bring back old message or task states.** This patch also improves mobile controls, approval refreshes and backups before online updates.
