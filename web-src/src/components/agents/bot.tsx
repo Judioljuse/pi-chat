@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
+import { Memories } from './memories'
 import { Play, Plus, Trash2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
@@ -11,13 +12,6 @@ import { t, tk, tp } from '@/lib/t'
 import { fail, notify, useStore } from '@/lib/store'
 import type { Agent } from '@/lib/types'
 import { cn } from '@/lib/utils'
-
-interface Memory {
-  id: string
-  content: string
-  source: 'agent' | 'owner'
-  updatedAt: number
-}
 
 export function Block({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
   return (
@@ -66,103 +60,6 @@ function SoulEditor({ a, onSave }: { a: Agent; onSave: (soul: string) => Promise
           </Button>
         </div>
       )}
-    </Block>
-  )
-}
-
-/** Long-term memories kept on the server: the bot writes them with memory_write, the owner can edit. */
-function Memories({ a }: { a: Agent }) {
-  const [list, setList] = useState<Memory[] | null>(null)
-  const [draft, setDraft] = useState('')
-  const [editing, setEditing] = useState<{ id: string; text: string } | null>(null)
-  const loadSeq = useRef(0)
-  const load = () => {
-    const seq = ++loadSeq.current
-    return api<{ memories: Memory[] }>('GET', `/agents/${a.id}/memories`).then(
-      (r) => { if (seq === loadSeq.current) setList(r.memories ?? []) },
-      () => { if (seq === loadSeq.current) setList([]) },
-    )
-  }
-  useEffect(() => {
-    load()
-    return () => { loadSeq.current++ }
-  }, [a.id])
-  const run = async (f: () => Promise<unknown>, ok: string) => {
-    try {
-      await f()
-      notify(ok)
-      await load()
-    } catch (e) {
-      fail(e)
-    }
-  }
-  return (
-    <Block label={list ? t('长期记忆（{n}）', { n: list.length }) : t('长期记忆')} hint={t('agent 用 memory_write 记下以后用得上的事，最近 50 条每次运行都会放进提示词。你可以在这里加、改、删。')}>
-      {list && list.length > 0 && (
-        <ul className="flex max-h-72 flex-col gap-1 overflow-y-auto rounded-control border border-border bg-background p-1.5">
-          {list.map((m) => (
-            <li key={m.id} className="group/mem flex items-start gap-2 rounded-chip px-1.5 py-1 hover:bg-accent/50">
-              {editing?.id === m.id ? (
-                <form
-                  className="flex flex-1 flex-col gap-1.5"
-                  onSubmit={(e) => {
-                    e.preventDefault()
-                    run(() => api('PATCH', `/memories/${m.id}`, { content: editing.text }), t('已修改')).then(() => setEditing(null))
-                  }}
-                >
-                  <Textarea rows={2} maxLength={1000} value={editing.text} onChange={(e) => setEditing({ id: m.id, text: e.target.value })} className="bg-card text-[12.5px]" />
-                  <div className="flex gap-1.5">
-                    <Button type="submit" size="sm" disabled={!editing.text.trim()}>
-                      {t('保存')}
-                    </Button>
-                    <Button type="button" size="sm" variant="ghost" onClick={() => setEditing(null)}>
-                      {t('取消')}
-                    </Button>
-                  </div>
-                </form>
-              ) : (
-                <>
-                  <button type="button" onClick={() => setEditing({ id: m.id, text: m.content })} className="min-w-0 flex-1 text-left text-[12.5px] whitespace-pre-wrap text-body" title={t('点一下修改')}>
-                    {m.content}
-                    <span className="ml-1.5 text-[11px] text-muted-foreground">
-                      {m.source === 'owner' ? t('你写的') : t('agent 记的')} · {fmtTime(m.updatedAt)}
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    aria-label={t('删除这条记忆')}
-                    onClick={() => run(() => api('DELETE', `/memories/${m.id}`), t('已删除'))}
-                    className="grid size-6 shrink-0 place-items-center rounded-chip text-muted-foreground opacity-0 group-hover/mem:opacity-100 hover:text-destructive focus-visible:opacity-100 pointer-coarse:opacity-100 [&_svg]:size-3.5"
-                  >
-                    <Trash2 />
-                  </button>
-                </>
-              )}
-            </li>
-          ))}
-        </ul>
-      )}
-      {list && list.length === 0 && <p className="text-[12.5px] text-muted-foreground">{t('还没有记忆。')}</p>}
-      <form
-        className="flex gap-1.5"
-        onSubmit={(e) => {
-          e.preventDefault()
-          if (draft.trim()) run(() => api('POST', `/agents/${a.id}/memories`, { content: draft.trim() }), t('已记下')).then(() => setDraft(''))
-        }}
-      >
-        <input
-          value={draft}
-          onChange={(e) => setDraft(e.target.value)}
-          maxLength={1000}
-          placeholder={t('替它记一条，例如：owner 喜欢先看结论再看细节')}
-          aria-label={t('新记忆')}
-          className="h-8 min-w-0 flex-1 rounded-control border border-input bg-background px-2.5 text-[13px] outline-none focus-visible:border-ring"
-        />
-        <Button type="submit" size="sm" variant="outline" className="h-8" disabled={!draft.trim()}>
-          <Plus />
-          {t('记下')}
-        </Button>
-      </form>
     </Block>
   )
 }
@@ -246,7 +143,7 @@ const TIDY: Preset = {
   name: tk('整理记忆'),
   at: '02:00',
   prompt:
-    tk('整理你的长期记忆：用 memory_list 看一遍全部记忆，把过时的、重复的、记错的用 memory_forget 删掉；几条说同一件事的，合并成一条新的（memory_write）再删掉旧的；今天新学到的偏好和约定补记下来。做完只回复一句：删了几条、合并了几条、新记了几条。'),
+    tk('只在当前私聊交接，工作进度查原任务。用 memory_write 写一条以「交接：」开头的简短提示，说明下次该查看什么。无待办就写「交接：无待办」。不要复制其他群的内容或改动长期记忆。保存成功输出 [SILENT]，失败请说明原因。'),
 }
 
 /** Recurring tasks the owner sets for the agent: daily at HH:MM or every N minutes. */
@@ -451,10 +348,10 @@ function PromptView({ a }: { a: Agent }) {
     [t('直接下属'), o?.reports?.length ? o.reports.map((r) => (r.title ? t('{name}（{title}）', { name: r.name, title: r.title }) : r.name)).join(t('、')) : ''],
     [t('灵魂'), a.soul ?? ''],
     [t('长期说明'), a.ownerNotes ?? ''],
-    [t('长期记忆'), memCount ? tp('{n} 条（最近 50 条会放进提示词）', memCount) : ''],
+    [t('长期记忆'), memCount ? tp('{n} 条记录，每次最多选 3 条', memCount) : ''],
   ]
   return (
-    <Block label={t('它收到的提示词')} hint={t('每次运行时，这些内容会放进它的提示词。在这里确认你改的设定已经生效。')}>
+    <Block label={t('它收到的提示词')} hint={t('这里列出可用的设定。每次按任务、群和权限选择相关内容。')}>
       <div className="flex flex-col gap-1 text-[12.5px]">
         <span className="text-muted-foreground">
           {last
@@ -487,7 +384,7 @@ export function BotSettings({ a, onSaveSoul }: { a: Agent; onSaveSoul: (soul: st
     <>
       <PromptView a={a} />
       <SoulEditor a={a} onSave={onSaveSoul} />
-      <Memories a={a} />
+      <Memories key={a.id} agentId={a.id} />
       <Schedules a={a} />
       <OrgLine a={a} />
     </>

@@ -916,7 +916,7 @@ function ContextLimit({ a, onSave }: { a: Agent; onSave: (n: number) => void }) 
   return (
     <Row
       label={t('上下文上限')}
-      hint={t('一次运行结束时，如果会话的上下文超过这个大小，下一次运行就换新会话（灵魂、长期记忆、任务和最近的群消息都会带上）。会话越长越费 token，也越容易答偏。每晚整理记忆后也会换新会话。')}
+      hint={t('超过上限后，下次运行换新会话。仅带入当前允许查看的任务和记忆。夜间整理要先确认交接保存成功，再换新会话。')}
     >
       <div className="flex flex-wrap items-center gap-2">
         <Select value={String(cur)} onValueChange={(v) => Number(v) !== cur && onSave(Number(v))}>
