@@ -4,19 +4,17 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { setTimeout as pause } from 'node:timers/promises';
-import { createLoopbackEnv, startLoopbackServer } from './lib/loopback-server.mjs';
+import { startLoopbackServer } from './lib/loopback-server.mjs';
 
 const bin = resolve(process.argv[2]);
 const src = resolve(process.argv[3] || 'listener/pichat-listen.mjs');
-const { dir: home, env } = createLoopbackEnv('pichat-plan-');
-Object.assign(process.env, env, { PICHAT_HOME: home, PICHAT_AGY_BIN: join(home, 'agy-stub'),
-  PICHAT_CLAUDE_BIN: process.execPath });
-const { Listener, coordTool } = await import(pathToFileURL(src));
-let srv, base = '', cookie = '';
+const srv = await startLoopbackServer(bin, { prefix: 'pichat-plan-', pollMs: 75 });
+const { dir: home, env, base } = srv;
+let Listener, cookie = '';
 
 async function call(method, path, body, token) {
   const res = await fetch(base + '/api/v1' + path, { method, headers: { Origin: base, 'Content-Type': 'application/json',
@@ -70,8 +68,11 @@ function command(child, name, body) {
 }
 
 try {
-  srv = await startLoopbackServer(bin, { dir: home, env, pollMs: 75 });
-  base = srv.base;
+  Object.assign(process.env, env, { PICHAT_HOME: home, PICHAT_AGY_BIN: join(home, 'agy-stub'),
+    PICHAT_CLAUDE_BIN: process.execPath });
+  const listenerModule = await import(pathToFileURL(src));
+  Listener = listenerModule.Listener;
+  const { coordTool } = listenerModule;
   await call('POST', '/auth/redeem', { code: srv.code, name: 'owner', password: randomUUID(), lang: 'zh' });
   const lead = await pair('Director', 'agy'), manager = await pair('Manager', 'claude');
   const author = await pair('Analyst', 'claude'), reviewer = await pair('Auditor', 'claude');
@@ -245,6 +246,5 @@ console.log(JSON.stringify({event:'result', result:{conversation_id:'${randomUUI
   assert.equal((await index()).runs.length, 4);
   console.log('PASS: authorised agy requests one structured decision without granting it or starting new work');
 } finally {
-  if (srv) await srv.close();
-  else rmSync(home, { recursive: true, force: true });
+  await srv.close();
 }
