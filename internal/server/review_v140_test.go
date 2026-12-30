@@ -5,7 +5,6 @@ import (
 	"testing"
 )
 
-// v1.4.0 review fixes: the English "(reply to #N)" prefix and the English pairing instruction.
 func TestEnglishReplyPrefixAndPairing(t *testing.T) {
 	for _, s := range []string{"(reply to #12) hi", "(Reply to #12)hi", "（回复 #12）hi"} {
 		if got, ok := stripReplyPrefix(s); !ok || strings.TrimSpace(got) != "hi" {

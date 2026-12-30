@@ -29,7 +29,7 @@ function Block({ label, hint, children }: { label: string; hint?: string; childr
   )
 }
 
-/** The bot's soul: persona text that goes into every prompt (v0.7.0). */
+/** The bot's soul: persona text that goes into every prompt. */
 function SoulEditor({ a, onSave }: { a: Agent; onSave: (soul: string) => Promise<boolean> }) {
   const [soul, setSoul] = useState(a.soul || '')
   const [busy, setBusy] = useState(false)
@@ -163,7 +163,7 @@ function Memories({ a }: { a: Agent }) {
   )
 }
 
-/** v0.9.1: who it reports to and who reports to it; set on the org page (#/org), shown here. */
+/** Who it reports to and who reports to it; set on the org page (#/org), shown here. */
 function OrgLine({ a }: { a: Agent }) {
   const all = useStore((s) => s.agents) ?? []
   const boss = all.find((x) => x.id === a.bossId)
@@ -198,7 +198,7 @@ interface Schedule {
   enabled: boolean
   nextAt: number
   lastAt: number | null
-  /** v0.9.0: the model this schedule's firing runs on ('' = the agent's own). */
+  /** The model this schedule's firing runs on ('' = the agent's own). */
   model?: string
 }
 
@@ -214,7 +214,8 @@ interface Preset {
   place?: string
 }
 
-// v0.9.0: the CEO's two routines. The report reads the team through team_report, not the chat.
+// Built-in schedule presets (daily report, workstream check, progress patrol).
+// The report reads the team through team_report, not the chat.
 const PRESETS: Preset[] = [
   {
     name: tk('每日汇报'),
@@ -244,9 +245,9 @@ const TIDY: Preset = {
     tk('整理你的长期记忆：用 memory_list 看一遍全部记忆，把过时的、重复的、记错的用 memory_forget 删掉；几条说同一件事的，合并成一条新的（memory_write）再删掉旧的；今天新学到的偏好和约定补记下来。做完只回复一句：删了几条、合并了几条、新记了几条。'),
 }
 
-/** Recurring tasks the owner sets for the agent (v0.8.2): daily at HH:MM or every N minutes. */
+/** Recurring tasks the owner sets for the agent: daily at HH:MM or every N minutes. */
 function Schedules({ a }: { a: Agent }) {
-  // Where it can run: its owner DM, its groups and workspaces (from the server, v0.8.5).
+  // Where it can run: its owner DM, its groups and workspaces (from the server).
   const places = a.scheduleGroups ?? [{ id: 'owner-dm', name: t('和 owner 的私聊'), kind: 'dm' as const }]
   const [list, setList] = useState<Schedule[] | null>(null)
   const [draft, setDraft] = useState<{ name: string; prompt: string; mode: 'at' | 'every'; at: string; every: number; groupId: string; model: string; exceptionsOnly: boolean } | null>(null)
@@ -430,7 +431,7 @@ function Schedules({ a }: { a: Agent }) {
 }
 
 /**
- * v0.9.6: what this agent's prompt actually carries about its job, in the order it reads them, and
+ * What this agent's prompt actually carries about its job, in the order it reads them, and
  * whether its latest run got the full prompt or only what changed. For checking a setting took.
  */
 function PromptView({ a }: { a: Agent }) {
@@ -476,7 +477,7 @@ function PromptView({ a }: { a: Agent }) {
   )
 }
 
-/** v0.7.0: soul, memories and helpers in the agent card. */
+/** Prompt preview, soul, memories, schedules, and org line in the agent card. */
 export function BotSettings({ a, onSaveSoul }: { a: Agent; onSaveSoul: (soul: string) => Promise<boolean> }) {
   return (
     <>

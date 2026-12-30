@@ -1,5 +1,5 @@
 // node --test listener/pichat-listen.codex.test.mjs
-// v1.6.1 (dev group #532/#534): a restricted Codex/agy trigger from an agent stays silent instead
+// A restricted Codex/agy trigger from an agent stays silent instead
 // of posting the fixed "I'm a Codex agent" line. Real runs are driven against a stubbed server and
 // a fake codex, the same way the run-switch test does it.
 import test from 'node:test';
@@ -67,8 +67,6 @@ process.env.PICHAT_CLAUDE_BIN = path.join(bin, 'claude-not-installed');
 process.env.PICHAT_CODEX_BIN = path.join(bin, 'codex');
 process.env.PICHAT_AGY_BIN = path.join(bin, 'agy');
 process.env.PICHAT_PI_BIN = path.join(bin, 'pi-not-installed');
-// A failed run always schedules one retry 5 minutes later; those timers would hold the test
-// process open. Record live timers and clear them when the file has finished.
 // A failed run always schedules one retry 5 minutes later; those timers would hold the test process
 // open. Timers created while this file runs must not keep the event loop alive.
 const realSetTimeout = globalThis.setTimeout;
@@ -105,7 +103,7 @@ function makeListener(author, opts = {}) {
       // opts.trailing: newer messages after the trigger that this run also read (another person's
       // line the agent is not addressed in, which must be marked handled too, like a real run).
       // opts.humanThenAgent: a person @'s it first (#1), then an agent (#2) — the newest aimed
-      // message (the agent's) is the trigger, the person's must still be answered (review #30 item 1).
+      // message (the agent's) is the trigger, the person's must still be answered.
       const trailing = (opts.trailing || 0) > 0 ? [{ seq: seq + 1, kind: 'text', text: 'fyi', author: { id: 'u_other', kind: 'human' }, createdAt: Date.now(), new: true }] : [];
       if (trailing.length) seq += trailing.length;
       if (opts.humanThenAgent) {
@@ -150,7 +148,7 @@ test('1. an agent-triggered restricted Codex run posts nothing and is reported a
 });
 
 test('1f. a person who @s first and an agent after it still get the fixed reply, on the person', async () => {
-  // Review round 3 item 1: pickTrigger takes the newest aimed message, the agent's #2, so a
+  // pickTrigger takes the newest aimed message, the agent's #2, so a
   // humanAsk of "the trigger is a person" would be false and settleCapped would swallow #1.
   const l = makeListener({ id: 'a_other', kind: 'agent', canCommandYou: true }, { maxTier: 'restricted', dir: path.join(tmp, 'agent-1f'), gid: 'g_1f', humanThenAgent: true });
   await l.runJob({ groupId: 'g_1f' });
@@ -288,7 +286,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"output_tokens":2}}'
 });
 
 test('3e. the running-command flag comes from Codex item events, not from child processes', () => {
-  // v1.6.1 item b: Codex keeps its MCP servers as children for the whole run, so a live child is
+  // Codex keeps its MCP servers as children for the whole run, so a live child is
   // not evidence of work. item.started/turn.completed are.
   const p = outputParser('codex');
   assert.equal(p.commandRunning, false);
@@ -306,7 +304,7 @@ test('3e. the running-command flag comes from Codex item events, not from child 
   assert.equal(q.commandRunning, false);
 });
 test('3f. a run idle behind a long-lived MCP child (like gk / codebase-memory) is still killed', async () => {
-  // Round-1 review item b: Codex starts its MCP servers as child processes that live for the whole
+  // Codex starts its MCP servers as child processes that live for the whole
   // run. The old check counted them, so a Codex run with one could never be killed as idle. The
   // fake here does exactly that: a background `sleep 5` (the child), thread.started, and then
   // nothing — no command item is open, so the idle window must still kill it.
@@ -327,7 +325,7 @@ exec sleep 2.5
 });
 
 test('3g. a non-fatal codex error event does not clear a running command', () => {
-  // Review round 3 item 2: Codex emits top-level `error` events mid-run that do not end anything
+  // Codex emits top-level `error` events mid-run that do not end anything
   // ("Reconnecting... 1/2"). Clearing `open` on those would restart the idle kill while a command
   // is still running. Only turn.completed / turn.failed end the command set.
   const p = outputParser('codex');
@@ -407,7 +405,7 @@ test('3c. the fail hint names a temporary error as temporary', () => {
   assert.match(codexFailHint('unexpected status 429 Too Many Requests'), /暂时/);
 });
 
-// v1.6.1 (dev group #534 item d): "Model ... is not available for this group" is permanent. The
+// "Model ... is not available for this group" is permanent. The
 // session is fine (only the model is not), so it must not be replaced, and no retry is scheduled:
 // the run is reported once with the model named.
 const MODEL_ERROR = 'codex 失败：退出码 1 Error running remote compact task: Model "gpt-6.3-astra" is not available for this group 2026-12-12T02:35:31.000Z ERROR codex_core::session::turn: Failed to run pre-sampling compact';

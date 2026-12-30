@@ -67,7 +67,7 @@ func TestFailKind(t *testing.T) {
 		"运行超时（长任务请用 job 命令放到后台跑）":              "timeout",
 		// v1.6.1: a model the gateway group does not serve is its own kind, not a gateway outage.
 		"codex full 2s 失败：这个模型在当前网关的组里不可用，请 owner 换一个模型；退出码 1 Error running remote compact task: Model \"gpt-6.3-astra\" is not available for this group": "model",
-		// v1.6.1 review round 3 item 3: a gateway status quoted next to the model error wins, as in
+		// A gateway status quoted next to the model error wins, as in
 		// the listener (it retries such an error), or the alert would say "switch model" for a 5xx.
 		"unexpected status 503 Service Unavailable: Model \"x\" is not available for this group": "gateway",
 		"model_not_found; no available accounts":                                                 "gateway",

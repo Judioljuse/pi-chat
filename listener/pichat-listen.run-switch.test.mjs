@@ -1,5 +1,5 @@
 // node --test listener/pichat-listen.run-switch.test.mjs
-// v1.6.0 (review fix 1): a run pins its CLI at its start. This drives a real runJob against a
+// A run pins its CLI at its start. This drives a real runJob against a
 // stubbed server and fake CLIs and sends a config event in the middle of the run: the run must
 // finish on the CLI it started with, and only the next run may switch.
 import test from 'node:test';
@@ -45,7 +45,7 @@ function makeListener(runs, reply = '[claude] hi') {
   const l = new Listener({ name: 'switch', dir, token: 'tok', config: JSON.parse(fs.readFileSync(path.join(dir, 'config.json'), 'utf8')) });
   l.log = () => {};
   l.mcpAvailable = async () => false;
-  // review fix 5: the model dropdown is refreshed for the CLI the run pinned.
+  // The model dropdown is refreshed for the CLI the run pinned.
   l.refreshModels = (cli) => runs.modelClis.push(cli);
   l.call = async (method, p, body) => {
     if (method === 'POST' && p === '/run-tokens') return { token: 'run-tok', expiresAt: Date.now() + 3600e3, commander: true, tier: 'full' };

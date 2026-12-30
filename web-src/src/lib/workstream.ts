@@ -1308,7 +1308,6 @@ export function defaultGraphItem(lines: Line[]): Item | undefined {
   return items.find((item) => item.edges.length) ?? items.find((item) => item.steps.length)
 }
 
-/** The longest a step of this item has been stuck, over its unfinished steps (0 = moving). */
 /** The open step that is held up the most (bad before warn, then longer first). */
 export function alertOf(item: Item): { step: Step; alert: StepAlert } | undefined {
   let best: { step: Step; alert: StepAlert } | undefined
@@ -1320,6 +1319,7 @@ export function alertOf(item: Item): { step: Step; alert: StepAlert } | undefine
   return best
 }
 
+/** The longest a step of this item has been stuck, over its unfinished steps (0 = moving). */
 export const stalledOf = (item: Item) => Math.max(0, ...item.steps.filter((s) => s.current.status !== 'done').map((s) => s.stalledHours))
 
 /** The step an item is stopped at: the first unfinished one in column order, else the last. */
