@@ -71,6 +71,8 @@ export function Sidebar({ className }: { className?: string }) {
   const platformOf = (id: string) => agentsById.get(id)?.platform
   const onlineOf = (id: string) => agentsById.get(id)?.online
   const updateAvailable = useStore((s) => s.updateAvailable)
+  const newGroupTick = useStore((s) => s.newGroupTick)
+  const newDmTick = useStore((s) => s.newDmTick)
   const search = useRef<HTMLInputElement>(null)
   const mac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform)
 
@@ -81,17 +83,13 @@ export function Sidebar({ className }: { className?: string }) {
         search.current?.focus()
       }
     }
-    const onNew = () => setCreating(true)
-    const onNewDm = () => setDming(true)
     window.addEventListener('keydown', onKey)
-    window.addEventListener('pichat:new-group', onNew)
-    window.addEventListener('pichat:new-dm', onNewDm)
     return () => {
       window.removeEventListener('keydown', onKey)
-      window.removeEventListener('pichat:new-group', onNew)
-      window.removeEventListener('pichat:new-dm', onNewDm)
     }
   }, [])
+  useEffect(() => { if (newGroupTick > 0) setCreating(true) }, [newGroupTick])
+  useEffect(() => { if (newDmTick > 0) setDming(true) }, [newDmTick])
 
   return (
     <aside className={cn('flex h-full min-h-0 w-full flex-col bg-sidebar text-sidebar-foreground', className)}>

@@ -61,6 +61,8 @@ export interface State {
   lastTaskEvent: { groupId: string; task: Task | null; taskId: string } | null
   /** Open the task panel of this group once its chat is on screen (from the #/tasks board). */
   taskPanel: string | null
+  newGroupTick: number
+  newDmTick: number
   /** Open decisions asked of me (v0.4.0), newest first; null until loaded. */
   decisions: Decision[] | null
   decisionsState: 'loading' | 'fresh' | 'unknown'
@@ -85,6 +87,8 @@ const initial = (): State => ({
   taskTick: 0,
   lastTaskEvent: null,
   taskPanel: null,
+  newGroupTick: 0,
+  newDmTick: 0,
   decisions: null,
   decisionsState: 'loading',
   disconnected: false,
