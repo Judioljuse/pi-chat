@@ -74,7 +74,7 @@ export function Login() {
   )
 }
 
-type InviteState = { loading: true } | { loading: false; invite?: Invite; error?: unknown }
+type InviteState = { loading: true } | { loading: false; invite?: Invite }
 
 export function Redeem({ code }: { code: string }) {
   const me = useStore((s) => s.me)
@@ -86,7 +86,7 @@ export function Redeem({ code }: { code: string }) {
     setSt({ loading: true })
     api<Invite>('GET', `/auth/invite/${encodeURIComponent(code)}`).then(
       (invite) => setSt({ loading: false, invite }),
-      (error) => setSt({ loading: false, error }),
+      () => setSt({ loading: false }),
     )
   }, [code])
 

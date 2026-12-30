@@ -9,25 +9,14 @@ import {
   useContext,
 } from "react";
 import { MessageSideContext } from "@/components/agents/message-context";
-import { EASE_OUT } from "@/lib/ease";
 import { useMessages } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
-
-export {
-  MessageBubble,
-  MessageBubbleCollapsible,
-  MessageBubbleContent,
-  MessageBubbleGroup,
-} from "@/components/agents/message-bubble";
-export type { MessageScrollerProps } from "@/components/agents/message-scroller";
-export { MessageScroller } from "@/components/agents/message-scroller";
 
 export type MessageFrom = "user" | "assistant";
 
 export const messageMessages = {
   user: "user message",
   assistant: "assistant message",
-  typing: "Responding",
 };
 
 export type MessageMessages = typeof messageMessages;
@@ -50,10 +39,6 @@ export interface MessageProps
   labels?: Partial<MessageMessages>;
 }
 
-export interface MessageGroupProps extends ComponentPropsWithRef<"div"> {
-  spacing?: "compact" | "default";
-}
-
 export interface MessageAvatarProps extends ComponentPropsWithRef<"div"> {
   /** Keep an empty avatar slot so grouped messages remain aligned. */
   placeholder?: boolean;
@@ -64,10 +49,6 @@ export type MessageHeaderProps = ComponentPropsWithRef<"div">;
 export type MessageFooterProps = ComponentPropsWithRef<"div">;
 
 export type MessageMarkerProps = ComponentPropsWithRef<"div">;
-
-export interface MessageTypingProps extends ComponentPropsWithRef<"span"> {
-  label?: string;
-}
 
 // A sent row should rise from the live edge without changing measured layout.
 const MESSAGE_POP_UP = {
@@ -145,24 +126,6 @@ export function Message({
         </motion.article>
       </MessageContext.Provider>
     </MessageSideContext.Provider>
-  );
-}
-
-export function MessageGroup({
-  spacing = "compact",
-  className,
-  ...props
-}: MessageGroupProps) {
-  return (
-    <div
-      data-slot="message-group"
-      className={cn(
-        "flex w-full flex-col",
-        spacing === "compact" ? "gap-1.5" : "gap-4",
-        className,
-      )}
-      {...props}
-    />
   );
 }
 
@@ -246,42 +209,5 @@ export function MessageMarker({ className, ...props }: MessageMarkerProps) {
       )}
       {...props}
     />
-  );
-}
-
-export function MessageTyping({
-  label,
-  className,
-  ...props
-}: MessageTypingProps) {
-  const reduce = useReducedMotion() ?? false;
-  const t = useMessages("message", messageMessages);
-
-  return (
-    <span
-      data-slot="message-typing"
-      className={cn("inline-flex h-5 items-center gap-1", className)}
-      {...props}
-    >
-      <span className="sr-only">{label ?? t("typing")}</span>
-      {[0, 1, 2].map((index) => (
-        <motion.span
-          key={index}
-          aria-hidden="true"
-          className="size-1 rounded-full bg-current"
-          animate={
-            reduce
-              ? { opacity: 0.45 }
-              : { opacity: [0.28, 0.85, 0.28], y: [0, -2, 0] }
-          }
-          transition={{
-            duration: 1.05,
-            ease: EASE_OUT,
-            repeat: Number.POSITIVE_INFINITY,
-            delay: index * 0.14,
-          }}
-        />
-      ))}
-    </span>
   );
 }

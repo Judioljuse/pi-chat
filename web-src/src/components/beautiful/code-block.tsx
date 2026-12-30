@@ -36,11 +36,7 @@ export type DiffRow = {
 /* Prominent copy strings on the code block. */
 export type CodeBlockLabels = { copy: string; copied: string };
 
-// Back-compat internal aliases for the local component signatures.
-type Piece = CodePiece;
-type Row = DiffRow;
-
-const DIFF: Row[] = [
+const DIFF: DiffRow[] = [
   { old: 1, cur: 1, type: "ctx", pieces: [{ text: "export async function churnBatch() {" }] },
   { old: 2, cur: 2, type: "ctx", pieces: [{ text: '  const flavor = await getFlavor("pistachio");' }] },
   { old: 3, cur: 3, type: "ctx", pieces: [{ text: "  const base = await dairy.fetch({ flavor });" }] },
@@ -77,7 +73,7 @@ function highlight(text: string): ReactNode[] {
   return nodes;
 }
 
-function Pieces({ pieces }: { pieces: Piece[] }) {
+function Pieces({ pieces }: { pieces: CodePiece[] }) {
   return (
     <>
       {pieces.map((p, i) => {
