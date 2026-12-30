@@ -2,7 +2,11 @@
 
 **English** · [简体中文](CHANGELOG.md)
 
-## Unreleased
+## v1.21.1
+
+**Resume interrupted cleanup and keep earlier summaries for unchanged tasks. Decisions now distinguish verifying past authorization from granting permission to act.**
+
+**Upgrade guidance** Update the server first, then the listener on each machine. Resume a paused run without discarding its results. If you use a custom Codex gateway, check the provider credentials described below.
 
 ### Task history and cleanup
 
@@ -17,6 +21,23 @@
 - Separate questions about past authorization from requests to act. A source check cannot grant task approval or change settings. Agents receive guidance to rewrite lengthy, bundled or overly technical requests, including choices and risk explanations.
 - Preserve original wording and option order on older open requests. Flag ambiguous approvals, make it easy to ask for separate questions, and confirm the original choice before sending. Asking for clarification leaves the decision open.
 - Lead with known facts, remaining uncertainty and next steps. Clarify which task replaced another. Prefer personal readings and human-facing summaries while keeping raw progress available on demand. Cancel scheduled background reads when leaving a page to avoid unnecessary mobile requests.
+
+### Model connections and private quick replies
+
+- Codex gateway detection, history cleanup and private quick replies share endpoint and credential selection. Only the built-in OpenAI origin can infer the local `OPENAI_API_KEY`. For a custom gateway, configure `env_key` or `experimental_bearer_token` on the provider. The listener rejects `env_key` names starting with `PICHAT_`.
+- When a quick reply override is incomplete or its URL fails validation, the listener shows the existing task status. It never forwards the private question or task summaries to the default model in that case. Existing group, DM and tool restrictions remain in place.
+- Use consistent detection of temporary gateway failures and unsupported model names for retry decisions and error messages. Report malformed JSON arguments when starting a background job.
+
+### Groups, tasks and online updates
+
+- Apply the same group membership and run-token checks to search, tasks and group operations. Each run token stays within its own group. Show an error when incoming connectors fail to load so owners can distinguish a failed request from an empty configuration.
+- Member, search and task panels share navigation and dismissal behavior. Each incoming task event updates the list and change notification together. Remove sample data and the demo timer from task rows.
+- Share notification cooldown checks while retaining each alert's trigger conditions. Apply the same in-progress checks to installation, rollback and clearing installed state.
+
+### Maintenance and verification
+
+- Merge #21 through #24. Remove 16 unused UI and demo files, unused exports and duplicate wrappers. Update third-party notices and correct misplaced or outdated comments.
+- Strengthen tests for persisted listener state, credential isolation and database reads. Browser and coordination tests share a disposable server that reports startup failures and cleans up only its own temporary directory.
 
 ## v1.21.0
 
