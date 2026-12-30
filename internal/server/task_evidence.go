@@ -204,6 +204,15 @@ func (s *Server) evidenceChanges(tx *sql.Tx, after *[]func(), a *actor, t *taskR
 		add("delivery_seq", seq)
 		add("delivered_by", author)
 	}
+	if a.isAgent() && (closing || p.CycleDone || p.DeliverySeq != nil) && t.SwarmID == "" {
+		var delegated bool
+		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM task_assignments WHERE task_id=?)`, t.ID).Scan(&delegated); err != nil {
+			return nil, nil, err
+		}
+		if delegated && (seq <= t.SourceSeq.Int64 || author == "" || author != t.AssigneeID || p.SetAssignee) {
+			return nil, nil, errf(409, "missing_delivery", "请先由本次执行人提交派工后的新成果消息，并用 deliverySeq 关联。")
+		}
+	}
 	if reviewer != "" && author == reviewer {
 		return nil, nil, independentRequired()
 	}

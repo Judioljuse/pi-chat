@@ -425,6 +425,7 @@ func (s *Server) agentMe(a *actor) (obj, error) {
 	m["componentUI"] = 1
 	m["componentChecks"] = 1
 	m["decisionBrief"] = 1
+	m["workContext"] = 1
 	m["soul"] = soul
 	mems, _ := s.memories(a.ID, promptMemories)
 	ml := []obj{}

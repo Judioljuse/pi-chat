@@ -684,6 +684,23 @@ func (s *Server) updateTaskUsing(a *actor, id string, p taskPatch, transact func
 		if err = s.guardSwarm(tx, run, step, a, t, p); err != nil {
 			return err
 		}
+		if p.Review != "" || p.DeliverySeq != nil || p.CycleDone || len(p.Deliverables) > 0 || p.Status != nil && (*p.Status == "doing" || *p.Status == "done") {
+			if err := checkBrief(tx, a, t); err != nil {
+				return err
+			}
+			if err := checkDirections(tx, a); err != nil {
+				return err
+			}
+		}
+		if len(p.Deliverables) > 0 {
+			// A previously accepted/rejected batch must not silently acquire
+			// different files. Bind changes for reviewed work to a fresh post.
+			fresh := p.DeliverySeq != nil && *p.DeliverySeq != t.DeliverySeq
+			if t.FreezeReason != "" || t.Status == "done" || t.Status == "cancelled" || p.Review != "" || p.FreezeReason != nil ||
+				t.DeliverySeq > 0 && !fresh && (t.IndependentReview || t.Risk == "high" || t.ReviewedBy != "" || t.SwarmID != "" || t.LeadID != "") {
+				return errf(409, "delivery_changed", "请在当前任务中随新版交付消息一起提交文件，再进行审核。")
+			}
+		}
 		cancelling := p.Status != nil && *p.Status == "cancelled" && t.Status != "cancelled"
 		var cancelReason, supersededBy string
 		if cancelling {
@@ -1094,8 +1111,19 @@ func (s *Server) updateTaskUsing(a *actor, id string, p taskPatch, transact func
 					if _, err := tx.Exec(`UPDATE tasks SET reviewer_id=? WHERE id=?`, rev, id); err != nil {
 						return err
 					}
-					t.ReviewerID = rev
+					// Updating the reviewer advances scope_version in a trigger.
+					if t, err = s.loadTask(tx, id); err != nil {
+						return err
+					}
 					_ = logTaskEvent(tx, t, a.ID, "reviewer", rev)
+				}
+			}
+			// Permit this author to finish after binding their own delivery.
+			// Never advance a receipt across a cycle or a reassignment.
+			if a.ExecutionID != "" && !p.CycleDone && p.DeliverySeq != nil && t.AssigneeID == a.ID && before.AssigneeID == a.ID && t.DeliveredBy == a.ID {
+				if _, err := tx.Exec(`UPDATE run_task_briefs SET scope_version=? WHERE agent_id=? AND execution_id=? AND group_id=? AND task_id=? AND scope_version=?`,
+					t.ScopeVersion, a.ID, a.ExecutionID, t.GroupID, id, before.ScopeVersion); err != nil {
+					return err
 				}
 			}
 			kind := "updated"

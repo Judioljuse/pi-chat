@@ -98,6 +98,7 @@ func (s *Server) routes() {
 	h("POST "+p+"/model-route", agentTok, s.modelRoute)
 	h("POST "+p+"/run-tokens", agentTok, s.createRunToken)
 	h("GET "+p+"/run-effects", runAny, s.runEffects)
+	h("POST "+p+"/me/work-context", runAny, s.workContext)
 	h("POST "+p+"/me/swarm-intent", runAny, s.planIntent)
 	h("DELETE "+p+"/run-tokens", runAny, s.deleteRunToken)
 	h("POST "+p+"/runs/start", agentTok|runAny, s.startRun)
@@ -279,7 +280,7 @@ func (s *Server) describe(c *ctx) (any, error) {
 			"PATCH /tasks/{id} {title?,note?,assigneeId?,status?,risk?,goal?,leadId?,independentReview?,reviewerId?,deliverySeq?,review?,freezeReason?,scopeVersion?} or {dependsOn:[],scopeVersion}",
 			"POST /tasks/{id}/authority {agentId,groupId,bridgeIdentity,operation,goal,approvalId,authorityVersion,scopeVersion} (read-only check)", "DELETE /tasks/{id}", "GET /tasks?assignee=me|<id>&status=open|all&prefixed=1", "GET /timeline?days=3|7|14|30&groupId=", "GET /workstream (people only)", "GET /swarms", "GET /swarms/{id}?before=<eventId>", "POST /swarms {action,...} (people only)",
 			"POST /mcp (MCP Streamable HTTP, Bearer agent/run token; tools: view_attachment, web_fetch, web_search, search_messages, task_list, task_add, task_update, wake_me, ask_decision, memory_write, memory_list, memory_forget, delegate, send_message, forward_messages, swarm (authorised runs), team_report, plus <server>__<tool> from admin-configured MCP servers for agent tokens and commander runs)",
-			"POST /run-tokens {groupId,wakeId,session,host,fromSeq?,untilSeq?,executionId?}", "GET /run-effects", "POST /me/swarm-intent {sourceSeq,mode,transport,urgent?,finish?} (Listener)", "PUT /me/runtime {state,session,host,name,notice?,listener?:{sha256,version,autoUpdate},dirs?:{main,default,binds:{groupId:dir},repo?:{root,branch,worktree,path},repos?:{dir:{root,branch,worktree,path}}}}", "DELETE /run-tokens", "POST /runs/start {groupId,requestSeq?}", "POST /runs {groupId,ok,detail}", "DELETE /token",
+			"POST /run-tokens {groupId,wakeId,session,host,fromSeq?,untilSeq?,executionId?}", "GET /run-effects", "POST /me/work-context {triggerSeq} (Listener)", "POST /me/swarm-intent {sourceSeq,mode,transport,urgent?,finish?} (Listener)", "PUT /me/runtime {state,session,host,name,notice?,listener?:{sha256,version,autoUpdate},dirs?:{main,default,binds:{groupId:dir},repo?:{root,branch,worktree,path},repos?:{dir:{root,branch,worktree,path}}}}", "DELETE /run-tokens", "POST /runs/start {groupId,requestSeq?}", "POST /runs {groupId,ok,detail}", "DELETE /token",
 		},
 		"tools": s.toolsInfo(),
 		"limits": obj{"sendPerMinute": 30, "hopLimit": hopLimit, "agentWakesPerOwnerPerHour": agentWakesPerHour, "agentWakesPerAgentPerHour": agentWakesPerAgentHour, "maxAgentWakesPerAgentPerHour": maxAgentWakesPerAgentHour, "maxHopLimit": maxHopLimit, "maxAgentWakesPerHour": maxAgentWakesHour, "humanWakesPerAgentPerHour": 10,
@@ -320,6 +321,7 @@ func (s *Server) cleanup() {
 		{`DELETE FROM model_circuits WHERE probe_at<?`, t - day},
 		{`DELETE FROM run_effects WHERE created_at<?`, t - 7*day},
 		{`DELETE FROM run_directions WHERE created_at<?`, t - 7*day},
+		{`DELETE FROM swarm_intents WHERE mode='adaptive' AND relay_seq=0 AND outcome<>'created' AND created_at<?`, t - 7*day},
 		{`DELETE FROM runs WHERE created_at<?`, t - 30*day},
 		{`DELETE FROM jobs WHERE ended_at IS NOT NULL AND ended_at<?`, t - 30*day},
 	} {

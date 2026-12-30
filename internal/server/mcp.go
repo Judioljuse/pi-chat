@@ -239,6 +239,8 @@ func (s *Server) builtinToolDefs(a *actor) []obj {
 				"reviewOf":          obj{"type": "string", "description": s.ta(a, "审核时填已交付的原任务 ID，自动加入前置任务。")},
 				"reworkOf":          obj{"type": "string", "description": s.ta(a, "返工时填已交付的审核任务 ID，自动加入原任务和审核任务。")},
 				"helper":            obj{"type": "string", "description": s.ta(a, "手下的昵称或 id")},
+				"acceptance": obj{"type":"string","maxLength":600,"description":s.ta(a,"验收条件和应交付的证据")},
+				"limits": obj{"type":"string","maxLength":600,"description":s.ta(a,"本次分工范围和禁止操作")},
 				"task":              obj{"type": "string", "minLength": 1, "maxLength": 8000, "description": s.ta(a, "第一句用日常用语写要交付什么和用途。后面再写验收标准、文件和背景，下属看不到原对话。")},
 				"sourceGroupId":     obj{"type": "string", "description": s.ta(a, "来源消息所在群，跨群时使用本轮指令所在群")},
 				"sourceSeq":         obj{"type": "integer", "description": s.ta(a, "这件事来自原来群里哪条消息的 #序号")},
@@ -484,6 +486,8 @@ type toolArgs struct {
 	Limit          flexInt `json:"limit"`
 	ExceptionsOnly bool    `json:"exceptionsOnly"`
 	// task_list / task_add / task_update
+	Acceptance string `json:"acceptance"`
+	Limits string `json:"limits"`
 	Goal              *string `json:"goal"`
 	IndependentReview *bool   `json:"independentReview"`
 	ReviewerID        *string `json:"reviewerId"`

@@ -27,7 +27,7 @@ func (s *Server) planIntent(c *ctx) (any, error) {
 func (s *Server) updateIntent(a *actor, in planRequest) (obj, error) {
 	restricted := a.TokenKind == "run" && a.RunTier == "restricted" && a.RunGroup == a.RunLabel && !in.Finish && in.Transport == "missing"
 	if (!opsCommander(a) && !restricted) || a.ExecutionID == "" || in.Source < 1 ||
-		!slices.Contains([]string{"parallel", "explicit", "declined", "continuation"}, in.Mode) ||
+		!slices.Contains([]string{"parallel", "explicit", "declined", "continuation", "adaptive"}, in.Mode) ||
 		!slices.Contains([]string{"mcp", "bridge", "missing"}, in.Transport) {
 		return nil, controlDenied()
 	}
@@ -142,6 +142,25 @@ func (s *Server) updateIntent(a *actor, in planRequest) (obj, error) {
 				}
 			}
 		}
+		if in.Finish && id == "" {
+			// Only report counts. A private workspace may contain names and
+			// materials the user did not share with the origin group.
+			var assigned, accepted int
+			if err := tx.QueryRow(`SELECT count(*),coalesce(sum(EXISTS(SELECT 1 FROM task_events te
+				WHERE te.task_id=t.id AND te.actor_id=t.assignee_id AND te.kind='status' AND te.status='doing')),0)
+				FROM run_effects e JOIN live_tasks t ON t.id=e.ref JOIN messages m ON m.group_id=t.group_id AND m.seq=t.source_seq
+				WHERE e.agent_id=? AND e.execution_id=? AND e.kind='delegated' AND t.created_by=e.agent_id
+				AND t.status!='cancelled' AND t.assignee_id IS NOT NULL AND m.recalled_at IS NULL`, a.ID, a.ExecutionID).Scan(&assigned, &accepted); err != nil {
+				return err
+			}
+			if assigned > 0 {
+				result["delegated"], result["accepted"] = assigned, accepted
+			}
+		}
+		// Routine decisions (including simple answers) do not generate board events.
+		if in.Mode == "adaptive" && id == "" {
+			return nil
+		}
 		return s.emit(tx, after, r.Origin, "swarm", obj{"groupId": r.Origin})
 	})
 	return result, err
@@ -182,7 +201,7 @@ func (s *Server) planDecisions(tx *sql.Tx, a *actor) ([]obj, error) {
 	 LEFT JOIN swarm_intents p ON p.relay_group=i.group_id AND p.relay_seq=i.source_seq AND p.recipient=i.lead_id
 	 LEFT JOIN swarm_runs root ON root.origin=p.group_id AND root.source_seq=p.source_seq AND root.lead_id=p.lead_id
 	 LEFT JOIN swarm_runs c ON c.id=json_extract(root.plan,'$.steps[0].child') AND c.lead_id=i.lead_id
-	 WHERE EXISTS(SELECT 1 FROM members mm WHERE mm.group_id=coalesce(r.group_id,c.group_id,i.group_id) AND mm.principal_id=?1)
+	 WHERE (i.mode<>'adaptive' OR r.id IS NOT NULL OR c.id IS NOT NULL) AND EXISTS(SELECT 1 FROM members mm WHERE mm.group_id=coalesce(r.group_id,c.group_id,i.group_id) AND mm.principal_id=?1)
 	 ORDER BY i.updated_at DESC LIMIT 30`, a.ID)
 	if err != nil {
 		return nil, err

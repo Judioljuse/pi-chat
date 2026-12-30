@@ -118,14 +118,14 @@ func saveTaskDeliverables(tx *sql.Tx, t *taskRow, actorID string, items []delive
 			seq = t.DeliverySeq
 		}
 		did := store.NewID("dv_")
-		if _, err := tx.Exec(`INSERT INTO task_deliverables(id,task_id,group_id,file_id,title,kind,cycle_no,seq,added_by,created_at)
-			VALUES(?,?,?,?,?,?,?,?,?,?)
+		if _, err := tx.Exec(`INSERT INTO task_deliverables(id,task_id,group_id,file_id,title,kind,cycle_no,seq,added_by,created_at,bound_seq)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?)
 			ON CONFLICT(task_id,file_id,cycle_no) DO UPDATE SET
 				title=excluded.title,
 				kind=excluded.kind,
 				seq=CASE WHEN excluded.seq>0 THEN excluded.seq ELSE task_deliverables.seq END,
-				added_by=excluded.added_by`,
-			did, t.ID, t.GroupID, fid, title, kind, cycleNo, seq, actorID, tsNow); err != nil {
+				added_by=excluded.added_by,bound_seq=excluded.bound_seq`,
+			did, t.ID, t.GroupID, fid, title, kind, cycleNo, seq, actorID, tsNow, t.DeliverySeq); err != nil {
 			return nil, err
 		}
 		if fileGroup == t.GroupID {

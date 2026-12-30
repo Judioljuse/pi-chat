@@ -1375,4 +1375,22 @@ CREATE TABLE task_cycles (
   UNIQUE(task_id, cycle_no)
 ) STRICT;
 CREATE INDEX ix_task_cycles_task ON task_cycles(task_id, cycle_no DESC);
+`,
+	// 64: Pin a handoff to this run and the versions it actually saw. No copied
+	// chat text or file content. Directions expire after seven days.
+	`
+ALTER TABLE task_deliverables ADD COLUMN bound_seq INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE task_assignments (
+ task_id TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+ limits TEXT NOT NULL, acceptance TEXT NOT NULL
+) STRICT, WITHOUT ROWID;
+CREATE TABLE run_task_briefs (
+ agent_id TEXT NOT NULL, execution_id TEXT NOT NULL, group_id TEXT NOT NULL,
+ task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+ role TEXT NOT NULL, scope_version INTEGER NOT NULL, cycle INTEGER NOT NULL,
+ inputs TEXT NOT NULL,
+ PRIMARY KEY(agent_id,execution_id,group_id,task_id),
+ FOREIGN KEY(agent_id,execution_id,group_id) REFERENCES run_directions(agent_id,execution_id,group_id) ON DELETE CASCADE
+) STRICT, WITHOUT ROWID;
+CREATE INDEX ix_run_briefs_task ON run_task_briefs(task_id);
 `}

@@ -5,6 +5,15 @@ import "pichat/internal/i18n"
 // English versions of server text (work area), keyed by the Chinese format string.
 func init() {
 	i18n.Add(map[string]string{
+		"验收条件和应交付的证据": "Acceptance criteria and evidence to deliver",
+		"本次分工范围和禁止操作": "Scope and prohibited actions for this assignment",
+		"分工范围和验收条件分别不能超过 600 字": "Scope and acceptance are limited to 600 characters each.",
+		"\n工作边界 %s": "\nScope and limits %s",
+		"\n验收条件 %s": "\nAcceptance criteria %s",
+		"已保留先前派工 %s，未重复发送。请核对实际接单状态。":"Kept existing assignment %s without resending. Check actual acceptance.",
+		"任务、轮次或前置交付有变化，请先核对最新版本再继续。":"The task, cycle or prerequisite delivery changed. Check the current version before proceeding.",
+		"请在当前任务中随新版交付消息一起提交文件，再进行审核。":"Submit the files with a new delivery message for the current task before review.",
+		"请先由本次执行人提交派工后的新成果消息，并用 deliverySeq 关联。":"The current assignee must submit a new delivery after assignment and link it via deliverySeq.",
 		"请选择与当前账号匹配的 PiChat 整理稿": "Choose a PiChat task draft for this account.",
 		"请用 blockedBy 写明缺什么或哪一步失败，不能只写编号或代号。例行值守、取消和移交请记入进度。": "Explain the missing input or failed step in blockedBy. An ID or code alone is insufficient. Record routine monitoring, cancellations and handoffs in progress.",
 		"summary 是给人看的白话摘要，请用日常语言写清目的、进展和影响，不要堆砌提交号、代码路径或内部代号（技术细节请写到 progress 或 note）": "summary is a plain-language briefing for humans. Explain the purpose, current status and impact without commit hashes, file paths or internal codes (put technical details in progress or note).",

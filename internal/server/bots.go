@@ -476,6 +476,9 @@ func (s *Server) toolDelegate(a *actor, args toolArgs) obj {
 		return toolErr(s.ta(a, "risk 只能是 low、medium 或 high"))
 	}
 	riskLine := ""
+	if utf8.RuneCountInString(args.Limits) > 600 || utf8.RuneCountInString(args.Acceptance) > 600 {
+		return toolErr(s.ta(a, "分工范围和验收条件分别不能超过 600 字"))
+	}
 	if k := map[string]string{
 		"low":    i18n.K("\n风险：低。自查通过（测试和自动检查都过）就直接交付，不用等验收。"),
 		"medium": i18n.K("\n风险：中。交付时附自检结果，会验收一次。"),
@@ -489,16 +492,49 @@ func (s *Server) toolDelegate(a *actor, args toolArgs) obj {
 	if boolOr(args.IndependentReview, false) || taskReviewerArg(args) != "" || strings.TrimSpace(args.Risk) == "high" {
 		riskLine += "\n" + s.ta(a, "需要独立审核。请用 deliverySeq 关联你实际发出的交付消息，交由另一人审核。")
 	}
+	if v := strings.TrimSpace(args.Limits); v != "" {
+		riskLine += s.ta(a, "\n工作边界 %s", v)
+	}
+	if v := strings.TrimSpace(args.Acceptance); v != "" {
+		riskLine += s.ta(a, "\n验收条件 %s", v)
+	}
 	text := "@" + nick + " " + task + riskLine + s.ta(a, "\n\n做完后在这里回复交付（写清楚改了什么、结果在哪、怎么验证）。")
 	title := strings.SplitN(task, "\n", 2)[0]
 	if utf8.RuneCountInString(title) > 80 {
 		title = string([]rune(title)[:79]) + "…" // i18n-ignore: ellipsis
 	}
 	var t obj
+	var duplicate string
 	req := sendReq{Text: text, Mentions: []string{hid}, IgnoreNew: true}
 	req.saveDelegation = func(tx *sql.Tx, after *[]func(), seq int64) error {
 		if s.workspaceBot(tx, ws) != a.ID || !directBoss(tx, hid, a.ID) {
 			return errForbidden()
+		}
+		if err := checkDirections(tx, a); err != nil {
+			return err
+		}
+		if a.TokenKind == "run" && a.ExecutionID != "" {
+			// Roll back the new post as well as its wake if a retry raced a
+			// successful delegation. Different briefs can share a worker.
+			err := tx.QueryRow(`SELECT t.id FROM run_effects e JOIN tasks t ON t.id=e.ref
+				JOIN messages m ON m.group_id=t.group_id AND m.seq=t.source_seq
+				WHERE e.agent_id=? AND e.execution_id=? AND e.kind='delegated'
+				AND t.group_id=? AND t.assignee_id=? AND m.body=? LIMIT 1`, a.ID, a.ExecutionID, ws, hid, text).Scan(&duplicate)
+			if err == nil {
+				return swarmConflict()
+			}
+			if err != sql.ErrNoRows {
+				return err
+			}
+			var started bool
+			if err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM swarm_intents i
+				WHERE i.lead_id=? AND i.execution=? AND (i.relay_seq>0 OR EXISTS(
+				SELECT 1 FROM swarm_runs r WHERE r.lead_id=i.lead_id AND r.origin=i.group_id AND r.source_seq=i.source_seq)))`, a.ID, a.ExecutionID).Scan(&started); err != nil {
+				return err
+			}
+			if started {
+				return swarmConflict()
+			}
 		}
 		note := s.ta(a, "派活：#%d", seq)
 		summary := ""
@@ -511,9 +547,18 @@ func (s *Server) toolDelegate(a *actor, args toolArgs) obj {
 			return nerr
 		}
 		t, err = s.createTaskTx(tx, after, a, ws, newTask{taskDependencies: args.taskDependencies, Title: title, Note: note, Summary: summary, Status: "todo", Assignee: &hid, SourceGroupID: ws, origin: origin, SourceSeq: seq, Risk: strings.TrimSpace(args.Risk), Goal: taskGoalArg(args), IndependentReview: boolOr(args.IndependentReview, false), ReviewerID: taskReviewerArg(args), NotBefore: nb, ParentTaskID: strings.TrimSpace(args.ParentTaskID)})
-		return err
+		if err != nil {
+			return err
+		}
+		if _, err = tx.Exec(`INSERT INTO task_assignments(task_id,limits,acceptance) VALUES(?,?,?)`, t["id"], strings.TrimSpace(args.Limits), strings.TrimSpace(args.Acceptance)); err != nil {
+			return err
+		}
+		return recordEffect(tx, a, "delegated", t["id"].(string))
 	}
 	res, err := s.postMessage(a, nil, ws, req)
+	if duplicate != "" {
+		return toolText(s.ta(a, "已保留先前派工 %s，未重复发送。请核对实际接单状态。", duplicate))
+	}
 	if err != nil {
 		return toolErrFrom(s.actorLang(a), err)
 	}

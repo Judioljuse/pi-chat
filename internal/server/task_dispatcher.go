@@ -34,7 +34,7 @@ type offlineState struct {
 
 var (
 	verbalOwnerWaitRe = regexp.MustCompile(`(?i)((等|待)\s*(老板|owner|主人|人类|用户)[^\n。；;]{0,12}(批准|审批|拍板|确认|决定|同意|结卡|结案|审核)|waiting\s+(for|on)\s+(owner|human|approval|decision|closeout))`) // i18n-ignore: semantic detection pattern
-	everyRecurRe      = regexp.MustCompile(`(?i)^every\s*(\d+)\s*([mhd])$`)                                                                                                                                  // i18n-ignore: recurrence grammar
+	everyRecurRe      = regexp.MustCompile(`(?i)^every\s*(\d+)\s*([mhd])$`)                                                                                                             // i18n-ignore: recurrence grammar
 )
 
 // normalizeRecurrence validates and canonicalizes a recurring task schedule rule.
@@ -841,7 +841,7 @@ func (s *Server) dispatchHint(agentID string) {
 		return
 	}
 	tsNow := now()
-	rows, err := s.db.R.Query(taskSelect+` WHERE coalesce(sl.archived,0)=0 AND t.status IN ('todo','doing','blocked')
+	rows, err := s.db.R.Query(taskSelect+` WHERE sl.task_id IS NULL AND t.status IN ('todo','doing','blocked')
 		AND t.dispatch_state='active' AND t.freeze_reason=''
 		AND (t.dispatch_lease_until=0 OR t.dispatch_lease_until<?)
 		AND (t.not_before=0 OR t.not_before<=?)
@@ -947,6 +947,10 @@ func (s *Server) logShadow(taskID, gid, agentID, role, action, reason string, co
 }
 
 func (s *Server) tryDispatchTask(agentID string, t *taskRow, role string) bool {
+	// Swarm owns all its steps, including delayed, paused and adopted ones.
+	if t.SwarmID != "" {
+		return false
+	}
 	tsNow := now()
 	if s.work.isAgentBusy(agentID) || s.wk.hasPending(agentID) {
 		return false
@@ -1022,8 +1026,10 @@ func (s *Server) tryDispatchTask(agentID string, t *taskRow, role string) bool {
 	var seq int64
 	err := s.tx(func(tx *sql.Tx, after *[]func()) error {
 		res, err := tx.Exec(`UPDATE tasks SET dispatch_lease_run=?, dispatch_lease_until=?, dispatch_attempts=dispatch_attempts+1, dispatch_total_count=dispatch_total_count+1, dispatch_digest=?, last_dispatched_at=?, next_dispatch_at=0
-			WHERE id=? AND dispatch_state='active' AND (dispatch_lease_until=0 OR dispatch_lease_until<?)`,
-			"pending", tsNow+dispatchLeaseMs, digest, tsNow, t.ID, tsNow)
+			WHERE id=? AND dispatch_state='active' AND (dispatch_lease_until=0 OR dispatch_lease_until<?)
+			AND NOT EXISTS(SELECT 1 FROM swarm_links WHERE task_id=tasks.id)
+			AND scope_version=? AND status=? AND cycle_count=? AND freeze_reason=''`,
+			"pending", tsNow+dispatchLeaseMs, digest, tsNow, t.ID, tsNow, t.ScopeVersion, t.Status, t.CycleCount)
 		if err != nil {
 			return err
 		}
@@ -1065,7 +1071,7 @@ func (s *Server) dispatchTick() {
 
 	// 2. Escalate active retry-blocked tasks stuck > 24h.
 	if s.getDispatchMode() == "active" {
-		rows, err := s.db.R.Query(taskSelect+` WHERE coalesce(sl.archived,0)=0 AND t.status='blocked' AND t.blocker_kind='retry'
+		rows, err := s.db.R.Query(taskSelect+` WHERE sl.task_id IS NULL AND t.status='blocked' AND t.blocker_kind='retry'
 			AND t.dispatch_state='active' AND COALESCE(NULLIF(t.last_active_at,0),t.updated_at)<? LIMIT 10`, tsNow-dispatchRetryEscMs)
 		if err == nil {
 			stale, _ := scanTasks(rows, nil)
@@ -1083,7 +1089,7 @@ func (s *Server) dispatchTick() {
 
 	// 2b. Self-heal already-reviewed high-risk tasks missing an open closeout decision.
 	if s.getDispatchMode() == "active" {
-		rows, err := s.db.R.Query(taskSelect + ` WHERE coalesce(sl.archived,0)=0
+		rows, err := s.db.R.Query(taskSelect + ` WHERE sl.task_id IS NULL
 			AND t.status IN ('todo','doing','blocked') AND t.risk='high'
 			AND t.delivery_seq>0 AND t.reviewed_by IS NOT NULL
 			AND t.lead_id IS NULL AND t.freeze_reason=''
@@ -1104,7 +1110,7 @@ func (s *Server) dispatchTick() {
 	// 3. Collect agents with active actionable work waiting.
 	rows, err := s.db.R.Query(`SELECT t.id, t.group_id, COALESCE(t.assignee_id,''), COALESCE(t.reviewer_id,''), t.delivery_seq, COALESCE(t.reviewed_by,''), t.independent_review, t.risk, COALESCE(t.delivered_by,''), COALESCE(t.created_by,''), t.title
 		FROM live_tasks t LEFT JOIN swarm_links sl ON sl.task_id=t.id
-		WHERE coalesce(sl.archived,0)=0 AND t.status IN ('todo','doing','blocked') AND t.dispatch_state='active' AND t.freeze_reason=''
+		WHERE sl.task_id IS NULL AND t.status IN ('todo','doing','blocked') AND t.dispatch_state='active' AND t.freeze_reason=''
 		AND NOT (t.status='blocked' AND t.blocker_kind='decision')
 		AND (t.not_before=0 OR t.not_before<=?)
 		AND (t.next_dispatch_at=0 OR t.next_dispatch_at<=?)
