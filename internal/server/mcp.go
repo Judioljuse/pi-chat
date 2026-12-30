@@ -159,6 +159,7 @@ func (s *Server) builtinToolDefs(a *actor) []obj {
 				"reviewerId":        obj{"type": "string", "description": s.ta(a, "指定本群的独立审核人 id")},
 				"risk":              obj{"type": "string", "enum": []string{"low", "medium", "high"}, "description": s.ta(a, "改风险等级")},
 				"deliverySeq":       obj{"type": "integer", "minimum": 1, "description": s.ta(a, "自己在此群实际发出的交付消息序号")},
+				"deliverables":      obj{"type": "array", "maxItems": maxTaskDeliverables, "description": s.ta(a, "关联交付物列表（文档、报告、明细表或交互页面）：[{fileId, title?, kind?}]，kind 可选 interactive/report/data/chart/evidence"), "items": obj{"type": "object", "required": []string{"fileId"}, "additionalProperties": false, "properties": obj{"fileId": obj{"type": "string", "description": s.ta(a, "本群已上传的文件 ID")}, "title": obj{"type": "string", "maxLength": maxDeliverableTitleRunes, "description": s.ta(a, "面向人阅读的简短标题，如“交互式盈亏分析报告”")}, "kind": obj{"type": "string", "enum": []string{"interactive", "report", "data", "chart", "evidence", "other"}}}}},
 				"scopeVersion":      obj{"type": "integer", "description": s.ta(a, "操作依赖的任务范围版本，过期则拒绝")},
 				"freezeReason":      obj{"type": "string", "description": s.ta(a, "当前授权负责人可单独设置冻结原因，解除仅限 owner")},
 				"review":            obj{"type": "string", "enum": []string{"pass", "reject"}, "description": s.ta(a, "审核别人交付的任务：pass 通过（标 done），reject 打回（note 写没通过的条目）。同一任务第 3 次打回会自动停下，交给上级决定")},
@@ -527,8 +528,9 @@ type toolArgs struct {
 	SupersededBy *string         `json:"supersededBy"`
 	NotBefore    json.RawMessage `json:"notBefore"`
 	Recurrence   *string         `json:"recurrence"`
-	CycleDone    bool            `json:"cycleDone"`
-	NextAt       json.RawMessage `json:"nextAt"`
+	CycleDone    bool               `json:"cycleDone"`
+	NextAt       json.RawMessage    `json:"nextAt"`
+	Deliverables []deliverableInput `json:"deliverables"`
 	ParentTaskID string          `json:"parentTaskId"`
 	ApprovalKind string          `json:"approvalKind"`
 	Progress     *string         `json:"progress"` // task_update (v1.3.0)

@@ -1341,4 +1341,38 @@ ALTER TABLE tasks ADD COLUMN last_cycle_done_at INTEGER NOT NULL DEFAULT 0;
 DROP VIEW IF EXISTS live_tasks;
 CREATE VIEW live_tasks AS SELECT * FROM tasks t
  WHERE NOT EXISTS(SELECT 1 FROM task_trash b WHERE b.task_id=t.id);
+`,
+	// 63: Structured task deliverables and recurring task cycle history (v1.23.0). Strictly additive.
+	`
+CREATE TABLE task_deliverables (
+  id TEXT PRIMARY KEY,
+  task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+  group_id TEXT NOT NULL,
+  file_id TEXT NOT NULL,
+  title TEXT NOT NULL DEFAULT '',
+  kind TEXT NOT NULL DEFAULT '',
+  cycle_no INTEGER NOT NULL DEFAULT 0,
+  seq INTEGER NOT NULL DEFAULT 0,
+  added_by TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  UNIQUE(task_id, file_id, cycle_no)
+) STRICT;
+CREATE INDEX ix_task_deliverables_task ON task_deliverables(task_id, created_at DESC);
+CREATE INDEX ix_task_deliverables_group ON task_deliverables(group_id, task_id);
+
+CREATE TABLE task_cycles (
+  id TEXT PRIMARY KEY,
+  task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+  group_id TEXT NOT NULL,
+  cycle_no INTEGER NOT NULL,
+  status TEXT NOT NULL DEFAULT 'done',
+  summary TEXT NOT NULL DEFAULT '',
+  delivery_seq INTEGER NOT NULL DEFAULT 0,
+  deliverables_json TEXT NOT NULL DEFAULT '[]',
+  actor_id TEXT NOT NULL DEFAULT '',
+  completed_at INTEGER NOT NULL,
+  next_at INTEGER NOT NULL DEFAULT 0,
+  UNIQUE(task_id, cycle_no)
+) STRICT;
+CREATE INDEX ix_task_cycles_task ON task_cycles(task_id, cycle_no DESC);
 `}

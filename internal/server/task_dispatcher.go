@@ -474,7 +474,7 @@ func (s *Server) resumeTaskDispatch(c *ctx) (any, error) {
 			return errf(409, "conflict", "已结束的任务无法恢复自动调度")
 		}
 		tsNow := now()
-		if _, err := tx.Exec(`UPDATE tasks SET dispatch_state='active', dispatch_attempts=0, dispatch_lease_run='', dispatch_lease_until=0, next_dispatch_at=0, last_active_at=?, updated_by=?, updated_at=? WHERE id=?`,
+		if _, err := tx.Exec(`UPDATE tasks SET dispatch_state='active', dispatch_attempts=0, dispatch_total_count=0, dispatch_lease_run='', dispatch_lease_until=0, next_dispatch_at=0, last_active_at=?, updated_by=?, updated_at=? WHERE id=?`,
 			tsNow, c.a.ID, tsNow, id); err != nil {
 			return err
 		}

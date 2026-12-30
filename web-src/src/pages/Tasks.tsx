@@ -174,6 +174,7 @@ export function Tasks() {
           goals={goals}
           allTasks={tasks ?? []}
           onReload={reload}
+          onJump={jumpTo}
           selected={goal}
           list={list}
           onList={setList}

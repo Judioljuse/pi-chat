@@ -1,6 +1,6 @@
 import { useDecisionStatus } from '@/components/chat/use-decision-status'
 import { useDeferredValue, useEffect, useMemo, useState } from 'react'
-import { ChevronDown, FolderOpen, Link2, ListChecks, LoaderCircle, Play, Search, SlidersHorizontal, Users, X } from 'lucide-react'
+import { ChevronDown, Link2, ListChecks, LoaderCircle, Play, Search, SlidersHorizontal, X } from 'lucide-react'
 import { Empty } from '@/components/pichat/page'
 import { Segmented } from '@/components/pichat/segmented'
 import { Popover, PopoverTrigger, PopoverContent } from '@/components/ui/popover'
@@ -14,15 +14,39 @@ import { locale, t, tp } from '@/lib/t'
 import { isOpen, sortTasks, type Task } from '@/lib/tasks'
 import { orgSections, type ChartAgent } from '@/lib/timeline'
 import { cn } from '@/lib/utils'
-import { anchored, attention, closed, goalPath, sourcePath, type GoalSection, type WorkGoal } from '@/lib/work-goals'
+import {
+  anchored,
+  attention,
+  closed,
+  goalPath,
+  goalStructure,
+  goalType,
+  sourcePath,
+  type GoalSection,
+  type GoalStructure,
+  type GoalType,
+  type WorkGoal,
+} from '@/lib/work-goals'
 import type { TaskRenderer } from './task-row'
-import { GoalDetail, kindLabel, PhaseTag } from './goal-detail'
+import { GoalDetail, PhaseTag, StructBadge, TypeBadge } from './goal-detail'
 
 type Chart = { orgs: { id: string; name: string }[]; chart: ChartAgent[] }
-const empty = { topic: '', group: '', owner: '', status: 'all', org: '', q: '', byOrg: false }
+const empty = {
+  topic: '',
+  group: '',
+  owner: '',
+  status: 'all',
+  org: '',
+  q: '',
+  byOrg: false,
+  structure: 'all' as 'all' | GoalStructure,
+  taskType: 'all' as 'all' | GoalType,
+}
 export type Filters = typeof empty
 
 function matches(g: WorkGoal, f: Filters, chart: Chart, task?: Task) {
+  if (f.structure !== 'all' && goalStructure(g) !== f.structure) return false
+  if (f.taskType !== 'all' && goalType(g) !== f.taskType) return false
   const parts = task ? g.parts.filter((x) => x.task?.id === task.id) : g.parts
   const phase = task ? parts[0]?.phase || g.phase : g.phase
   if ((f.status === 'open' && closed(phase)) || (f.status === 'done' && !closed(phase))) return false
@@ -59,13 +83,14 @@ interface Props {
   goals: WorkGoal[]
   allTasks?: Task[]
   onReload?: () => void
+  onJump?: (gid: string, seq: number) => void
   list: boolean
   onList: (v: boolean) => void
   render: TaskRenderer
   filters: Filters
   setFilters: (v: Filters) => void
 }
-export function GoalBrowser({ selected, goals, allTasks = [], onReload = () => {}, list, onList, render, filters, setFilters }: Props) {
+export function GoalBrowser({ selected, goals, allTasks = [], onReload = () => {}, onJump = () => {}, list, onList, render, filters, setFilters }: Props) {
   const { status, stale } = useDecisionStatus()
   const me = useStore((s) => s.me?.id)
   const groups = useStore((s) => s.groups)
@@ -122,20 +147,29 @@ export function GoalBrowser({ selected, goals, allTasks = [], onReload = () => {
   const used = useMemo(() => new Set(goals.flatMap((g) => g.groupIds)), [goals])
   const active = selected ? goals.find((g) => anchored(g, selected)) : filtered[0]
   const total = list && !selected ? cards.length : filtered.length
-  const flags = !!(filters.topic || filters.group || filters.owner || filters.status !== 'all' || filters.org)
+  const flags = !!(
+    filters.topic ||
+    filters.group ||
+    filters.owner ||
+    filters.status !== 'all' ||
+    filters.org ||
+    filters.structure !== 'all' ||
+    filters.taskType !== 'all'
+  )
   const fields = 'h-9 min-w-0 rounded-control border border-border bg-card px-2 text-sm'
   const sectionsDef: { key: GoalSection; title: string }[] = [
     { key: 'attention', title: t('需要你介入') },
     { key: 'active', title: t('正在推进') },
     { key: 'trouble', title: t('团队排障中') },
-    { key: 'history', title: t('历史积压与已结') },
+    { key: 'recentClosed', title: t('近期结项（3 天内）') },
+    { key: 'history', title: t('更早历史') },
   ]
   const grouped = useMemo(() => {
-    const map: Record<GoalSection, WorkGoal[]> = { attention: [], active: [], trouble: [], history: [] }
+    const map: Record<GoalSection, WorkGoal[]> = { attention: [], active: [], trouble: [], recentClosed: [], history: [] }
     for (const goal of filtered) map[goal.section || 'active'].push(goal)
     return map
   }, [filtered])
-  const currentCount = grouped.attention.length + grouped.active.length + grouped.trouble.length
+  const currentCount = grouped.attention.length + grouped.active.length + grouped.trouble.length + grouped.recentClosed.length
   const historical = grouped.history.length
   const showHistory = historyOpen || !!current.q.trim() || current.status === 'done'
   const resumeGoal = async (g: WorkGoal) => {
@@ -325,6 +359,53 @@ export function GoalBrowser({ selected, goals, allTasks = [], onReload = () => {
             )}
           </div>
           {controls}
+          <div className="space-y-1.5">
+            <div className="flex items-center gap-1 overflow-x-auto [scrollbar-width:none]" role="group" aria-label={t('按结构筛选')}>
+              {([
+                ['all', t('全部')],
+                ['line', t('主线')],
+                ['single', t('独立任务')],
+              ] as const).map(([val, label]) => (
+                <button
+                  key={val}
+                  type="button"
+                  aria-pressed={filters.structure === val}
+                  onClick={() => update({ structure: val })}
+                  className={cn(
+                    'h-7 shrink-0 rounded-control border px-2.5 text-[12px] font-medium whitespace-nowrap transition-colors',
+                    filters.structure === val
+                      ? 'border-brand/35 bg-tag text-brand'
+                      : 'border-transparent text-body hover:bg-accent hover:text-foreground',
+                  )}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <div className="flex items-center gap-1 overflow-x-auto [scrollbar-width:none]" role="group" aria-label={t('按类型筛选')}>
+              {([
+                ['all', t('全部类型')],
+                ['recurring', t('周期')],
+                ['swarm', t('Swarm 协作')],
+                ['normal', t('普通')],
+              ] as const).map(([val, label]) => (
+                <button
+                  key={val}
+                  type="button"
+                  aria-pressed={filters.taskType === val}
+                  onClick={() => update({ taskType: val })}
+                  className={cn(
+                    'h-7 shrink-0 rounded-control border px-2.5 text-[12px] font-medium whitespace-nowrap transition-colors',
+                    filters.taskType === val
+                      ? 'border-brand/35 bg-tag text-brand'
+                      : 'border-transparent text-body hover:bg-accent hover:text-foreground',
+                  )}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
           {!showList && allTasks.length > 0 && <LegacyTriage tasks={allTasks} onDone={onReload} />}
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain" data-goal-list>
@@ -402,10 +483,14 @@ export function GoalBrowser({ selected, goals, allTasks = [], onReload = () => {
                         )}
                       >
                         <a href={goalPath(g.id)} className="block space-y-1.5">
-                          <div className="flex items-start justify-between gap-2">
-                            <span className="line-clamp-2 min-w-0 text-[14px] font-semibold">{g.title}</span>
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="flex min-w-0 flex-wrap items-center gap-1">
+                              <StructBadge goal={g} />
+                              <TypeBadge type={goalType(g)} />
+                            </span>
                             <PhaseTag phase={g.phase} />
                           </div>
+                          <span className="line-clamp-2 block min-w-0 text-[14px] font-semibold">{g.title}</span>
                           {g.brief ? (
                             <div className="space-y-1 text-[12px] leading-5">
                               <p className="line-clamp-2 text-body">{g.brief.now}</p>
@@ -436,12 +521,6 @@ export function GoalBrowser({ selected, goals, allTasks = [], onReload = () => {
                             </div>
                           )}
                           <div className="flex min-w-0 items-center gap-1.5 text-[12px] text-muted-foreground">
-                            {g.kind === 'team' ? (
-                              <Users className="size-3.5 shrink-0" />
-                            ) : (
-                              <FolderOpen className="size-3.5 shrink-0" />
-                            )}
-                            <span>{kindLabel(g)}</span>
                             <span className="min-w-0 flex-1 truncate">
                               {[g.lineCaption && g.lineCaption !== g.title && g.lineCaption, g.tasks[0]?.groupName || g.lead]
                                 .filter(Boolean)
@@ -505,7 +584,7 @@ export function GoalBrowser({ selected, goals, allTasks = [], onReload = () => {
             </a>
           )}
           {active ? (
-            <GoalDetail goal={active} render={render} onReload={onReload} />
+            <GoalDetail goal={active} render={render} onReload={onReload} onJump={onJump} />
           ) : selected ? (
             <Empty title={t('无法打开这个目标')}>
               <a className="text-brand" href="#/tasks">

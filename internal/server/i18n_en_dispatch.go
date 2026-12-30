@@ -98,5 +98,11 @@ func init() {
 		"周期任务完成本轮：保持 todo 并推算下一轮 notBefore，清零本轮调度计数（不要借用 blocked）": "Complete the current cycle of a recurring task: keeps status todo, advances notBefore, and resets dispatch counters (do not abuse blocked)",
 		"配合 cycleDone 显式指定下一轮开始时间（unix 时间戳、HH:MM 或 RFC 3339）": "Optional explicit next-cycle start time with cycleDone (unix timestamp, HH:MM or RFC 3339)",
 		"没有要改的内容：给 dependsOn、title、status、note、assignee、risk、review、blockedBy、progress、summary、recurrence 或 cycleDone": "Nothing to change: pass dependsOn, title, status, note, assignee, risk, review, blockedBy, progress, summary, recurrence or cycleDone",
+		"单次最多关联 %d 个交付物": "At most %d deliverables can be linked per update",
+		"交付文件 ID 不能为空": "Deliverable fileId cannot be empty",
+		"交付文件不存在或不属于当前群：%s": "Deliverable file does not exist or is not accessible in this group: %s",
+		"关联交付物列表（文档、报告、明细表或交互页面）：[{fileId, title?, kind?}]，kind 可选 interactive/report/data/chart/evidence": "Linked deliverables (docs, reports, tables, interactive HTML): [{fileId, title?, kind?}] with kind in interactive/report/data/chart/evidence",
+		"本群已上传的文件 ID": "File ID uploaded to this group",
+		"面向人阅读的简短标题，如“交互式盈亏分析报告”": "Short human-readable title, e.g. \"Interactive PnL Report\"",
 	})
 }

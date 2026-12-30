@@ -469,6 +469,16 @@ INSERT INTO decisions(id,group_id,seq,agent_id,ask_to,question,options,status,cr
 	if err := db.QueryRow("SELECT dispatch_state FROM tasks WHERE id='t_cancel'").Scan(&newState); err != nil || newState != "active" {
 		t.Errorf("new task default dispatch_state=%q want active (err=%v)", newState, err)
 	}
+	var uv int
+	if err := db.QueryRow("PRAGMA user_version").Scan(&uv); err != nil || uv != len(migrations) {
+		t.Errorf("user_version=%d want %d (err=%v)", uv, len(migrations), err)
+	}
+	for _, tbl := range []string{"task_deliverables", "task_cycles"} {
+		var name string
+		if err := db.QueryRow("SELECT name FROM sqlite_master WHERE type='table' AND name=?", tbl).Scan(&name); err != nil || name != tbl {
+			t.Errorf("missing table %s (err=%v)", tbl, err)
+		}
+	}
 	// Verify authorize decisions survive delivery_seq update while closeout decisions are cleared.
 	if _, err := db.Exec(`INSERT INTO decisions(id,group_id,seq,agent_id,ask_to,question,options,status,created_at,task_id,task_approval,approval_kind) VALUES('d_auth','g',1,'a','u','release?','["yes","no"]','answered',10,'t_open','approved','authorize')`); err != nil {
 		t.Fatal(err)

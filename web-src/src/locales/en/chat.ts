@@ -98,6 +98,8 @@ export const chat: Record<string, string> = {
   '确定': 'OK',
   '返回': 'Back',
   '下载': 'Download',
+  '渲染预览': 'Rendered preview',
+  '查看源码': 'View source',
   '重试': 'Retry',
   '清空': 'Clear',
   '加载中': 'Loading',

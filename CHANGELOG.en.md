@@ -2,6 +2,36 @@
 
 **English** · [简体中文](CHANGELOG.md)
 
+## v1.23.0
+
+**Inline deliverable previews, left-to-right workstream flowcharts, task-type views, and a 3-day window for recently closed work.** Agents can now attach human-readable deliverables directly when updating or completing tasks; workstreams render a clickable horizontal dependency flowchart on the right while standalone tasks open straight to details; recurring tasks include a per-round cycle history tab and Swarm tasks embed the full Swarm console; items closed within the last 3 days stay expanded by default.
+
+**Before upgrading** Back up your data directory first, then update the server and listeners. First startup runs a strictly additive SQLite migration from schema 62 to 63 (adds `task_deliverables` and `task_cycles`) with no table rebuilds.
+
+### Highlights
+
+- **Structured agent deliverables with automatic legacy fallback**:
+  - Added optional `deliverables: [{ fileId, title?, kind? }]` to `PATCH /tasks/{id}`, MCP `task_update`, and agent skills (`kind`: `interactive`, `report`, `data`, `chart`, `evidence`). Backfills `files.file_task_id` automatically.
+  - Added `GET /api/v1/tasks/deliverables?ids=...`, merging explicit declarations, files attached to `deliverySeq`, and `file_task_id` project files while enforcing group membership and excluding recalled messages.
+  - Task summaries and the Deliverables tab surface clickable primary artifacts inline, while engineering checksums/logs (`SHA256SUMS`, `.log`, `.diff`, `.patch`) collapse under "Verification evidence".
+- **Upgraded in-page preview (sandboxed HTML & images)**:
+  - `FilePreview` now renders `.html`/`.htm` inside a sandboxed `iframe` (`sandbox="allow-scripts"`) with a Rendered/Source toggle, plus inline preview for common image formats.
+- **Clear separation of workstreams vs standalone tasks and task types**:
+  - Added two quick-filter rows: **`All` / `Workstream` / `Standalone`** and **`All types` / `Recurring` / `Swarm` / `Standard`**.
+  - Task cards and detail headers show consistent structure and type badges alongside phase pills.
+- **Left-to-right workstream flowchart vs direct standalone view**:
+  - Workstreams and multi-step goals render a horizontal topological/chronological SVG flowchart (`WorkstreamFlow`) with solid dependency edges, dashed sequence edges, highlighted active links, and an inline inspector showing the selected step's progress, owner, deliverables, and actions.
+  - Standalone tasks skip the flowchart and open directly to task details.
+- **Type-specific drill-downs**:
+  - **Recurring tasks**: Added `GET /api/v1/tasks/{id}/cycles` and the **Cycle history** tab displaying per-round timestamps, status, summaries, source links, and deliverables (with legacy fallback from `task_events`).
+  - **Swarm tasks**: Added an embedded **Swarm** tab (`SwarmView embedded`) exposing overview, board, members, graph, and controls directly inside task details.
+- **3-day visibility window for closed items**:
+  - Split closed tasks into **Recently closed (3 days)** (expanded by default) and **Older history** (collapsed by default; auto-expands on search or when filtering closed items).
+- **Fixed `resume-dispatch` missing `dispatch_total_count` reset**:
+  - `POST /tasks/{id}/resume-dispatch` now resets `dispatch_total_count=0` so tasks that hit the 6-run lifetime cap do not immediately re-escalate after resuming.
+
+[All changes since v1.22.2](https://github.com/Judioljuse/pi-chat/compare/v1.22.2...v1.23.0)
+
 ## v1.22.2
 
 **Fixes high-risk tasks staying stuck as `blocked` and re-dispatching to assignees after passing independent review without an owner closeout card.** Within 15 seconds of upgrading, the dispatcher automatically self-heals already-reviewed high-risk tasks missing an open closeout decision (clears stale `blocked` state and posts the owner closeout card).

@@ -36,7 +36,21 @@ export interface ExternalDep {
   goalId: string
 }
 
-export type GoalSection = 'attention' | 'active' | 'trouble' | 'history'
+export type GoalSection = 'attention' | 'active' | 'trouble' | 'recentClosed' | 'history'
+export type GoalStructure = 'line' | 'single'
+export type GoalType = 'recurring' | 'swarm' | 'normal'
+
+export const RECENT_CLOSED_MS = 3 * 86_400_000
+
+export function goalStructure(g: Pick<WorkGoal, 'kind' | 'line'>): GoalStructure {
+  return g.kind === 'line' || !!g.line ? 'line' : 'single'
+}
+
+export function goalType(g: Pick<WorkGoal, 'tasks' | 'plans'>): GoalType {
+  if (g.tasks.some((x) => !!x.recurrence)) return 'recurring'
+  if (g.plans.length > 0 || g.tasks.some((x) => !!x.swarmId)) return 'swarm'
+  return 'normal'
+}
 
 export interface GoalBrief {
   done: string
@@ -637,14 +651,18 @@ export function buildGoals(data: WorkSnapshot, decisions: Decision[] = [], now =
                 ? t('无需进一步操作')
                 : firstOpen?.task?.reading?.next || (firstOpen?.person ? t('由 {who} 继续推进', { who: firstOpen.person }) : t('等待分配负责人')),
     }
+    const closedAt = Math.max(0, ...g.tasks.map((x) => x.doneAt || x.updatedAt), g.updated)
+    const isRecentClosed = closed(g.phase) && closedAt > 0 && now - closedAt <= RECENT_CLOSED_MS
     g.section =
       g.phase === 'decision' || g.phase === 'stale' || g.breakerPaused
         ? 'attention'
-        : closed(g.phase) || g.inactive || quiet(g.phase) || g.legacyPaused
-          ? 'history'
-          : attention(g.phase)
-            ? 'trouble'
-            : 'active'
+        : isRecentClosed
+          ? 'recentClosed'
+          : closed(g.phase) || g.inactive || quiet(g.phase) || g.legacyPaused
+            ? 'history'
+            : attention(g.phase)
+              ? 'trouble'
+              : 'active'
   }
   // Map every task to its final goal id so cross-goal dependsOn become clickable externalDeps tags.
   const taskGoal = new Map<string, string>()

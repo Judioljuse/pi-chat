@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react'
 import {
   ArrowUpRight,
   Check,
@@ -6,9 +6,10 @@ import {
   ChevronRight,
   Clock3,
   CornerDownRight,
-  FileCheck2,
   GitFork,
   Link2,
+  LoaderCircle,
+  Network,
   Play,
   Repeat,
   TriangleAlert,
@@ -30,16 +31,31 @@ import {
   quiet,
   executionSummary,
   goalPath,
+  goalStructure,
+  goalType,
   phaseLabels,
   partBlocker,
   planPath,
   sourcePath,
   workTitle,
+  type GoalType,
   type Phase,
   type WorkGoal,
   type WorkPart,
 } from '@/lib/work-goals'
 import { reason } from '@/lib/swarm-reason'
+import {
+  DeliverableInlineBar,
+  DeliverablePreviewModal,
+  DeliverablesPanel,
+  mergeDeliverables,
+  useTaskDeliverables,
+  type TaskDeliverable,
+} from './task-deliverables'
+import { WorkstreamFlow } from './workstream-flow'
+import { RecurringCycles } from './recurring-cycles'
+
+const SwarmView = lazy(() => import('@/components/swarm/swarm-view').then((m) => ({ default: m.SwarmView })))
 
 export function PhaseTag({ phase }: { phase: Phase }) {
   return (
@@ -62,7 +78,47 @@ export function PhaseTag({ phase }: { phase: Phase }) {
 }
 
 export function kindLabel(g: WorkGoal) {
-  return g.kind === 'line' ? t('主线') : g.kind === 'team' ? t('多人协作') : t('独立任务')
+  return goalStructure(g) === 'line' ? t('主线') : t('独立任务')
+}
+
+export function StructBadge({ goal }: { goal: WorkGoal }) {
+  const isLine = goalStructure(goal) === 'line'
+  const count = goal.parts.length
+  return (
+    <span
+      className={cn(
+        'inline-flex shrink-0 items-center gap-1 rounded-sm px-1.5 py-0.5 text-[12px] font-medium leading-4 whitespace-nowrap',
+        isLine ? 'bg-muted text-foreground' : 'border border-border text-muted-foreground',
+      )}
+    >
+      {isLine && <GitFork className="size-3 shrink-0" />}
+      {isLine ? (count > 1 ? t('主线 · {n} 项', { n: count }) : t('主线')) : t('独立任务')}
+    </span>
+  )
+}
+
+export function TypeBadge({ type }: { type: GoalType }) {
+  if (type === 'recurring') {
+    return (
+      <span className="inline-flex shrink-0 items-center gap-1 rounded-sm bg-brand-light px-1.5 py-0.5 text-[12px] font-medium leading-4 whitespace-nowrap text-brand">
+        <Repeat className="size-3 shrink-0" />
+        {t('周期')}
+      </span>
+    )
+  }
+  if (type === 'swarm') {
+    return (
+      <span className="inline-flex shrink-0 items-center gap-1 rounded-sm bg-agent-light px-1.5 py-0.5 text-[12px] font-medium leading-4 whitespace-nowrap text-agent">
+        <Network className="size-3 shrink-0" />
+        {t('Swarm')}
+      </span>
+    )
+  }
+  return (
+    <span className="inline-flex shrink-0 items-center rounded-sm bg-muted px-1.5 py-0.5 text-[12px] font-medium leading-4 whitespace-nowrap text-body">
+      {t('普通')}
+    </span>
+  )
 }
 const link = 'inline-flex max-w-full items-center gap-1 font-medium text-brand hover:underline'
 const muted = 'text-[12px] leading-5 text-muted-foreground'
@@ -184,46 +240,34 @@ function Records({ goal }: { goal: WorkGoal }) {
   )
 }
 
-function Deliveries({ goal }: { goal: WorkGoal }) {
-  const deliveries = goal.tasks.filter((x) => x.deliverySeq).sort((a, b) => b.updatedAt - a.updatedAt)
-  if (!deliveries.length) return <p className={muted}>{t('还没有关联交付原文。')}</p>
-  return (
-    <section className="divide-y divide-border">
-      {deliveries.map((task) => (
-        <div className="flex flex-wrap items-center gap-3 py-3 text-[13px]" key={task.id}>
-          <FileCheck2 className="size-4 text-brand" />
-          <div className="min-w-32 flex-1">
-            <p className="font-medium">{task.reading?.title || workTitle(task.title)}</p>
-            {!!task.reading?.delivery && <p className="text-body">{task.reading.delivery}</p>}
-            <p className={muted}>
-              {[
-                task.deliveredName,
-                task.freezeReason
-                  ? t('待重新核对')
-                  : task.reviewedBy
-                    ? t('已独立审核')
-                    : task.independentReview
-                      ? t('待独立审核')
-                      : t('已提交'),
-              ]
-                .filter(Boolean)
-                .join(' · ')}
-            </p>
-          </div>
-          <a className={link} href={sourcePath(task.groupId, task.deliverySeq!)}>
-            {t('查看交付')} #{task.deliverySeq}
-            <ArrowUpRight className="size-3.5" />
-          </a>
-        </div>
-      ))}
-    </section>
-  )
-}
-
-export function GoalDetail({ goal: g, render, onReload = () => {} }: { goal: WorkGoal; render: TaskRenderer; onReload?: () => void }) {
-  const [tab, select] = useState('parts')
+export function GoalDetail({
+  goal: g,
+  render,
+  onReload = () => {},
+  onJump = () => {},
+}: {
+  goal: WorkGoal
+  render: TaskRenderer
+  onReload?: () => void
+  onJump?: (gid: string, seq: number) => void
+}) {
+  const isLine = goalStructure(g) === 'line'
+  const gType = goalType(g)
+  const primary = g.roots[0]
+  const showSwarmTab = !__PICHAT_DEMO__ && !!primary
+  const showCyclesTab = gType === 'recurring' && g.tasks.some((x) => !!x.recurrence)
+  const recurringTask = g.tasks.find((x) => !!x.recurrence)
+  const defaultTab = !isLine && showCyclesTab ? 'cycles' : 'parts'
+  const [tab, select] = useState(defaultTab)
+  const [preview, setPreview] = useState<TaskDeliverable | null>(null)
   const [resuming, setResuming] = useState(false)
   const [cycleBusy, setCycleBusy] = useState(false)
+  const taskIds = useMemo(() => g.tasks.map((x) => x.id), [g.tasks])
+  const { map: delivMap } = useTaskDeliverables(taskIds, g.updated)
+  const allDeliverables = useMemo(() => mergeDeliverables(delivMap, taskIds), [delivMap, taskIds])
+  useEffect(() => {
+    select(defaultTab)
+  }, [g.id, defaultTab])
   const pausedTasks = g.tasks.filter((x) => isOpen(x) && (x.dispatchState === 'legacy_paused' || x.dispatchState === 'escalated'))
   const handleResume = async () => {
     if (!pausedTasks.length || resuming) return
@@ -264,7 +308,6 @@ export function GoalDetail({ goal: g, render, onReload = () => {} }: { goal: Wor
       setCycleBusy(false)
     }
   }
-  const primary = g.roots[0]
   const jobs = executionSummary(g.plans)
   const lineTask = g.line && g.tasks.find((x) => parsePrefix(x.title)?.segs[0] === g.line)
   const single = g.parts.length === 1 && !g.plans.length
@@ -288,14 +331,17 @@ export function GoalDetail({ goal: g, render, onReload = () => {} }: { goal: Wor
   return (
     <article
       data-goal={g.id}
-      className="@container mx-auto w-full max-w-3xl space-y-5 p-4 text-[13px] leading-relaxed [overflow-wrap:anywhere] sm:p-6 lg:p-8"
+      className="@container mx-auto w-full max-w-4xl space-y-5 p-4 text-[13px] leading-relaxed [overflow-wrap:anywhere] sm:p-6 lg:p-8"
     >
       <div>
         <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-          <span className={cn(muted, 'min-w-0 flex-1 truncate')}>
-            {kindLabel(g)}
-            {g.lineCaption && g.lineCaption !== g.title && <> · {g.lineCaption}</>}
-          </span>
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+            <StructBadge goal={g} />
+            <TypeBadge type={gType} />
+            {g.lineCaption && g.lineCaption !== g.title && (
+              <span className={cn(muted, 'truncate')}>{g.lineCaption}</span>
+            )}
+          </div>
           <div className="flex items-center gap-2">
             {g.line && lineTask && <ClearLine line={g.line} groupId={lineTask.groupId} groupName={lineTask.groupName} />}
             <PhaseTag phase={g.phase} />
@@ -407,27 +453,57 @@ export function GoalDetail({ goal: g, render, onReload = () => {} }: { goal: Wor
               {t('查看待决定事项')} #{d.seq} ↗
             </a>
           ))}
+          {allDeliverables.some((d) => d.kind !== 'evidence') && (
+            <div className="border-t border-border pt-2">
+              <DeliverableInlineBar items={allDeliverables} label={t('交付物')} max={4} onPreview={setPreview} />
+            </div>
+          )}
         </div>
       </div>
-      <div className="flex gap-6 border-b border-border" role="group" aria-label={t('任务详情')}>
-        {Object.entries({ parts: single ? t('进度') : t('分工'), records: t('任务记录'), delivery: t('交付') }).map(
-          ([id, name]) => (
-            <button
-              type="button"
-              key={id}
-              aria-pressed={tab === id}
-              onClick={() => select(id)}
-              className={cn(
-                'border-b-2 px-0.5 py-2 text-sm',
-                id === tab ? 'border-foreground font-medium' : 'border-transparent text-muted-foreground hover:text-foreground',
-              )}
-            >
-              {name}
-            </button>
-          ),
-        )}
+      {(isLine || g.parts.length > 1) && (
+        <WorkstreamFlow
+          key={g.id}
+          goal={g}
+          deliverablesByTask={delivMap}
+          onPreview={setPreview}
+          render={render}
+          phaseTag={(phase) => <PhaseTag phase={phase} />}
+        />
+      )}
+      <div className="flex gap-6 overflow-x-auto border-b border-border" role="group" aria-label={t('任务详情')}>
+        {[
+          ...(showCyclesTab ? [{ id: 'cycles', name: t('轮次记录') }] : []),
+          { id: 'parts', name: isLine || !single ? t('分工') : t('进度') },
+          {
+            id: 'delivery',
+            name: t('交付'),
+            count: allDeliverables.filter((d) => d.kind !== 'evidence').length,
+          },
+          ...(showSwarmTab ? [{ id: 'swarm', name: t('Swarm 协作') }] : []),
+          { id: 'records', name: t('任务记录') },
+        ].map(({ id, name, count }) => (
+          <button
+            type="button"
+            key={id}
+            aria-pressed={tab === id}
+            onClick={() => select(id)}
+            className={cn(
+              'inline-flex shrink-0 items-center gap-1.5 border-b-2 px-0.5 py-2 text-sm whitespace-nowrap',
+              id === tab ? 'border-foreground font-medium' : 'border-transparent text-muted-foreground hover:text-foreground',
+            )}
+          >
+            {name}
+            {count ? <span className="text-[12px] font-normal text-muted-foreground tabular-nums">{count}</span> : null}
+          </button>
+        ))}
       </div>
-      {tab === 'parts' ? (
+      {tab === 'cycles' && recurringTask ? (
+        <RecurringCycles taskId={recurringTask.id} groupId={recurringTask.groupId} version={g.updated} onPreview={setPreview} />
+      ) : tab === 'swarm' && showSwarmTab && primary ? (
+        <Suspense fallback={<LoaderCircle className="mx-auto my-6 size-5 animate-spin text-muted-foreground" aria-label={t('加载中')} />}>
+          <SwarmView embedded runId={primary.id} onJump={onJump} />
+        </Suspense>
+      ) : tab === 'parts' ? (
         <div className="space-y-2">
           {(!single || primary) &&
             g.roots.map((p) =>
@@ -478,8 +554,9 @@ export function GoalDetail({ goal: g, render, onReload = () => {} }: { goal: Wor
       ) : tab === 'records' ? (
         <Records goal={g} />
       ) : (
-        <Deliveries goal={g} />
+        <DeliverablesPanel goal={g} items={allDeliverables} onPreview={setPreview} />
       )}
+      <DeliverablePreviewModal file={preview} onClose={() => setPreview(null)} />
     </article>
   )
 }

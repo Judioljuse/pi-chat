@@ -581,6 +581,7 @@ type taskPatch struct {
 	Recurrence   *string
 	CycleDone    bool
 	NextAt       *int64
+	Deliverables []deliverableInput
 }
 
 const maxReviewRounds = 3
@@ -631,7 +632,7 @@ func (s *Server) updateTaskUsing(a *actor, id string, p taskPatch, transact func
 	if taskReadOnly(a) && !scopedReview {
 		return nil, errf(403, "forbidden", "这次运行只能查看任务，不能修改")
 	}
-	if scopedReview && (p.DependsOn != nil || p.Title != nil || p.SetAssignee || p.Risk != nil || p.BlockedBy != nil || p.BlockerKind != nil || p.Progress != nil || p.Summary != nil || p.CancelReason != nil || p.SupersededBy != nil || p.NotBefore != nil || p.Recurrence != nil || p.CycleDone || p.NextAt != nil || p.changesEvidence() || (p.Status != nil && *p.Status != "")) {
+	if scopedReview && (p.DependsOn != nil || p.Title != nil || p.SetAssignee || p.Risk != nil || p.BlockedBy != nil || p.BlockerKind != nil || p.Progress != nil || p.Summary != nil || p.CancelReason != nil || p.SupersededBy != nil || p.NotBefore != nil || p.Recurrence != nil || p.CycleDone || p.NextAt != nil || len(p.Deliverables) > 0 || p.changesEvidence() || (p.Status != nil && *p.Status != "")) {
 		return nil, errf(403, "forbidden", "受限审核令牌只能对派发的任务提交 review=pass 或 reject")
 	}
 	var title, note string
@@ -1009,7 +1010,7 @@ func (s *Server) updateTaskUsing(a *actor, id string, p taskPatch, transact func
 		}
 		// Compute whether a hard transition occurred (progress/note edits alone never reset breakers or last_active_at).
 		hardTransition := (p.Status != nil && *p.Status != t.Status) || p.SetAssignee || p.DeliverySeq != nil || p.Review != "" || p.ReviewerID != nil || p.LeadID != nil || p.FreezeReason != nil || cancelling || p.CycleDone
-		if len(sets) > 0 || p.BlockedBy != nil || p.CycleDone {
+		if len(sets) > 0 || p.BlockedBy != nil || p.CycleDone || len(p.Deliverables) > 0 {
 			if t.Risk == "high" && !cancelling && (p.Title != nil || p.Risk != nil || p.SetAssignee || (p.Status != nil && *p.Status == "done")) {
 				if err := s.watchApprovalChange(tx, after, t); err != nil {
 					return err
@@ -1070,6 +1071,22 @@ func (s *Server) updateTaskUsing(a *actor, id string, p taskPatch, transact func
 			if t, err = s.loadTask(tx, id); err != nil {
 				return err
 			}
+			var savedDelivs []obj
+			if len(p.Deliverables) > 0 {
+				var cycleNo int64
+				if p.CycleDone {
+					cycleNo = int64(t.CycleCount)
+				}
+				savedDelivs, err = saveTaskDeliverables(tx, t, a.ID, p.Deliverables, cycleNo)
+				if err != nil {
+					return err
+				}
+				if len(sets) == 0 && !p.CycleDone {
+					if _, err := tx.Exec(`UPDATE tasks SET updated_by=?, updated_at=? WHERE id=?`, a.ID, tsNow, id); err != nil {
+						return err
+					}
+				}
+			}
 			// Auto-route delivered independent-review tasks without an explicit reviewerId
 			// to the assignee's direct supervisor or delegating agent (never the delivery author).
 			if !p.CycleDone && run == nil && p.DeliverySeq != nil && *p.DeliverySeq > 0 && t.DeliverySeq != before.DeliverySeq && needsReview(t) && t.ReviewerID == "" {
@@ -1111,6 +1128,19 @@ func (s *Server) updateTaskUsing(a *actor, id string, p taskPatch, transact func
 					detail = s.t("第 %d 轮完成（交付 #%d），下轮时间 %s", t.CycleCount, cycleDelivSeq, nextStr)
 				}
 				if err := logTaskEvent(tx, t, a.ID, "cycle_done", detail); err != nil {
+					return err
+				}
+				roundSummary := detail
+				if p.Summary != nil && *p.Summary != "" {
+					roundSummary = *p.Summary
+				} else if p.Progress != nil && *p.Progress != "" {
+					roundSummary = *p.Progress
+				} else if t.HumanSummary != "" {
+					roundSummary = t.HumanSummary
+				} else if t.Progress != "" {
+					roundSummary = t.Progress
+				}
+				if err := recordTaskCycle(tx, t, a.ID, roundSummary, cycleDelivSeq, savedDelivs, tsNow, cycleNextAt); err != nil {
 					return err
 				}
 			} else if cancelling {
@@ -1393,6 +1423,11 @@ func (s *Server) patchTask(c *ctx) (any, error) {
 	if b, ok := raw["cycleDone"]; ok && string(b) != "null" {
 		if err := json.Unmarshal(b, &p.CycleDone); err != nil {
 			return nil, badRequest("无效的任务字段 %s", "cycleDone")
+		}
+	}
+	if b, ok := raw["deliverables"]; ok && string(b) != "null" {
+		if err := json.Unmarshal(b, &p.Deliverables); err != nil {
+			return nil, badRequest("无效的任务字段 %s", "deliverables")
 		}
 	}
 	if pr, err := str("progress"); err != nil {
@@ -1851,7 +1886,7 @@ func (s *Server) toolTaskUpdate(a *actor, args toolArgs) obj {
 	if id == "" {
 		return toolErr(s.ta(a, "缺少 taskId"))
 	}
-	p := taskPatch{CheckMinutes: args.CheckMinutes, DependsOn: args.DependsOn, Title: args.Title, BlockedBy: args.BlockedBy, BlockerKind: args.BlockerKind, CancelReason: args.CancelReason, SupersededBy: args.SupersededBy, Goal: args.Goal, DeliverySeq: args.DeliverySeq, ReviewerID: args.ReviewerID, IndependentReview: args.IndependentReview, FreezeReason: args.FreezeReason, ScopeVersion: args.ScopeVersion, Recurrence: args.Recurrence, CycleDone: args.CycleDone}
+	p := taskPatch{CheckMinutes: args.CheckMinutes, DependsOn: args.DependsOn, Title: args.Title, BlockedBy: args.BlockedBy, BlockerKind: args.BlockerKind, CancelReason: args.CancelReason, SupersededBy: args.SupersededBy, Goal: args.Goal, DeliverySeq: args.DeliverySeq, ReviewerID: args.ReviewerID, IndependentReview: args.IndependentReview, FreezeReason: args.FreezeReason, ScopeVersion: args.ScopeVersion, Recurrence: args.Recurrence, CycleDone: args.CycleDone, Deliverables: args.Deliverables}
 	if len(args.NotBefore) > 0 && string(args.NotBefore) != "null" {
 		nb, err := parseNotBeforeRaw(args.NotBefore, s.loc)
 		if err != nil {
@@ -1900,7 +1935,7 @@ func (s *Server) toolTaskUpdate(a *actor, args toolArgs) obj {
 		sm := cleanHumanSummary(*args.Summary)
 		p.Summary = &sm
 	}
-	if p.DependsOn == nil && p.Title == nil && p.Status == nil && p.Note == nil && !p.SetAssignee && p.Risk == nil && p.Review == "" && p.Progress == nil && p.Summary == nil && p.BlockedBy == nil && p.BlockerKind == nil && p.CancelReason == nil && p.SupersededBy == nil && p.NotBefore == nil && p.Recurrence == nil && !p.CycleDone && p.NextAt == nil && !p.changesEvidence() {
+	if p.DependsOn == nil && p.Title == nil && p.Status == nil && p.Note == nil && !p.SetAssignee && p.Risk == nil && p.Review == "" && p.Progress == nil && p.Summary == nil && p.BlockedBy == nil && p.BlockerKind == nil && p.CancelReason == nil && p.SupersededBy == nil && p.NotBefore == nil && p.Recurrence == nil && !p.CycleDone && p.NextAt == nil && len(p.Deliverables) == 0 && !p.changesEvidence() {
 		return toolErr(s.ta(a, "没有要改的内容：给 dependsOn、title、status、note、assignee、risk、review、blockedBy、progress、summary、recurrence 或 cycleDone"))
 	}
 	// Run tokens only touch tasks of the run's group; updateTask checks that.

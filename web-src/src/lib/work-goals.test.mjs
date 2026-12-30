@@ -1,6 +1,16 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { anchored, buildGoals, executionSummary, goalRank, readableProgress, workTitle } from './work-goals.ts'
+import {
+  anchored,
+  buildGoals,
+  executionSummary,
+  goalRank,
+  goalStructure,
+  goalType,
+  readableProgress,
+  RECENT_CLOSED_MS,
+  workTitle,
+} from './work-goals.ts'
 import { normalizeTasks } from './tasks.ts'
 
 const tasks = (...rows) =>
@@ -234,10 +244,33 @@ test('v1.22 decouples permanent buckets and cross-goal dependsOn while keeping p
   const gP = gs.find((g) => anchored(g, 'p1'))
   assert.equal(gP.tasks.length, 3)
   assert.ok(anchored(gP, 'p2') && anchored(gP, 'p3'))
-  // cancelled goes into history section
+  // cancelled goes into recentClosed when completed within 3 days, or history when older
   const gC = gs.find((g) => anchored(g, 'c1'))
   assert.equal(gC.phase, 'cancelled')
-  assert.equal(gC.section, 'history')
+  assert.equal(gC.section, 'recentClosed')
+})
+
+test('v1.23 splits closed goals at 3 days and exposes structure and task type classifiers', () => {
+  const now = 20 * 86400000
+  const recent = now - (RECENT_CLOSED_MS - 3600_000)
+  const old = now - (RECENT_CLOSED_MS + 3600_000)
+  const rows = tasks(
+    ['d_recent', '近期完成', { status: 'done', doneAt: recent, updatedAt: recent, lastActiveAt: recent }],
+    ['d_old', '较早完成', { status: 'done', doneAt: old, updatedAt: old, lastActiveAt: old }],
+    ['rec', '每日巡检', { status: 'todo', recurrence: 'daily 09:30', updatedAt: now }],
+    ['sw', '协作排查', { status: 'doing', swarmId: 'sw_1', updatedAt: now }],
+    ['line_a', '【优化·拆解】分析耗时', { status: 'doing', updatedAt: now }],
+    ['line_b', '【优化·复核】核验结果', { status: 'todo', updatedAt: now }],
+  )
+  const gs = buildGoals(snapshot(rows), [], now)
+  const byId = (id) => gs.find((g) => anchored(g, id))
+  assert.equal(byId('d_recent').section, 'recentClosed')
+  assert.equal(byId('d_old').section, 'history')
+  assert.equal(goalType(byId('rec')), 'recurring')
+  assert.equal(goalType(byId('sw')), 'swarm')
+  assert.equal(goalType(byId('d_recent')), 'normal')
+  assert.equal(goalStructure(byId('line_a')), 'line')
+  assert.equal(goalStructure(byId('d_recent')), 'single')
 })
 
 test('v1.22 uses lastActiveAt aging and protects running jobs and future notBefore', () => {

@@ -62,7 +62,7 @@ function Panel({ data, index, control, busy, jump, older, loading }: {
   </div>
 }
 
-export function SwarmView({ runId, onJump }: { runId: string; onJump: SwarmJump }) {
+export function SwarmView({ runId, onJump, embedded = false }: { runId: string; onJump: SwarmJump; embedded?: boolean }) {
   const [index, setIndex] = useState<SwarmIndex>()
   const [data, setData] = useState<SwarmViewData>()
   const [pinned, setPinned] = useState('')
@@ -171,6 +171,26 @@ export function SwarmView({ runId, onJump }: { runId: string; onJump: SwarmJump 
       <button type="button" className={button} onClick={() => {setPinned('');navigate('#/tasks/swarm');reload()}}>{t('返回协作列表')}</button></div>
   </div>
   if (!index) return <LoaderCircle className="size-5 animate-spin self-center" aria-label={t('加载中')} />
+
+  if (embedded) {
+    return (
+      <div className="@container min-w-0 space-y-3" data-swarm-embedded>
+        {problem && (
+          <p role="alert" className="rounded-control border bg-card p-3 text-[13px] text-destructive">
+            {problem}
+          </p>
+        )}
+        {!index.enabled && (
+          <p className="text-[13px] text-muted-foreground">{t('协作派工已停用。请在管理设置中检查协作与任务工具。')}</p>
+        )}
+        {active ? (
+          <Panel key={id} data={active} index={index} control={control} busy={busy} jump={onJump} older={older} loading={loading} />
+        ) : (
+          <LoaderCircle className="size-5 animate-spin self-center" aria-label={t('加载中')} />
+        )}
+      </div>
+    )
+  }
 
   return <div className="@container min-w-0" data-swarm>
     {problem && <p role="alert" className="sticky top-1 z-10 mb-3 rounded-control border bg-card p-3 text-[13px] text-destructive shadow-sm">{problem}</p>}

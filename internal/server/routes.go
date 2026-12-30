@@ -133,6 +133,8 @@ func (s *Server) routes() {
 	h("POST "+p+"/groups/{id}/tasks", anyone, s.postTask)
 	h("POST "+p+"/tasks/{id}/authority", agentTok|runCmd, s.taskAuthority)
 	h("POST "+p+"/tasks/bulk-cancel", human|agentTok|runCmd, s.bulkCancelTasks)
+	h("GET "+p+"/tasks/deliverables", human|agentTok|runCmd, s.getTaskDeliverables)
+	h("GET "+p+"/tasks/{id}/cycles", human|agentTok|runCmd, s.getTaskCycles)
 	h("POST "+p+"/tasks/{id}/resume-dispatch", human|agentTok|runCmd, s.resumeTaskDispatch)
 	h("PATCH "+p+"/tasks/{id}", anyone, s.patchTask)
 	h("DELETE "+p+"/tasks/{id}", anyone, s.deleteTask)
