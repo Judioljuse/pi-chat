@@ -1113,7 +1113,6 @@ func isQuestionText(text string) bool {
 // stripping leading "（回复 #n）" prefixes. The listener applies the same rule before posting.
 var silentPrefixes = []string{"[SILENT]", "[silent]", "[静默]", "【静默】"} // i18n-ignore: protocol markers
 
-// isSilentText reports whether text is an agent's silent marker rather than a real message.
 // unescapeNewlines (v1.2.3): an agent that sends with `send "a\n\nb"` from a shell gets the two
 // characters backslash and n, not a line break (double quotes don't translate them), and the whole
 // message shows as one line. When the text has a literal \n but no real line break at all, turn

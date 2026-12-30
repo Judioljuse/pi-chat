@@ -33,9 +33,9 @@ func failKind(detail string) (key, label, advice string) {
 	// session held by a terminal). They neither alert nor count towards a streak.
 	case strings.HasPrefix(detail, "已暂停故障线路并保留任务。") || strings.Contains(detail, "一起处理时没有回复") || strings.Contains(detail, "被终端进程占用"): // i18n-ignore
 		return "requeued", "", ""
-	// v1.6.1: a model the gateway group does not serve (Codex model_not_found). Not the gateway being
+	// A model the gateway group does not serve (Codex model_not_found). Not the gateway being
 	// down: it fails every run until the owner picks another model, and a new session does not help.
-	// Review round 3 item 3: a gateway 5xx/429 quoted in the same text wins, exactly as in the
+	// A gateway 5xx/429 quoted in the same text wins, exactly as in the
 	// listener (isPermanent yields to it and retries), so the alert names the outage or the rate
 	// limit, not the model.
 	case isModelError(detail, d) && !gatewayStatus(detail, d) && !rateStatus(detail, d): // i18n-ignore
@@ -61,7 +61,7 @@ func isModelError(detail, d string) bool { // i18n-ignore
 }
 
 // gatewayCode / rateCode match an HTTP status as a whole number: a session id like 01a50233 must
-// not count as a 502 (v1.6.1 review round 3 item 3).
+// not count as a 502.
 var (
 	gatewayCode = regexp.MustCompile(`\b(502|503|504|529)\b`)
 	rateCode    = regexp.MustCompile(`\b429\b`)
@@ -69,7 +69,7 @@ var (
 
 // gatewayStatus reports a temporary gateway failure the listener retries (the 5xx family, no
 // accounts, an overloaded upstream). A model error quoted next to one of these is retried by the
-// listener, so failKind must not call it a model problem (review round 3 item 3).
+// listener, so failKind must not call it a model problem.
 func gatewayStatus(detail, d string) bool { // i18n-ignore
 	return strings.Contains(d, "no available accounts") || strings.Contains(d, "5xx") ||
 		gatewayCode.MatchString(d) || strings.Contains(d, "overloaded") ||

@@ -33,7 +33,7 @@ type actor struct {
 	ExecutionID                 string // Stable over listener retries and token rotations.
 	RunSession, RunHost         string // run token: listener main session and host (for message provenance)
 	RunTier                     string // run token: tier it was issued with
-	Lang                        string // v1.4.0: the person's language, or for an agent its owner's ('' = instance default)
+	Lang                        string // the person's language, or for an agent its owner's ('' = instance default)
 }
 
 func (a *actor) isHuman() bool { return a.Kind == "human" }
@@ -74,8 +74,8 @@ func (s *Server) authenticate(w http.ResponseWriter, r *http.Request) (*actor, e
 	var owner, runGroup, runWake, label, runSession, runHost, runTier sql.NullString
 	var admin, disabled int
 	var deleted sql.NullInt64
-	// v1.0.4: wait at most authWait for a read connection. When the pool is stuck every request
-	// gets a quick 503 instead of queueing forever (issue #2).
+	// Wait at most authWait for a read connection. When the pool is stuck every request
+	// gets a quick 503 instead of queueing forever.
 	qctx, cancel := context.WithTimeout(r.Context(), authWait)
 	defer cancel()
 	started := time.Now()
@@ -179,7 +179,7 @@ type userJSON struct {
 	Name        string `json:"name"`
 	DisplayName string `json:"displayName"`
 	IsAdmin     bool   `json:"isAdmin"`
-	Lang        string `json:"lang"` // v1.4.0: '' follows the instance default
+	Lang        string `json:"lang"` // '' follows the instance default
 	CreatedAt   int64  `json:"createdAt,omitempty"`
 }
 
@@ -392,7 +392,7 @@ func (s *Server) agentMe(a *actor) (obj, error) {
 	m := obj{"id": a.ID, "kind": "agent", "displayName": a.DisplayName, "ownerId": a.OwnerID, "ownerName": ownerName.String,
 		"platform": platform.String, "intro": intro, "commanderTier": tier, "ownerNotes": notes, "runMaxMinutes": runMaxOf(runMax),
 		"routing": parseRouting(routing), "runModel": runModel.String, "runEffort": runEffort.String, "runAgent": runAgent.String, "lang": s.actorLang(a)}
-	// v0.7.0: the bot's soul, recent memories, helpers and workspace go into every prompt.
+	// The bot's soul, recent memories, helpers and workspace go into every prompt.
 	var soul string
 	s.db.R.QueryRow(`SELECT soul FROM principals WHERE id=?`, a.ID).Scan(&soul)
 	m["authorityVersion"], m["successorId"], m["bridgeIdentity"] = handoffSeq, successor, bridge
@@ -409,7 +409,7 @@ func (s *Server) agentMe(a *actor) (obj, error) {
 	}
 	m["memories"], m["helpers"], m["workspaceId"], m["bots"] = ml, s.helpersOf(a.ID), s.workspaceOf(a.ID), s.botsOf(a.ID)
 	m["contextMax"], _, _ = s.contextInfo(a.ID)
-	m["org"] = s.orgFor(a.ID) // v0.9.1
+	m["org"] = s.orgFor(a.ID)
 	if handoff != "" {
 		m["handoffNote"], m["handoffNoteSeq"] = handoff, handoffSeq
 	}

@@ -103,8 +103,6 @@ export function Agents() {
   )
 }
 
-// ---- grouping by machine and project (v0.2.7) ----
-
 /** Custom group names from GET /agent-groups; an older server without the endpoint leaves them empty. */
 function useGroupNames() {
   const [names, setNames] = useState<Record<string, string>>(() => lastGet<{ names?: Record<string, string> }>('/agent-groups')?.names ?? {})
@@ -182,7 +180,7 @@ function AgentGroups({ agents }: { agents: Agent[] }) {
   )
 }
 
-// v0.8.9: machine sections start collapsed (with many agents the page got very long); the ones
+// Machine sections start collapsed (with many agents the page gets very long); the ones
 // the user opened are remembered.
 const OPEN_KEY = 'pichat.agentGroups.open'
 const readOpen = (): string[] => {
@@ -678,7 +676,7 @@ const EFFORTS = [
 ]
 const DEFAULT = '__default'
 
-// v1.6.0: the CLI an agent runs. The listener reports which CLIs its machine has (a.clis); only
+// The CLI an agent runs. The listener reports which CLIs its machine has (a.clis); only
 // those are offered. A CLI that isn't installed keeps the agent on its machine's own CLI, and the
 // next run says so instead of failing. Forward mode runs no CLI, so it is not offered.
 const CLI_OPTIONS = [
@@ -717,7 +715,7 @@ function CliChoice({ a, onSave }: { a: Agent; onSave: (runAgent: '' | 'claude' |
   )
 }
 
-// v0.8.12: models of a provider other than the machine's default come as "<provider>::<model>".
+// Models of a provider other than the machine's default come as "<provider>::<model>".
 const PROVIDER_SEP = '::'
 function groupByProvider(models: string[]): [string, string[]][] {
   const groups = new Map<string, string[]>([['', []]])
@@ -730,8 +728,8 @@ function groupByProvider(models: string[]): [string, string[]][] {
 }
 
 /**
- * Model and reasoning effort for this agent's runs (v0.6.0). The model is picked from the list the
- * agent's listener reports from its machine (v0.7.0: Claude's settings and aliases, Codex's model
+ * Model and reasoning effort for this agent's runs. The model is picked from the list the
+ * agent's listener reports from its machine (Claude's settings and aliases, Codex's model
  * catalog, the gateway's /models, `pi --list-models`); default = the machine's own setting.
  */
 function ModelEffort({ a, onSave }: { a: Agent; onSave: (body: { model?: string; effort?: string }) => void }) {
@@ -862,7 +860,7 @@ function RoutingEditor({ a, onSave }: { a: Agent; onSave: (routing: ModelRouting
 
 const BATCHES = [0, 2, 5, 10, 15, 30, 60]
 
-/** v0.9.0: who may wake the agent, and how long other agents' @s and deliveries wait to wake it once. */
+/** Who may wake the agent, and how long other agents' @s and deliveries wait to wake it once. */
 function WakeRules({ a, onSave }: { a: Agent; onSave: (body: Pick<Agent, 'wakeBatchMin' | 'wakeFrom'>) => void }) {
   const batch = a.wakeBatchMin ?? 0
   const opts = BATCHES.includes(batch) ? BATCHES : [...BATCHES, batch]
@@ -902,7 +900,7 @@ function WakeRules({ a, onSave }: { a: Agent; onSave: (body: Pick<Agent, 'wakeBa
 const CONTEXT_LIMITS = [100000, 200000, 400000, 800000, -1]
 const ctxLabel = (n: number) => (n < 0 ? t('不限') : getLang() === 'en' ? `${n / 1000}K tokens` : `${n / 10000} 万 token`) // i18n-ignore: Chinese-only number units
 
-/** v0.8.8: when the session's context passes this, the next run starts in a fresh session. */
+/** When the session's context passes this, the next run starts in a fresh session. */
 function ContextLimit({ a, onSave }: { a: Agent; onSave: (n: number) => void }) {
   if (a.runtime?.listener?.forward) {
     return (
@@ -958,7 +956,7 @@ interface QualityBucket {
 const k = (n: number) => (n >= 1e6 ? `${n / 1e6}M` : `${n / 1000}K`)
 
 /**
- * v1.0.0: how this agent does at each session size over the last 14 days (failures, runs that posted
+ * How this agent does at each session size over the last 14 days (failures, runs that posted
  * nothing, people's 👍 / 👎), to pick a limit by quality first and cost second.
  */
 function ContextQuality({ id }: { id: string }) {
@@ -1010,7 +1008,7 @@ function ContextQuality({ id }: { id: string }) {
 
 const RUN_LIMITS = [30, 60, 120, 240, 480, 720]
 
-/** Longest single run before the listener stops it (v0.4.0). Long jobs should go to `job` instead. */
+/** Longest single run before the listener stops it. Long jobs should go to `job` instead. */
 function RunLimit({ a, onSave }: { a: Agent; onSave: (m: number) => void }) {
   const cur = a.runMaxMinutes ?? 60
   const opts = RUN_LIMITS.includes(cur) ? RUN_LIMITS : [...RUN_LIMITS, cur].sort((x, y) => x - y)
@@ -1591,7 +1589,6 @@ function Runs({ a }: { a: Agent }) {
         }),
         meta: t('耗时'),
       }] : []),
-      // v0.8.14: which provider and model the run went to, and how many tokens it used.
       ...(r.model || r.provider ? [{ label: `${r.provider ? `${r.provider} · ` : ''}${r.model || t('默认模型')}`, meta: t('模型') }] : []),
       ...(r.promptMode ? [{ label: r.promptMode === 'lean' ? tp('精简（只发有变化的部分），{n} 字', r.promptChars ?? 0) : tp('全量，{n} 字', r.promptChars ?? 0), meta: t('提示词') }] : []),
       ...(r.inputTokens || r.outputTokens || r.cacheTokens

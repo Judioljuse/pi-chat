@@ -79,7 +79,7 @@ test('failReason names model gateway failures', async () => {
   assert.match(r('ERROR: Reconnecting... 5/5 stream disconnected'), /连不上模型服务/);
   assert.match(r('超过 60 分钟'), /运行超时/);
   assert.equal(r('退出码 1 something else'), '运行出错');
-  // v1.2.2: a 400 the gateway gives a session it won't accept is named, not "运行出错".
+  // A 400 the gateway gives a session it won't accept is named, not "运行出错".
   assert.match(r('退出码 1 \nAPI Error: 400 The request could not be completed.'), /模型网关拒绝了请求（400）/);
 });
 
@@ -479,7 +479,7 @@ test('job queue: start time, submission order, and free memory decide who goes',
   assert.equal(parseSize('lots'), 0);
 });
 
-// ---- v1.4.0: English prompts for owners who use English ----
+// ---- English prompts for owners who use English ----
 
 function l10nFixture() {
   const members = [
@@ -602,7 +602,7 @@ test('agent runs do not inherit the host session that started the listener (v1.4
   const env = hostlessEnv({ CLAUDECODE: '1', CLAUDE_CODE_ENTRYPOINT: 'orca', CLAUDE_CODE_SESSION_ID: 'x', ORCA_TERMINAL_HANDLE: 'h', ORCA_BOT_TOOLS_TOKEN: 't',
     AI_AGENT: 'claude', ANTHROPIC_BASE_URL: 'https://gw', ANTHROPIC_AUTH_TOKEN: 'k', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', PATH: '/bin', HOME: '/h', PICHAT_CLAUDE_BIN: '/b' });
   assert.deepEqual(Object.keys(env).sort(), ['ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL', 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC', 'HOME', 'PATH', 'PICHAT_CLAUDE_BIN']);
-  // v1.5.2: a Claude host session or a Codex session the listener was restarted from.
+  // Strip Claude host session and Codex session vars when restarted from one.
   const env2 = hostlessEnv({ CLAUDE_CODE_HOST_SESSION_ID: 'h', CLAUDE_CODE_BRIDGE_SESSION_ID: 'b', CLAUDE_EFFORT: 'high', CODEX_THREAD_ID: 't', CODEX_SESSION_ID: 's',
     CODEX_TOOL_CALL_ID: 'c', CODEX_CI: '1', CODEX_HOME: '/h/.codex', PATH: '/bin' });
   assert.deepEqual(Object.keys(env2).sort(), ['CODEX_HOME', 'PATH']);
@@ -672,7 +672,7 @@ test('agy (Antigravity CLI) command, input and output (v1.6.0)', async () => {
   const first = agentCommand({ agent: 'agy', model: 'gemini-x', effort: 'xhigh' }, 'full', s, []);
   assert.equal(first.cmd, process.env.PICHAT_AGY_BIN || 'agy');
   assert.deepEqual(first.args, ['--input-format', 'stream-json', '--output-format', 'stream-json', '--dangerously-skip-permissions', '--model', 'gemini-x', '--effort', 'xhigh']);
-  // v1.6.0 review: no --add-dir (an unverified headless flag could abort the run); the group's
+  // No --add-dir (an unverified headless flag could abort the run); the group's
   // project dir is named in the prompt instead.
   const resume = agentCommand({ agent: 'agy', model: '', effort: 'minimal' }, 'project', { ...s, started: true }, ['/proj']);
   assert.deepEqual(resume.args, ['--input-format', 'stream-json', '--output-format', 'stream-json', '--conversation', 'conv-1', '--mode', 'accept-edits', '--sandbox', '--effort', 'low']);
@@ -742,8 +742,6 @@ test('the note a CLI switch puts first (v1.6.0)', async () => {
   assert.match(en, /new one/);
 });
 
-// ---- v1.6.0 review fixes (round 2) ----
-
 test('review fix 1: the CLI is resolved once for a run, and a config event only reaches later runs', async () => {
   const { pickedCli } = await import('./pichat-listen.mjs');
   assert.equal(pickedCli('codex', 'claude', ['claude', 'codex']), 'codex');
@@ -803,7 +801,7 @@ test('review fix 3: an agy conversation that keeps failing to resume is replaced
   // id (a gateway that kept rejecting the same conversation).
   assert.equal(stale({ stderr: 'some other failure', failStreak: 2 }), true);
   assert.equal(stale({ conversationId: 'c-1', failStreak: 2 }), true);
-  // A gateway failure never drops the conversation, however many times it failed (round 2 item B):
+  // A gateway failure never drops the conversation, however many times it failed:
   // the streak is not even counted for it (agyResumeCounts), but a stale-only rule must not fire.
   assert.equal(stale({ stderr: 'ERROR: unexpected status 503', failStreak: 2 }), false);
   assert.equal(stale({ stderr: '', error: 'fetch failed', failStreak: 5 }), false);
@@ -831,7 +829,7 @@ test('review fix 4: attach refuses when the web page picked another CLI', async 
   assert.equal(attachCliRefusal('bot', config, { runAgent: '' }, ['claude', 'codex']), '');
   // agy never attaches in a terminal, however the page is set.
   assert.match(attachCliRefusal('a', { agent: 'agy' }, {}, ['claude', 'agy']), /agy agent 暂不支持 attach/);
-  // Review round 2 E: the pick is back on config.agent, but the main session is still another CLI's
+  // When the pick is back on config.agent, but the main session is still another CLI's
   // (the next run has not replaced it yet): attach refuses rather than overwrite it unretired.
   assert.match(attachCliRefusal('a', config, { runAgent: '', main: { id: '33333333-3333-4333-8333-333333333333', agent: 'codex' } }, ['claude', 'codex']), /是 codex 的/);
   assert.equal(attachCliRefusal('a', config, { runAgent: '', main: { id: 's', agent: 'claude' } }, ['claude']), '');
@@ -967,7 +965,7 @@ test('review round 2 A: only a model-name error yields to a gateway status quote
   }
   // The gateway status is still named first for the group (it is the real reason), but no retry:
   assert.match((await import('./pichat-listen.mjs')).failReason('超过 60 分钟 | API Error: 529 overloaded'), /超时|暂时不可用/);
-  // A model-name error keeps yielding to a gateway status in the same text (the round-1 fix).
+  // A model-name error keeps yielding to a gateway status in the same text.
   for (const e of ['ERROR: 503 Service Unavailable unrecognized_model', '429 Too Many Requests: unrecognized_model'])
     assert.equal(retryDelay(e, { attempt: 1 }), 15 * 60e3, e);
   // An ordinary 5xx or 429 without a permanent error keeps its temporary retries.

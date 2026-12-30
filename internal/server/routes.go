@@ -122,7 +122,7 @@ func (s *Server) routes() {
 	h("GET "+p+"/groups/{id}/brief", agentTok, s.requestBrief)
 	h("POST "+p+"/groups/{id}/messages", anyone, s.sendMessage)
 	h("POST "+p+"/groups/{id}/message-receipts", human, s.messageReceipts)
-	h("POST "+p+"/forward", human|agentTok|runCmd, s.postForward) // v1.5.0
+	h("POST "+p+"/forward", human|agentTok|runCmd, s.postForward)
 	h("POST "+p+"/groups/{id}/read", anyone, s.markRead)
 	h("DELETE "+p+"/groups/{id}/messages/{seq}", anyone, s.recall)
 	h("PUT "+p+"/groups/{id}/messages/{seq}/rating", human, s.rateMessage)
