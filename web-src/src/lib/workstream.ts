@@ -1368,6 +1368,7 @@ export function eventLabel(e: TimelineEvent, rejects = 0): string {
     case 'unfrozen': return t('解除冻结')
     case 'scope': return t('调整任务范围')
     case 'dependencies': return t('更新前置依赖')
+    case 'cycle_done': return t('完成本轮')
     case 'created':
       return t('新建')
     case 'status':

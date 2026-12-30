@@ -1332,4 +1332,13 @@ CREATE TABLE dispatch_shadow_log (
   created_at INTEGER NOT NULL
 ) STRICT;
 CREATE INDEX ix_dispatch_shadow_created ON dispatch_shadow_log(created_at DESC);
+`,
+	// 62: First-class recurring tasks (v1.22.1). Strictly additive columns plus live_tasks view refresh.
+	`
+ALTER TABLE tasks ADD COLUMN recurrence TEXT NOT NULL DEFAULT '';
+ALTER TABLE tasks ADD COLUMN cycle_count INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE tasks ADD COLUMN last_cycle_done_at INTEGER NOT NULL DEFAULT 0;
+DROP VIEW IF EXISTS live_tasks;
+CREATE VIEW live_tasks AS SELECT * FROM tasks t
+ WHERE NOT EXISTS(SELECT 1 FROM task_trash b WHERE b.task_id=t.id);
 `}

@@ -16,13 +16,14 @@ import (
 )
 
 const (
-	dispatchLeaseMs       = 15 * 60 * 1000
-	dispatchSoftCap       = 2
-	dispatchHardCap       = 6
-	dispatchOfflineWarnMs = 30 * 60 * 1000
-	dispatchOfflineEscMs  = 60 * 60 * 1000
-	dispatchRetryEscMs    = 24 * 60 * 60 * 1000
-	maxBulkCancelTasks    = 200
+	dispatchLeaseMs        = 15 * 60 * 1000
+	dispatchSpinCooldownMs = 15 * 60 * 1000
+	dispatchSoftCap        = 2
+	dispatchHardCap        = 6
+	dispatchOfflineWarnMs  = 30 * 60 * 1000
+	dispatchOfflineEscMs   = 60 * 60 * 1000
+	dispatchRetryEscMs     = 24 * 60 * 60 * 1000
+	maxBulkCancelTasks     = 200
 )
 
 type offlineState struct {
@@ -31,7 +32,144 @@ type offlineState struct {
 	escalated bool
 }
 
-var verbalOwnerWaitRe = regexp.MustCompile(`(?i)(等\s*(老板|owner|主人|人类|用户)\s*(批准|审批|拍板|确认|决定|同意)|waiting\s+(for|on)\s+(owner|human|approval|decision))`) // i18n-ignore: semantic detection pattern
+var (
+	verbalOwnerWaitRe = regexp.MustCompile(`(?i)((等|待)\s*(老板|owner|主人|人类|用户)[^\n。；;]{0,12}(批准|审批|拍板|确认|决定|同意|结卡|结案|审核)|waiting\s+(for|on)\s+(owner|human|approval|decision|closeout))`) // i18n-ignore: semantic detection pattern
+	everyRecurRe      = regexp.MustCompile(`(?i)^every\s*(\d+)\s*([mhd])$`)                                                                                                                                  // i18n-ignore: recurrence grammar
+)
+
+// normalizeRecurrence validates and canonicalizes a recurring task schedule rule.
+// Supported forms: "", "manual", "daily HH:MM", "weekdays HH:MM", "every <N><m|h|d>".
+func normalizeRecurrence(raw string) (string, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", nil
+	}
+	low := strings.ToLower(s)
+	if low == "manual" {
+		return "manual", nil
+	}
+	if strings.HasPrefix(low, "daily ") || strings.HasPrefix(low, "daily@") {
+		hm := strings.TrimSpace(s[6:])
+		if _, err := time.Parse("15:04", hm); err != nil {
+			return "", badRequest("recurrence 格式无效，支持 daily HH:MM、weekdays HH:MM、every Nm/Nh/Nd 或 manual")
+		}
+		return "daily " + hm, nil
+	}
+	if strings.HasPrefix(low, "weekdays ") || strings.HasPrefix(low, "weekdays@") {
+		hm := strings.TrimSpace(s[9:])
+		if _, err := time.Parse("15:04", hm); err != nil {
+			return "", badRequest("recurrence 格式无效，支持 daily HH:MM、weekdays HH:MM、every Nm/Nh/Nd 或 manual")
+		}
+		return "weekdays " + hm, nil
+	}
+	if m := everyRecurRe.FindStringSubmatch(low); m != nil {
+		n, err := strconv.Atoi(m[1])
+		if err != nil || n <= 0 {
+			return "", badRequest("recurrence 格式无效，支持 daily HH:MM、weekdays HH:MM、every Nm/Nh/Nd 或 manual")
+		}
+		unit := m[2]
+		var dur time.Duration
+		switch unit {
+		case "m":
+			dur = time.Duration(n) * time.Minute
+		case "h":
+			dur = time.Duration(n) * time.Hour
+		case "d":
+			dur = time.Duration(n) * 24 * time.Hour
+		}
+		if dur < 15*time.Minute || dur > 30*24*time.Hour {
+			return "", badRequest("recurrence 间隔必须在 15 分钟到 30 天之间")
+		}
+		return fmt.Sprintf("every %d%s", n, unit), nil
+	}
+	return "", badRequest("recurrence 格式无效，支持 daily HH:MM、weekdays HH:MM、every Nm/Nh/Nd 或 manual")
+}
+
+func nextRecurrenceAt(rule string, from time.Time, loc *time.Location) (int64, error) {
+	if loc == nil {
+		loc = time.Local
+	}
+	nowT := from.In(loc)
+	switch {
+	case strings.HasPrefix(rule, "daily "):
+		hm, err := time.ParseInLocation("15:04", strings.TrimPrefix(rule, "daily "), loc)
+		if err != nil {
+			return 0, err
+		}
+		next := time.Date(nowT.Year(), nowT.Month(), nowT.Day(), hm.Hour(), hm.Minute(), 0, 0, loc)
+		if !next.After(nowT) {
+			next = next.AddDate(0, 0, 1)
+		}
+		return next.UnixMilli(), nil
+	case strings.HasPrefix(rule, "weekdays "):
+		hm, err := time.ParseInLocation("15:04", strings.TrimPrefix(rule, "weekdays "), loc)
+		if err != nil {
+			return 0, err
+		}
+		next := time.Date(nowT.Year(), nowT.Month(), nowT.Day(), hm.Hour(), hm.Minute(), 0, 0, loc)
+		if !next.After(nowT) {
+			next = next.AddDate(0, 0, 1)
+		}
+		for next.Weekday() == time.Saturday || next.Weekday() == time.Sunday {
+			next = next.AddDate(0, 0, 1)
+		}
+		return next.UnixMilli(), nil
+	case strings.HasPrefix(rule, "every "):
+		m := everyRecurRe.FindStringSubmatch(rule)
+		if m == nil {
+			return 0, badRequest("recurrence 格式无效，支持 daily HH:MM、weekdays HH:MM、every Nm/Nh/Nd 或 manual")
+		}
+		n, _ := strconv.Atoi(m[1])
+		switch m[2] {
+		case "m":
+			return nowT.Add(time.Duration(n) * time.Minute).UnixMilli(), nil
+		case "h":
+			return nowT.Add(time.Duration(n) * time.Hour).UnixMilli(), nil
+		case "d":
+			return nowT.Add(time.Duration(n) * 24 * time.Hour).UnixMilli(), nil
+		}
+	}
+	return 0, nil
+}
+
+// needsReview reports a delivered task that still awaits independent review.
+func needsReview(t *taskRow) bool {
+	return t != nil && t.DeliverySeq > 0 && t.ReviewedBy == "" && (t.IndependentReview || t.ReviewerID != "" || t.Risk == "high")
+}
+
+func findDirectSupervisorInGroup(q querier, gid, agentID string) string {
+	if gid == "" || agentID == "" {
+		return ""
+	}
+	var sup string
+	_ = q.QueryRow(`SELECT b.bot_id FROM bot_helpers b
+		JOIN members m ON m.group_id=? AND m.principal_id=b.bot_id
+		JOIN principals p ON p.id=b.bot_id
+		WHERE b.helper_id=? AND p.deleted_at IS NULL AND p.disabled=0 AND p.successor_id IS NULL
+		ORDER BY b.bot_id LIMIT 1`, gid, agentID).Scan(&sup)
+	return sup
+}
+
+// fallbackReviewerInGroup picks an eligible independent reviewer agent once a task is delivered
+// without an explicit reviewerId: first the assignee's direct supervisor in the group, then the
+// delegating agent that created the card. Never returns the delivery author, assignee, or a human.
+func fallbackReviewerInGroup(q querier, t *taskRow) string {
+	if t == nil {
+		return ""
+	}
+	if sup := findDirectSupervisorInGroup(q, t.GroupID, t.AssigneeID); sup != "" && sup != t.DeliveredBy && sup != t.AssigneeID {
+		return sup
+	}
+	if t.CreatedBy != "" && t.CreatedBy != t.DeliveredBy && t.CreatedBy != t.AssigneeID {
+		var ok bool
+		_ = q.QueryRow(`SELECT EXISTS(SELECT 1 FROM principals p JOIN members m ON m.group_id=? AND m.principal_id=p.id
+			WHERE p.id=? AND p.kind='agent' AND p.deleted_at IS NULL AND p.disabled=0 AND p.successor_id IS NULL)`, t.GroupID, t.CreatedBy).Scan(&ok)
+		if ok {
+			return t.CreatedBy
+		}
+	}
+	return ""
+}
 
 func verbalOwnerWait(cause string) bool {
 	return cause != "" && verbalOwnerWaitRe.MatchString(cause)
@@ -593,6 +731,8 @@ func (s *Server) escalateTaskTx(tx *sql.Tx, after *[]func(), t *taskRow, reason,
 		opts = []string{s.t("继续执行"), s.t("归档取消")}
 	case "upstream_cancelled":
 		opts = []string{s.t("取消此任务"), s.t("保留等待裁决")}
+	case "missing_reviewer":
+		opts = []string{s.t("指定审核人"), s.t("暂缓处理"), s.t("取消此任务")}
 	}
 	optJSON, _ := json.Marshal(opts)
 	dID := store.NewID("d_")
@@ -647,7 +787,9 @@ func (s *Server) notifyDownstreamOf(taskID string) {
 	}
 }
 
-// onRunFinishedForDispatch clears leases for finished runs and triggers the next task.
+// onRunFinishedForDispatch clears leases for finished runs, applies a 15-minute
+// cooldown after the first spin without a hard state transition, and triggers
+// the next eligible task for the agent.
 func (s *Server) onRunFinishedForDispatch(agentID, gid, runTaskID string, ok bool) {
 	tsNow := now()
 	if !ok && runTaskID != "" {
@@ -656,10 +798,15 @@ func (s *Server) onRunFinishedForDispatch(agentID, gid, runTaskID string, ok boo
 			next_dispatch_at=? WHERE id=?`, tsNow+2*60*1000, runTaskID)
 		return
 	}
+	coolUntil := tsNow + dispatchSpinCooldownMs
 	if runTaskID != "" {
-		_, _ = s.db.W.Exec(`UPDATE tasks SET dispatch_lease_run='', dispatch_lease_until=0 WHERE id=? AND dispatch_lease_until>0`, runTaskID)
+		_, _ = s.db.W.Exec(`UPDATE tasks SET dispatch_lease_run='', dispatch_lease_until=0,
+			next_dispatch_at=CASE WHEN dispatch_attempts>0 AND dispatch_attempts<? AND next_dispatch_at<? THEN ? ELSE next_dispatch_at END
+			WHERE id=? AND dispatch_lease_until>0`, dispatchSoftCap, coolUntil, coolUntil, runTaskID)
 	} else {
-		_, _ = s.db.W.Exec(`UPDATE tasks SET dispatch_lease_run='', dispatch_lease_until=0 WHERE (assignee_id=? OR reviewer_id=?) AND dispatch_lease_until>0`, agentID, agentID)
+		_, _ = s.db.W.Exec(`UPDATE tasks SET dispatch_lease_run='', dispatch_lease_until=0,
+			next_dispatch_at=CASE WHEN dispatch_attempts>0 AND dispatch_attempts<? AND next_dispatch_at<? THEN ? ELSE next_dispatch_at END
+			WHERE (assignee_id=? OR reviewer_id=?) AND dispatch_lease_until>0`, dispatchSoftCap, coolUntil, coolUntil, agentID, agentID)
 	}
 	if ok {
 		go s.dispatchHint(agentID)
@@ -676,9 +823,13 @@ func (s *Server) dispatchHint(agentID string) {
 		AND (t.dispatch_lease_until=0 OR t.dispatch_lease_until<?)
 		AND (t.not_before=0 OR t.not_before<=?)
 		AND (t.next_dispatch_at=0 OR t.next_dispatch_at<=?)
-		AND (t.assignee_id=? OR (t.reviewer_id=? AND t.delivery_seq>0 AND t.reviewed_by IS NULL))
-		ORDER BY (t.reviewer_id=? AND t.delivery_seq>0 AND t.reviewed_by IS NULL) DESC, t.status='doing' DESC, COALESCE(NULLIF(t.last_active_at,0),t.updated_at) ASC LIMIT 16`,
-		tsNow, tsNow, tsNow, agentID, agentID, agentID)
+		AND (t.assignee_id=?
+			OR (t.reviewer_id=? AND t.delivery_seq>0 AND t.reviewed_by IS NULL)
+			OR (t.reviewer_id IS NULL AND (t.independent_review=1 OR t.risk='high') AND t.delivery_seq>0 AND t.reviewed_by IS NULL
+				AND t.assignee_id IS NOT NULL AND t.assignee_id<>? AND COALESCE(t.delivered_by,'')<>?
+				AND (t.created_by=? OR EXISTS(SELECT 1 FROM bot_helpers bh JOIN members bm ON bm.group_id=t.group_id AND bm.principal_id=bh.bot_id WHERE bh.bot_id=? AND bh.helper_id=t.assignee_id))))
+		ORDER BY ((t.reviewer_id=? OR (t.reviewer_id IS NULL AND (t.independent_review=1 OR t.risk='high'))) AND t.delivery_seq>0 AND t.reviewed_by IS NULL) DESC, t.status='doing' DESC, COALESCE(NULLIF(t.last_active_at,0),t.updated_at) ASC LIMIT 16`,
+		tsNow, tsNow, tsNow, agentID, agentID, agentID, agentID, agentID, agentID, agentID)
 	if err != nil {
 		return
 	}
@@ -699,11 +850,38 @@ func (s *Server) dispatchHint(agentID string) {
 			continue
 		}
 		role := "assignee"
-		if t.ReviewerID == agentID && t.DeliverySeq > 0 && t.ReviewedBy == "" {
-			role = "reviewer"
-		}
-		if role == "assignee" && t.DeliverySeq > 0 && t.ReviewerID != "" && t.ReviewedBy == "" {
-			continue
+		if needsReview(t) {
+			if t.ReviewerID == agentID {
+				role = "reviewer"
+			} else if t.ReviewerID == "" {
+				rev := fallbackReviewerInGroup(s.db.R, t)
+				if rev == agentID {
+					role = "reviewer"
+				} else if rev == "" && agentID == t.AssigneeID {
+					if s.getDispatchMode() == "shadow" {
+						s.logShadow(t.ID, t.GroupID, agentID, "assignee", "skip", "missing_reviewer", false)
+					} else {
+						_ = s.tx(func(tx *sql.Tx, after *[]func()) error {
+							res, err := tx.Exec(`UPDATE tasks SET dispatch_state='escalated', dispatch_lease_run='', dispatch_lease_until=0 WHERE id=? AND dispatch_state='active'`, t.ID)
+							if err != nil {
+								return err
+							}
+							if n, _ := res.RowsAffected(); n == 0 {
+								return nil
+							}
+							msg := s.t("任务「%s」已提交交付 #%d，但未指定独立审核人且无直属主管可路由。请指定审核人或直接核验结卡。", t.Title, t.DeliverySeq)
+							return s.escalateTaskTx(tx, after, t, "missing_reviewer", msg)
+						})
+					}
+					continue
+				} else {
+					// Delivered and awaiting review: never re-dispatch back to the assignee.
+					continue
+				}
+			} else {
+				// Assigned to another reviewer: never re-dispatch back to the assignee.
+				continue
+			}
 		}
 		if role == "assignee" && t.Status == "blocked" && t.BlockerKind == "retry" && t.NextDispatchAt > tsNow {
 			continue
@@ -765,24 +943,24 @@ func (s *Server) tryDispatchTask(agentID string, t *taskRow, role string) bool {
 		})
 		return false
 	}
-	// Authority check: assignee wakes require an authorized_by that canCommand agentID.
+	// Authority check: both assignee and reviewer wakes require an authorized_by that canCommand agentID.
+	// A supervisor who created/authorized a task for a direct report may also be woken as its reviewer.
 	commander := false
-	if role == "assignee" {
-		if t.AuthorizedBy == "" || !s.canCommand(s.db.R, t.AuthorizedBy, agentID, t.GroupID) {
-			if s.getDispatchMode() == "shadow" {
-				s.logShadow(t.ID, t.GroupID, agentID, role, "skip", "unauthorized", false)
-				return false
-			}
-			_ = s.tx(func(tx *sql.Tx, after *[]func()) error {
-				if _, err := tx.Exec(`UPDATE tasks SET dispatch_state='escalated' WHERE id=? AND dispatch_state='active'`, t.ID); err != nil {
-					return err
-				}
-				return s.escalateTaskTx(tx, after, t, "unauthorized", s.t("本任务由无指挥权限的成员指派，系统未自动签发执行权限。请 owner 确认是否授权执行。"))
-			})
+	reviewerSelfAuthorized := role == "reviewer" && t.AuthorizedBy == agentID && t.AssigneeID != "" && t.AssigneeID != agentID && s.canCommand(s.db.R, agentID, t.AssigneeID, t.GroupID)
+	if t.AuthorizedBy == "" || (!s.canCommand(s.db.R, t.AuthorizedBy, agentID, t.GroupID) && !reviewerSelfAuthorized) {
+		if s.getDispatchMode() == "shadow" {
+			s.logShadow(t.ID, t.GroupID, agentID, role, "skip", "unauthorized", false)
 			return false
 		}
-		commander = true
+		_ = s.tx(func(tx *sql.Tx, after *[]func()) error {
+			if _, err := tx.Exec(`UPDATE tasks SET dispatch_state='escalated' WHERE id=? AND dispatch_state='active'`, t.ID); err != nil {
+				return err
+			}
+			return s.escalateTaskTx(tx, after, t, "unauthorized", s.t("本任务由无指挥权限的成员指派，系统未自动签发执行权限。请 owner 确认是否授权执行。"))
+		})
+		return false
 	}
+	commander = true
 	reason := "ready"
 	switch {
 	case role == "reviewer":
@@ -825,7 +1003,7 @@ func (s *Server) tryDispatchTask(agentID string, t *taskRow, role string) bool {
 		body := s.t("前置任务已就绪，请接单并开始执行（%s）。完成后用 deliverySeq 关联成果。", t.Title)
 		switch reason {
 		case "review":
-			body = s.t("已提交新交付，请你作为独立审核人核验原件并使用 task_update(review=\"pass\"|\"reject\") 给出结论（%s）。", t.Title)
+			body = s.t("已提交新交付，请你作为独立审核人按授权核验原件、代码或测试，并使用 task_update(review=\"pass\"|\"reject\") 给出结论（%s）。", t.Title)
 		case "rework":
 			body = s.t("审核退回，请查看退回意见并提交新的交付版本（%s）。", t.Title)
 		case "retry_due":
@@ -874,26 +1052,71 @@ func (s *Server) dispatchTick() {
 	}
 
 	// 3. Collect agents with active actionable work waiting.
-	rows, err := s.db.R.Query(`SELECT DISTINCT t.id, CASE WHEN t.delivery_seq>0 AND t.reviewer_id<>'' AND t.reviewed_by IS NULL THEN t.reviewer_id ELSE COALESCE(t.assignee_id,'') END AS target
+	rows, err := s.db.R.Query(`SELECT t.id, t.group_id, COALESCE(t.assignee_id,''), COALESCE(t.reviewer_id,''), t.delivery_seq, COALESCE(t.reviewed_by,''), t.independent_review, t.risk, COALESCE(t.delivered_by,''), COALESCE(t.created_by,''), t.title
 		FROM live_tasks t LEFT JOIN swarm_links sl ON sl.task_id=t.id
 		WHERE coalesce(sl.archived,0)=0 AND t.status IN ('todo','doing','blocked') AND t.dispatch_state='active' AND t.freeze_reason=''
 		AND NOT (t.status='blocked' AND t.blocker_kind='decision')
 		AND (t.not_before=0 OR t.not_before<=?)
+		AND (t.next_dispatch_at=0 OR t.next_dispatch_at<=?)
 		AND NOT EXISTS(SELECT 1 FROM decisions d WHERE d.task_id=t.id AND d.status='open')
-		LIMIT 200`, tsNow)
+		LIMIT 200`, tsNow, tsNow)
 	if err != nil {
 		return
 	}
-	waiting := map[string]string{}
+	type waitItem struct {
+		id, gid, assignee, reviewer, reviewed, risk, delivered, createdBy, title string
+		delivSeq                                                                 int64
+		indReview                                                                bool
+	}
+	var items []waitItem
 	for rows.Next() {
-		var tid, target string
-		if rows.Scan(&tid, &target) == nil && target != "" {
-			if _, ok := waiting[target]; !ok {
-				waiting[target] = tid
-			}
+		var it waitItem
+		var ind int
+		if rows.Scan(&it.id, &it.gid, &it.assignee, &it.reviewer, &it.delivSeq, &it.reviewed, &ind, &it.risk, &it.delivered, &it.createdBy, &it.title) == nil {
+			it.indReview = ind != 0
+			items = append(items, it)
 		}
 	}
 	rows.Close()
+	waiting := map[string]string{}
+	var missingRev []waitItem
+	for _, it := range items {
+		target := it.assignee
+		if it.delivSeq > 0 && it.reviewed == "" && (it.indReview || it.reviewer != "" || it.risk == "high") {
+			if it.reviewer != "" {
+				target = it.reviewer
+			} else if rev := fallbackReviewerInGroup(s.db.R, &taskRow{GroupID: it.gid, AssigneeID: it.assignee, DeliveredBy: it.delivered, CreatedBy: it.createdBy}); rev != "" {
+				target = rev
+			} else {
+				missingRev = append(missingRev, it)
+				continue
+			}
+		}
+		if target != "" {
+			if _, ok := waiting[target]; !ok {
+				waiting[target] = it.id
+			}
+		}
+	}
+	for _, it := range missingRev {
+		if s.getDispatchMode() == "shadow" {
+			s.logShadow(it.id, it.gid, it.assignee, "assignee", "skip", "missing_reviewer", false)
+			continue
+		}
+		if t, err := s.loadTask(s.db.R, it.id); err == nil {
+			_ = s.tx(func(tx *sql.Tx, after *[]func()) error {
+				res, err := tx.Exec(`UPDATE tasks SET dispatch_state='escalated', dispatch_lease_run='', dispatch_lease_until=0 WHERE id=? AND dispatch_state='active'`, t.ID)
+				if err != nil {
+					return err
+				}
+				if n, _ := res.RowsAffected(); n == 0 {
+					return nil
+				}
+				msg := s.t("任务「%s」已提交交付 #%d，但未指定独立审核人且无直属主管可路由。请指定审核人或直接核验结卡。", t.Title, t.DeliverySeq)
+				return s.escalateTaskTx(tx, after, t, "missing_reviewer", msg)
+			})
+		}
+	}
 
 	// 4. Update offline timers and dispatch idle online agents.
 	nowT := time.Now()

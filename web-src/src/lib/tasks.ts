@@ -91,6 +91,9 @@ export interface Task {
   reworkOf?: string
   /** v1.22 active work queue & safety governance fields */
   notBefore?: number
+  recurrence?: string
+  cycleCount?: number
+  lastCycleDoneAt?: number
   authorizedBy?: string
   parentTaskId?: string
   lastActiveAt?: number
@@ -226,6 +229,9 @@ export function normalizeTask(raw: unknown): Task | null {
     ...(str(r.reviewOf) ? { reviewOf: str(r.reviewOf) } : {}),
     ...(str(r.reworkOf) ? { reworkOf: str(r.reworkOf) } : {}),
     ...(num(r.notBefore) > 0 ? { notBefore: num(r.notBefore) } : {}),
+    ...(str(r.recurrence) ? { recurrence: str(r.recurrence) } : {}),
+    ...(num(r.cycleCount) > 0 ? { cycleCount: num(r.cycleCount) } : {}),
+    ...(num(r.lastCycleDoneAt) > 0 ? { lastCycleDoneAt: num(r.lastCycleDoneAt) } : {}),
     ...(str(r.authorizedBy) ? { authorizedBy: str(r.authorizedBy) } : {}),
     ...(str(r.parentTaskId) ? { parentTaskId: str(r.parentTaskId) } : {}),
     ...(num(r.lastActiveAt) > 0 ? { lastActiveAt: num(r.lastActiveAt) } : {}),

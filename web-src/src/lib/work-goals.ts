@@ -74,6 +74,7 @@ export const phaseLabels = {
   review: tk('待审核'),
   waiting: tk('等前置结果'),
   scheduled: tk('待派工'),
+  recurring: tk('待下轮'),
   todo: tk('待办'),
   done: tk('已完成'),
   cancelled: tk('已取消'),
@@ -137,7 +138,7 @@ export function workTitle(title: string) {
   return prefix?.rest || prefix?.segs.at(-1) || title
 }
 
-function phaseOf(task?: Task, plan?: WorkPlan, step?: SwarmStep, child?: WorkPlan, notice?: string): Phase {
+function phaseOf(task?: Task, plan?: WorkPlan, step?: SwarmStep, child?: WorkPlan, notice?: string, now = Date.now()): Phase {
   if (step?.state === 'cancelled' || (!step && task?.status === 'cancelled')) return 'cancelled'
   if (step?.state === 'skipped') return 'skipped'
   if (task?.freezeReason || step?.state === 'frozen' || step?.state === 'stale') return 'stale'
@@ -145,6 +146,7 @@ function phaseOf(task?: Task, plan?: WorkPlan, step?: SwarmStep, child?: WorkPla
   if (step?.state === 'done' || (!step && task?.status === 'done')) return 'done'
   if (plan?.state === 'cancelled') return 'cancelled'
   if (plan?.state === 'paused' || plan?.heldByParent) return 'paused'
+  if (!step && task?.recurrence && task.status === 'todo' && (task.notBefore || 0) > now) return 'recurring'
   if (!step && task?.historyHint) return task.historyHint
   if (!step && task?.status === 'blocked' && task.reading?.category) return task.reading.category
   if (step?.state === 'blocked' || task?.status === 'blocked') return 'blocked'
@@ -194,6 +196,7 @@ const priority: Phase[] = [
   'waiting',
   'scheduled',
   'todo',
+  'recurring',
   'deferred',
   'handoff',
   'watch',
@@ -348,6 +351,14 @@ function workSummary(g: WorkGoal, now: number) {
           : t('等前置任务完成')
       case 'scheduled':
         return cause ? t('「{what}」还没派出，{cause}', { what, cause }) : t('「{what}」还没派出', { what })
+      case 'recurring': {
+        const next = focus.task?.notBefore || 0
+        const cc = focus.task?.cycleCount || 0
+        const when = next > now ? new Date(next).toLocaleString(undefined, { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }) : ''
+        if (when && cc > 0) return tp('已完成 {n} 轮，下次 {time} 自动执行', cc, { time: when })
+        if (when) return t('等待下次执行（{time}）', { time: when })
+        return t('等待下次执行')
+      }
       default:
         return (
           focus.progress ||
@@ -484,7 +495,7 @@ export function buildGoals(data: WorkSnapshot, decisions: Decision[] = [], now =
       if (task && seen.has(task.id)) return
       if (task) seen.add(task.id)
       const child = step?.child && childIDs.has(step.child) ? plans.get(step.child) : undefined
-      let phase = phaseOf(task, plan, step, child, data.dispatch[step?.taskId || task?.id || ''])
+      let phase = phaseOf(task, plan, step, child, data.dispatch[step?.taskId || task?.id || ''], now)
       const reviewing = phase === 'review'
       const personId = reviewing ? step?.reviewer || task?.reviewerId || '' : step?.worker || task?.assignee?.id || ''
       const person = plan?.names[personId] || (!reviewing && task?.assignee?.name) || ''
@@ -593,9 +604,9 @@ export function buildGoals(data: WorkSnapshot, decisions: Decision[] = [], now =
     }
     Object.assign(g, workSummary(g, now))
     const hasRunning = g.tasks.some((x) => x.hasRunningJob) || g.plans.some((p) => p.execution?.running || p.execution?.stopping || p.execution?.unknown)
-    const hasFuture = g.tasks.some((x) => !closed(phaseOf(x)) && (x.notBefore || 0) > now)
-    g.legacyPaused = g.tasks.length > 0 && g.tasks.every((x) => closed(phaseOf(x)) || x.dispatchState === 'legacy_paused') && g.tasks.some((x) => !closed(phaseOf(x)) && x.dispatchState === 'legacy_paused')
-    g.breakerPaused = g.tasks.some((x) => !closed(phaseOf(x)) && x.dispatchState === 'escalated')
+    const hasFuture = g.tasks.some((x) => !closed(phaseOf(x, undefined, undefined, undefined, undefined, now)) && (x.notBefore || 0) > now)
+    g.legacyPaused = g.tasks.length > 0 && g.tasks.every((x) => closed(phaseOf(x, undefined, undefined, undefined, undefined, now)) || x.dispatchState === 'legacy_paused') && g.tasks.some((x) => !closed(phaseOf(x, undefined, undefined, undefined, undefined, now)) && x.dispatchState === 'legacy_paused')
+    g.breakerPaused = g.tasks.some((x) => !closed(phaseOf(x, undefined, undefined, undefined, undefined, now)) && x.dispatchState === 'escalated')
     // Age changes display order only. An outstanding decision, future start or running job stays prominent.
     g.inactive = !!(
       idleForWeek(g.updated, now) &&
@@ -619,7 +630,9 @@ export function buildGoals(data: WorkSnapshot, decisions: Decision[] = [], now =
             ? t('自动调度已暂停，请确认改派或恢复')
             : g.legacyPaused
               ? t('历史遗留任务，可一键清理或恢复调度')
-              : closed(g.phase)
+              : g.phase === 'recurring'
+                ? g.summary
+                : closed(g.phase)
                 ? t('无需进一步操作')
                 : firstOpen?.task?.reading?.next || (firstOpen?.person ? t('由 {who} 继续推进', { who: firstOpen.person }) : t('等待分配负责人')),
     }
@@ -684,7 +697,9 @@ export function goalRank(g: WorkGoal) {
           ? 1
           : closed(g.phase)
             ? 6
-            : g.kind === 'task'
+            : g.phase === 'recurring'
+              ? 3.5
+              : g.kind === 'task'
               ? 3
               : 2
 }

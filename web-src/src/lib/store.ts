@@ -760,7 +760,7 @@ const taskOf = (r: { task?: unknown }) => normalizeTask(r.task ?? r)
 export async function createTask(
   gid: string,
   body: { title: string; note?: string; assigneeId?: string | null; status?: string; sourceSeq?: number | null; dependsOn: string[] }
-    & Pick<Task, 'blockedBy' | 'goal' | 'independentReview' | 'reviewerId' | 'leadId'> & { risk?: Task['risk'] },
+    & Pick<Task, 'blockedBy' | 'goal' | 'independentReview' | 'reviewerId' | 'leadId' | 'recurrence'> & { risk?: Task['risk'] },
 ): Promise<Task | null> {
   const r = await api<{ task?: unknown }>('POST', `/groups/${encodeURIComponent(gid)}/tasks`, body)
   const t = taskOf(r)
@@ -775,7 +775,7 @@ const rejectedTaskRows = new WeakMap<Task, Task>()
 export async function updateTask(
   t: Pick<Task, 'id' | 'groupId' | 'scopeVersion'>,
   patch: { title?: string; note?: string; assigneeId?: string | null; status?: Task['status']; risk?: Task['risk']; review?: 'pass' | 'reject' }
-    & Pick<Task, 'blockedBy' | 'goal' | 'independentReview' | 'reviewerId' | 'leadId' | 'deliverySeq' | 'freezeReason' | 'dependsOn'>,
+    & Pick<Task, 'blockedBy' | 'goal' | 'independentReview' | 'reviewerId' | 'leadId' | 'deliverySeq' | 'freezeReason' | 'dependsOn' | 'recurrence' | 'notBefore'>,
 ): Promise<Task | null> {
   const prev = getState().tasks[t.groupId]?.find(row => row.id === t.id)
   const optimistic = prev && patch.status && prev.status !== patch.status

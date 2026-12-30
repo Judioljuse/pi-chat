@@ -2,7 +2,7 @@
 import type { Task } from './tasks'
 import { getLang, locale, t, tk } from './t.ts'
 
-export type TimelineKind = 'dependencies' | 'delivered' | 'withdrawn' | 'frozen' | 'unfrozen' | 'scope' | 'created' | 'status' | 'assigned' | 'rejected' | 'passed' | 'deleted' | 'asked' | 'answered' | 'progress'
+export type TimelineKind = 'dependencies' | 'cycle_done' | 'delivered' | 'withdrawn' | 'frozen' | 'unfrozen' | 'scope' | 'created' | 'status' | 'assigned' | 'rejected' | 'passed' | 'deleted' | 'asked' | 'answered' | 'progress'
 
 export interface TimelineEvent {
   at: number
@@ -75,6 +75,7 @@ export const KIND_LABEL: Record<TimelineKind, string> = {
   unfrozen: tk('解除冻结'),
   scope: tk('调整任务范围'),
   dependencies: tk('更新前置依赖'),
+  cycle_done: tk('完成本轮'),
   rejected: tk('打回'),
   passed: tk('审核通过'),
   deleted: tk('删除'),

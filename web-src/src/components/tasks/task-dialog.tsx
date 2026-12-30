@@ -55,6 +55,7 @@ export function TaskDialog({
   const [note, setNote] = useState('')
   const [assignee, setAssignee] = useState(NONE)
   const [blockedBy,setBlockedBy]=useState('')
+  const [recurrence, setRecurrence] = useState('')
   const [status, setStatus] = useState<TaskStatus>('todo')
   const [busy, setBusy] = useState(false)
   const [goal, setGoal] = useState('')
@@ -91,6 +92,7 @@ export function TaskDialog({
       setNote('')
       setAssignee(meId || NONE)
       setBlockedBy('')
+      setRecurrence('')
       setStatus('todo')
     } else {
       const t = draft.task
@@ -98,6 +100,7 @@ export function TaskDialog({
       setNote(t.note)
       setAssignee(t.assignee?.id ?? NONE)
       setBlockedBy(t.status==='blocked'?t.blockedBy || '':'')
+      setRecurrence(t.recurrence ?? '')
       setStatus(draft.block?'blocked':t.status)
     }
     setBusy(false)
@@ -112,12 +115,12 @@ export function TaskDialog({
   const dirty = task && (clean !== task.title || goal.trim() !== (task.goal ?? '') || risk !== task.risk ||
     note.trim() !== task.note.trim() || status !== task.status || (status==='blocked' && blockedBy.trim()!==(task.blockedBy||'')) || (assignee === NONE ? null : assignee) !== (task.assignee?.id ?? null) ||
     (Number(delivery) || 0) !== (task.deliverySeq || 0) || review !== !!task.independentReview ||
-    (review ? reviewer : '') !== (task.reviewerId || '') || lead !== (task.leadId || ''))
+    (review ? reviewer : '') !== (task.reviewerId || '') || lead !== (task.leadId || '') || recurrence.trim() !== (task.recurrence ?? ''))
   // Compare the draft, not the enforced review policy: older cards may predate that policy.
   const otherEdits = task && (title !== task.title || goal !== (task.goal ?? '') || risk !== task.risk ||
     note !== task.note || status !== task.status || assignee !== (task.assignee?.id ?? NONE) ||
     delivery !== (task.deliverySeq ? String(task.deliverySeq) : '') || chooseReview !== !!task.independentReview ||
-    reviewer !== (task.reviewerId ?? '') || lead !== (task.leadId ?? '') || !!reason.trim())
+    reviewer !== (task.reviewerId ?? '') || lead !== (task.leadId ?? '') || recurrence !== (task.recurrence ?? '') || !!reason.trim())
   const depOptions = editOptions ?? (draft?.mode === 'new' ? sortTasks(dependencyOptions(tasks, draft.gid)) : [])
   const depValue = task && editingDeps ? dependencyEditValue(task, depChoice, dependsOn, depOptions)
     : draft?.mode === 'new' ? taskDependsOnValue(depChoice, dependsOn, depOptions) : []
@@ -178,6 +181,7 @@ export function TaskDialog({
           assigneeId: assigneeId ?? undefined,
           status,
           blockedBy:status==='blocked'?blockedBy.trim():undefined,
+          recurrence: recurrence.trim() || undefined,
           sourceSeq: draft.sourceSeq || undefined,
           dependsOn: depValue,
         })
@@ -194,6 +198,7 @@ export function TaskDialog({
         if (note.trim() !== t.note.trim()) patch.note = note.trim()
         if (assigneeId !== (t.assignee?.id ?? null)) patch.assigneeId = assigneeId
         if (status !== t.status) patch.status = status
+        if (recurrence.trim() !== (t.recurrence ?? '')) patch.recurrence = recurrence.trim()
         if(status==='blocked' && blockedBy.trim()!==(t.status==='blocked'?t.blockedBy || '':''))patch.blockedBy=blockedBy.trim()
         if (Object.keys(patch).length) await updateTask(t, patch)
       }
@@ -227,6 +232,12 @@ export function TaskDialog({
               <div className="grid gap-1.5">
                 <Label htmlFor="task-goal" className="text-[13px]">{t('业务目标')}</Label>
                 <Input id="task-goal" value={goal} maxLength={300} onChange={(e) => setGoal(e.target.value)} placeholder={t('要得到什么结果，怎样才算通过')} />
+              </div>
+              <div className="grid gap-1.5">
+                <Label htmlFor="task-recurrence" className="text-[13px]">
+                  {t('周期规则')}<span className="ml-1 font-normal text-muted-foreground">{t('（可选）')}</span>
+                </Label>
+                <Input id="task-recurrence" value={recurrence} maxLength={40} onChange={(e) => setRecurrence(e.target.value)} placeholder={t('例如 daily 09:30 / weekdays 09:00 / every 6h / manual')} />
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div className="flex min-w-0 flex-col gap-1.5">

@@ -2,6 +2,32 @@
 
 [English](CHANGELOG.en.md) · **简体中文**
 
+## v1.22.1
+
+**修复 v1.22.0 生产实测暴露的 3 个调度缺陷，并补齐一等公民周期任务机制（`recurrence` + `cycleDone`）。** 独立审核人现在获得与执行人一致的 `authorized_by` 指挥权校验与正常执行档位（支持 Claude、Codex、agy、pi 原生读代码、跑测试、做复现实验）；已交付但未审核的任务不再回派给执行人，缺失审核人时自动路由直属上级或升级给 owner；第一次空转后补回 15 分钟冷却，避免数秒内连催触发熔断；周期任务完成本轮后通过 `cycleDone` 推算下一轮 `notBefore` 并清零轮次计数，不再借壳 `blocked`。
+
+**升级建议** 先备份数据目录，再升级服务端与各机监听器。首次启动以纯增量迁移将 SQLite 从结构 61 升至 62（为 `tasks` 新增 `recurrence`、`cycle_count`、`last_cycle_done_at` 三列并刷新 `live_tasks` 视图），不重建表、不影响历史任务与回收站。
+
+### 独立审核权限与兜底路由修复
+
+- **审核人恢复正常执行档位**：移除 `POST /run-tokens` 中对 `dispatchRole == "reviewer"` 强制降为 `commander=false`（`restricted`）的覆盖。改为在调度器 `tryDispatchTask` 中对 `assignee` 和 `reviewer` 统一执行 `authorized_by` 指挥权校验；合法授权的审核人按其配置档位（`project` / `full`，仍受本机 `--max-tier` 约束）运行，彻底解决 Codex / agy 审核人在 `restricted` 档静默跳过、Claude 审核人误以为只读的问题。无指挥权成员建卡指派的审核人仍会被拒绝并升级给 owner 审批。
+- **主管自审授权兼容**：具指挥权的上级在自己的工作区内为直属下属创建高风险任务时，允许其在任务交付后作为审核人被正常唤醒（`reviewerSelfAuthorized` 仍严格校验 `canCommand(agentID, assigneeID, groupID)`）。
+- **已交付未审核绝不回派执行人**：修复 `dispatchHint` 与 `dispatchTick` 仅在 `reviewerId != ""` 时跳过执行人的漏洞。只要任务已提交交付且尚待独立审核，绝不再派回执行人。
+- **缺审核人自动兜底**：高风险/需独审任务若建卡时未填 `reviewerId`，在**提交交付后**自动路由给同群直属上级，或派活的创建 Agent（绝不会路由给实际交付作者或人类 owner）；两者皆无则直接升级 `missing_reviewer` 待决定卡给 owner。
+- **更新 `reviewerId` 不降级授权**：修改 `reviewerId` 时仅在原 `authorized_by` 为空或无权指挥新审核人时才提升，避免覆盖 owner 的原始授权。
+- **扩展口头等待检测**：`verbalOwnerWaitRe` 补充拦截「待/等 owner/老板 结卡/结案/审核」等口头阻塞。
+
+### 空转冷却与周期任务机制
+
+- **第一次空转 15 分钟冷却**：`onRunFinishedForDispatch` 在 `ok=true` 且未产生硬状态跃迁（`0 < dispatch_attempts < 2`）时，写入 `next_dispatch_at = now + 15m` 再释放租约，不再 1 秒内连发最后通牒；到达软上限（`>= 2`）时直接放行给熔断升级逻辑。`dispatchTick` 同步排除仍在冷却窗口的任务。
+- **一等公民周期任务（`recurrence` + `cycleDone`）**：
+  - 任务新增 `recurrence`（支持 `daily HH:MM`、`weekdays HH:MM`、`every Nm/Nh/Nd`（15 分钟至 30 天）、`manual`）、`cycleCount` 与 `lastCycleDoneAt`。
+  - MCP `task_update` 与 `PATCH /tasks/{id}` 新增 `cycleDone: true` 与可选 `nextAt`：完成本轮后保持 `status='todo'`、清空阻塞字段、自动推进 `notBefore` 至下一轮、清零 `dispatch_attempts` 与 `dispatch_total_count`（不会在第 6 天撞上限熔断）、累加 `cycleCount` 并记录 `cycle_done` 时间线事件。启用独立审核的高风险周期任务会在进入下一轮时清空旧 `deliverySeq`/`reviewedBy`。
+  - 手动清空未来 `notBefore`（「立即跑一轮」）自动恢复调度并唤醒负责人。
+  - 任务界面新增中性「待下轮」状态（位于「正在推进」，不触发告警或红/橙色阻塞提示），详情页展示周期规则、已完成轮次、下次执行时间及「立即跑一轮」「取消周期」操作；新建/编辑任务弹窗新增可选「周期规则」字段；同步更新中英文 `skill.md`、工具说明与 i18n 文案。
+
+[查看与 v1.22.0 的完整差异](https://github.com/Judioljuse/pi-chat/compare/v1.22.0...v1.22.1)
+
 ## v1.22.0
 
 **任务现在会在交付、独立审核、owner 审批和下游依赖之间自动接力；事前授权（`authorize`）与事后验收（`closeout`）彻底拆分，并增加最早开始时间门禁（`notBefore`）；任务总览改为四段式指挥官看板，同时静音后台工作区、默认冻结升级前的存量未结任务（`legacy_paused`）待人工按需恢复。**

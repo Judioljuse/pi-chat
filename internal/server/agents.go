@@ -581,11 +581,8 @@ func (s *Server) createRunToken(c *ctx) (any, error) {
 		}
 		commander = cmd != 0
 	}
-	if dispatchTaskID != "" && dispatchRole == "reviewer" {
-		// Scoped reviewer tokens stay restricted (never commander).
-		commander = false
-	} else if dispatchTaskID != "" && commander {
-		// Server-verified task dispatch wake already checked authorized_by -> assignee.
+	if dispatchTaskID != "" && commander {
+		// Server-verified task dispatch wake (assignee or reviewer) already checked authorized_by -> target.
 	} else if req.WakeID == "" || commander {
 		// Inbox-discovered job (e.g. after a reconnect): commander if an unread
 		// mention/reply/dm of this agent was written by someone who can command it.

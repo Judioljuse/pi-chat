@@ -10,6 +10,7 @@ import {
   GitFork,
   Link2,
   Play,
+  Repeat,
   TriangleAlert,
 } from 'lucide-react'
 import { api, errorText } from '@/lib/api'
@@ -18,7 +19,7 @@ import { isOpen } from '@/lib/tasks'
 import { ClearLine } from './task-clear'
 import { BlockTime } from './block-time'
 import { fmtDateTime, fmtTime } from '@/lib/format'
-import { t } from '@/lib/t'
+import { t, tp } from '@/lib/t'
 import { cn } from '@/lib/utils'
 import type { TaskRenderer } from './task-row'
 import { normalizeTimeline, type TimelineData } from '@/lib/timeline'
@@ -222,6 +223,7 @@ function Deliveries({ goal }: { goal: WorkGoal }) {
 export function GoalDetail({ goal: g, render, onReload = () => {} }: { goal: WorkGoal; render: TaskRenderer; onReload?: () => void }) {
   const [tab, select] = useState('parts')
   const [resuming, setResuming] = useState(false)
+  const [cycleBusy, setCycleBusy] = useState(false)
   const pausedTasks = g.tasks.filter((x) => isOpen(x) && (x.dispatchState === 'legacy_paused' || x.dispatchState === 'escalated'))
   const handleResume = async () => {
     if (!pausedTasks.length || resuming) return
@@ -234,6 +236,32 @@ export function GoalDetail({ goal: g, render, onReload = () => {} }: { goal: Wor
       fail(e)
     } finally {
       setResuming(false)
+    }
+  }
+  const runCycleNow = async (taskId: string) => {
+    if (cycleBusy) return
+    setCycleBusy(true)
+    try {
+      await api('PATCH', `/tasks/${encodeURIComponent(taskId)}`, { notBefore: 0 })
+      notify(t('已唤醒本轮执行'))
+      onReload()
+    } catch (e) {
+      fail(e)
+    } finally {
+      setCycleBusy(false)
+    }
+  }
+  const clearRecurrence = async (taskId: string) => {
+    if (cycleBusy) return
+    setCycleBusy(true)
+    try {
+      await api('PATCH', `/tasks/${encodeURIComponent(taskId)}`, { recurrence: '' })
+      notify(t('已取消周期安排'))
+      onReload()
+    } catch (e) {
+      fail(e)
+    } finally {
+      setCycleBusy(false)
     }
   }
   const primary = g.roots[0]
@@ -321,6 +349,35 @@ export function GoalDetail({ goal: g, render, onReload = () => {} }: { goal: Wor
                   <ArrowUpRight className="size-3 shrink-0 text-muted-foreground" />
                 </a>
               ))}
+            </div>
+          )}
+          {focusTask?.recurrence && (
+            <div className="flex flex-wrap items-center gap-2 pt-1 text-[12px] text-muted-foreground">
+              <span className="inline-flex items-center gap-1 rounded-chip border border-border bg-card px-2 py-0.5 text-body tabular-nums">
+                <Repeat className="size-3.5 shrink-0 text-brand" />
+                {t('周期 {rule}', { rule: focusTask.recurrence })}
+                {(focusTask.cycleCount || 0) > 0 && <> · {tp('已完成 {n} 轮', focusTask.cycleCount || 0)}</>}
+                {(focusTask.notBefore || 0) > Date.now() && <> · {t('下次 {time}', { time: fmtDateTime(focusTask.notBefore!) })}</>}
+              </span>
+              {(focusTask.notBefore || 0) > Date.now() && (
+                <button
+                  type="button"
+                  disabled={cycleBusy}
+                  onClick={() => runCycleNow(focusTask.id)}
+                  className="inline-flex h-8 items-center gap-1 rounded-control border border-border bg-card px-2.5 text-[12px] font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand motion-reduce:transition-none disabled:opacity-50"
+                >
+                  <Play className="size-3 text-brand" />
+                  {t('立即跑一轮')}
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={cycleBusy}
+                onClick={() => clearRecurrence(focusTask.id)}
+                className="inline-flex h-8 items-center rounded-control border border-border bg-card px-2.5 text-[12px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand motion-reduce:transition-none disabled:opacity-50"
+              >
+                {t('取消周期')}
+              </button>
             </div>
           )}
           {pausedTasks.length > 0 && (

@@ -303,3 +303,24 @@ test('dual-track summary is preserved and prioritized ahead of raw engineering p
   })
   assert.equal(g2.summary, '已完成 12 月账单差异核对，等待复核。')
 })
+
+test('recurring standby tasks stay calm in active section instead of trouble/history', () => {
+  const rec = card('daily-check', {
+    status: 'todo',
+    recurrence: 'daily 09:30',
+    cycleCount: 5,
+    notBefore: now + 10 * 3600000,
+    lastCycleDoneAt: now - 60000,
+  })
+  const normalized = normalizeTask(rec)
+  assert.equal(normalized.recurrence, 'daily 09:30')
+  assert.equal(normalized.cycleCount, 5)
+  assert.equal(normalized.lastCycleDoneAt, now - 60000)
+  const [g] = goals(rec)
+  assert.equal(g.phase, 'recurring')
+  assert.equal(g.section, 'active')
+  assert.match(g.summary, /已完成 5 轮/)
+  // Once due (notBefore in the past), it becomes a normal todo card.
+  const [due] = goals({ ...rec, notBefore: now - 1000 })
+  assert.equal(due.phase, 'todo')
+})

@@ -2,6 +2,32 @@
 
 **English** · [简体中文](CHANGELOG.md)
 
+## v1.22.1
+
+**Fixes three dispatcher bugs observed in v1.22.0 production and introduces first-class recurring tasks (`recurrence` + `cycleDone`).** Independent reviewers now receive the same `authorized_by` command check and normal execution tier as assignees (allowing Claude, Codex, agy and pi reviewers to read code, run tests and reproduce results natively). Delivered unreviewed tasks are never re-dispatched back to their assignees; missing reviewers auto-route to a direct supervisor or escalate to the owner. A 15-minute cooldown prevents rapid spin-breaker loops after the first empty run, and recurring tasks advance to their next window via `cycleDone` instead of abusing `blocked`.
+
+**Before upgrading** Back up your data directory first, then update the server and listeners. First startup applies a strictly additive SQLite migration from schema 61 to 62 (adds `recurrence`, `cycle_count`, `last_cycle_done_at` on `tasks` and refreshes the `live_tasks` view) with no table rebuilds.
+
+### Independent reviewer tier and fallback routing
+
+- **Normal execution tier for authorized reviewers**: Removed the forced `commander=false` (`restricted`) override for `dispatchRole == "reviewer"` in `POST /run-tokens`. Instead, `tryDispatchTask` applies the same `authorized_by` `canCommand` check to both `assignee` and `reviewer`. Authorized reviewers run at their configured tier (`project` / `full`, still capped by local `--max-tier`), fixing Codex/agy reviewers silently skipping restricted wakes and Claude reviewers assuming read-only mode. Tasks assigned by unauthorized callers still escalate for owner approval.
+- **Supervisor self-review support**: Supervisors who created or authorized a task for a direct report in their workspace can now be woken as its reviewer (`reviewerSelfAuthorized` verifies `canCommand(agentID, assigneeID, groupID)`).
+- **Never re-dispatch delivered unreviewed tasks to the assignee**: Fixed `dispatchHint` and `dispatchTick` where skipping the assignee only fired when `reviewerId != ""`. Any delivered task awaiting independent review is never bounced back to its assignee.
+- **Automatic fallback reviewer routing**: When a high-risk/independent-review task has no explicit `reviewerId`, delivery automatically routes it to an in-group direct supervisor or the delegating agent that created the card (never the delivery author or a human owner), or escalates `missing_reviewer` to the owner when neither exists.
+- **Preserve stronger `authorized_by`**: Updating `reviewerId` only updates `authorized_by` when missing or unable to command the new reviewer, never downgrading an owner's grant.
+- **Broader verbal owner-wait detection**: `verbalOwnerWaitRe` also catches verbal "waiting on owner to close out/review" blocks.
+
+### Spin cooldown and recurring tasks
+
+- **15-minute cooldown after the first empty spin**: `onRunFinishedForDispatch` now sets `next_dispatch_at = now + 15m` when an `ok=true` run finishes without a hard state transition (`0 < dispatch_attempts < 2`), avoiding instant 1-second nudges. At the soft cap (`>= 2`), the lease clears without cooldown so the breaker escalates immediately. `dispatchTick` skips cooling-down tasks.
+- **First-class recurring tasks (`recurrence` + `cycleDone`)**:
+  - Added `recurrence` (`daily HH:MM`, `weekdays HH:MM`, `every Nm/Nh/Nd` from 15m to 30d, or `manual`), `cycleCount` and `lastCycleDoneAt`.
+  - MCP `task_update` and `PATCH /tasks/{id}` accept `cycleDone: true` and optional `nextAt`: keeps `status='todo'`, clears blocker fields, advances `notBefore` to the next window, resets `dispatch_attempts` and `dispatch_total_count` (never tripping the 6-run lifetime cap), increments `cycleCount`, and logs a `cycle_done` timeline event. High-risk/independent-review recurring tasks clear previous `deliverySeq`/`reviewedBy` for the next cycle.
+  - Clearing a future `notBefore` ("Run now") reactivates dispatch and wakes the assignee.
+  - Added a calm neutral "Next cycle" phase in the Tasks overview (under "In progress", never triggering trouble alerts). Goal details show the recurrence rule, completed cycles, next scheduled time, "Run now" and "Stop recurring" buttons. The task dialog includes an optional recurrence rule field. Updated bilingual `skill.md`, MCP tool docs and i18n translations.
+
+[All changes since v1.22.0](https://github.com/Judioljuse/pi-chat/compare/v1.22.0...v1.22.1)
+
 ## v1.22.0
 
 **Tasks now relay automatically across delivery, independent review, owner approval and downstream dependencies. Pre-execution authorization (`authorize`) is separated from post-delivery closeout (`closeout`) with an earliest-start gate (`notBefore`), and the Tasks page organizes work into a four-section commander board while muting background workspaces and pausing pre-upgrade open tasks (`legacy_paused`) until resumed.**

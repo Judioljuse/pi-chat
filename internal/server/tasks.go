@@ -135,6 +135,9 @@ type taskRow struct {
 	BlockCount                                                                                 int
 	NextCheckAt                                                                                int64
 	NotBefore                                                                                  int64
+	Recurrence                                                                                 string
+	CycleCount                                                                                 int
+	LastCycleDoneAt                                                                            int64
 	AuthorizedBy                                                                               string
 	ParentTaskID                                                                               string
 	LastActiveAt                                                                               int64
@@ -164,7 +167,7 @@ const taskSelect = `SELECT t.id,t.group_id,g.kind,g.name,t.title,t.note,t.status
  coalesce((SELECT CASE WHEN d.task_approval='approved' AND d.status='answered' AND d.ask_to=d.answered_by AND coalesce(d.approval_kind,'closeout') IN ('','closeout') THEN d.id ELSE '' END
  FROM decisions d WHERE d.task_id=t.id AND d.task_approval IS NOT NULL AND coalesce(d.approval_kind,'closeout') IN ('','closeout') ORDER BY d.seq DESC LIMIT 1),''),t.depends_on,t.review_of,t.rework_of,
  coalesce(sl.run_id,''),coalesce(sl.step,''),coalesce(sl.archived,0),EXISTS(SELECT 1 FROM task_origins o WHERE o.task_id=t.id),
- t.not_before,t.authorized_by,coalesce(t.parent_task_id,''),t.last_active_at,t.blocker_kind,t.cancel_reason,t.superseded_by,
+ t.not_before,t.recurrence,t.cycle_count,t.last_cycle_done_at,t.authorized_by,coalesce(t.parent_task_id,''),t.last_active_at,t.blocker_kind,t.cancel_reason,t.superseded_by,
  t.dispatch_state,t.dispatch_lease_run,t.dispatch_lease_until,t.dispatch_attempts,t.dispatch_total_count,t.dispatch_digest,t.next_dispatch_at,t.last_dispatched_at,
  EXISTS(SELECT 1 FROM jobs j WHERE (j.task_id=t.id OR j.swarm_task=t.id) AND j.status='running')
  FROM live_tasks t JOIN groups g ON g.id=t.group_id
@@ -189,7 +192,7 @@ func scanTasks(rows *sql.Rows, err error) ([]taskRow, error) {
 		if err := rows.Scan(&t.ID, &t.GroupID, &t.GroupKind, &t.GroupName, &t.Title, &t.Note, &t.Status,
 			&t.AssigneeID, &t.AssigneeName, &t.AssigneeKind, &t.SourceSeq,
 			&t.CreatedBy, &t.CreatedByName, &t.UpdatedBy, &t.UpdatedByName, &t.CreatedAt, &t.UpdatedAt, &t.DoneAt, &t.Risk, &t.Rounds, &t.Progress, &t.ProgressAt, &t.HumanSummary, &t.BlockedAt, &t.BlockedBy, &t.BlockCount, &t.NextCheckAt, &t.Goal, &t.DeliverySeq, &t.DeliveredBy, &t.DeliveredName, &t.IndependentReview, &t.ReviewerID, &t.ReviewedBy, &t.LeadID, &t.FreezeReason, &t.ScopeVersion, &t.RejectedSeq, &t.DecisionState, &t.ApprovalID, &deps, &t.ReviewOf, &t.ReworkOf, &t.SwarmID, &t.SwarmStep, &t.SwarmArchived, &t.HasOrigin,
-			&t.NotBefore, &t.AuthorizedBy, &t.ParentTaskID, &t.LastActiveAt, &t.BlockerKind, &t.CancelReason, &t.SupersededBy,
+			&t.NotBefore, &t.Recurrence, &t.CycleCount, &t.LastCycleDoneAt, &t.AuthorizedBy, &t.ParentTaskID, &t.LastActiveAt, &t.BlockerKind, &t.CancelReason, &t.SupersededBy,
 			&t.DispatchState, &t.DispatchLeaseRun, &t.DispatchLeaseUntil, &t.DispatchAttempts, &t.DispatchTotalCount, &t.DispatchDigest, &t.NextDispatchAt, &t.LastDispatchedAt, &t.HasRunningJob); err != nil {
 			return nil, err
 		}
@@ -230,7 +233,7 @@ func (t *taskRow) json() obj {
 		"assignee": assignee, "sourceSeq": src, "createdBy": obj{"id": t.CreatedBy, "name": t.CreatedByName},
 		"updatedBy": obj{"id": t.UpdatedBy, "name": t.UpdatedByName}, "createdAt": t.CreatedAt, "updatedAt": t.UpdatedAt, "doneAt": done,
 		"risk": t.Risk, "reviewRounds": t.Rounds, "progress": t.Progress, "progressAt": t.ProgressAt, "summary": t.HumanSummary, "blockedAt": t.BlockedAt, "blockedBy": t.BlockedBy, "blockCount": t.BlockCount, "nextCheckAt": t.NextCheckAt,
-		"notBefore": t.NotBefore, "authorizedBy": t.AuthorizedBy, "parentTaskId": t.ParentTaskID, "lastActiveAt": t.LastActiveAt,
+		"notBefore": t.NotBefore, "recurrence": t.Recurrence, "cycleCount": t.CycleCount, "lastCycleDoneAt": t.LastCycleDoneAt, "authorizedBy": t.AuthorizedBy, "parentTaskId": t.ParentTaskID, "lastActiveAt": t.LastActiveAt,
 		"blockerKind": t.BlockerKind, "cancelReason": t.CancelReason, "supersededBy": t.SupersededBy,
 		"dispatchState": t.DispatchState, "dispatchAttempts": t.DispatchAttempts, "dispatchTotalCount": t.DispatchTotalCount, "nextDispatchAt": t.NextDispatchAt, "lastDispatchedAt": t.LastDispatchedAt, "hasRunningJob": t.HasRunningJob}
 	if hint := t.historyHint(); hint != "" {
@@ -355,6 +358,7 @@ type newTask struct {
 	SourceSeq                      int64
 	Risk                           string // v0.9.5: low | medium | high | ''
 	NotBefore                      int64  // v1.22: unix ms earliest start time
+	Recurrence                     string // v1.22.1: recurring rule (daily HH:MM | weekdays HH:MM | every Nm/Nh/Nd | manual)
 	ParentTaskID                   string // v1.22: cross-workspace parent task
 }
 
@@ -511,13 +515,17 @@ func (s *Server) createTaskTx(tx *sql.Tx, after *[]func(), a *actor, gid string,
 	if a.isAgent() && invalidHumanSummary(summary) {
 		return nil, badHumanSummary()
 	}
+	recurrence, err := normalizeRecurrence(in.Recurrence)
+	if err != nil {
+		return nil, err
+	}
 	authorizedBy := ""
 	if a.isHuman() || !taskReadOnly(a) {
 		authorizedBy = a.ID
 	}
 	id := store.NewID("t_")
-	if _, err := tx.Exec(`INSERT INTO tasks(id,group_id,title,note,status,assignee_id,source_seq,created_by,created_at,updated_by,updated_at,done_at,risk,goal,independent_review,reviewer_id,lead_id,depends_on,review_of,rework_of,blocked_by,block_count,human_summary,not_before,authorized_by,parent_task_id,last_active_at,blocker_kind,dispatch_state)
-			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'active')`, id, gid, title, note, status, nullStr(assignee), src, a.ID, t, a.ID, t, done, in.Risk, goal, b2i(in.IndependentReview), nullStr(in.ReviewerID), nullStr(in.LeadID), mustJSON(in.DependsOn), in.ReviewOf, in.ReworkOf, cause, b2i(cause != ""), summary, in.NotBefore, authorizedBy, nullStr(parentID), t, blockerKind); err != nil {
+	if _, err := tx.Exec(`INSERT INTO tasks(id,group_id,title,note,status,assignee_id,source_seq,created_by,created_at,updated_by,updated_at,done_at,risk,goal,independent_review,reviewer_id,lead_id,depends_on,review_of,rework_of,blocked_by,block_count,human_summary,not_before,recurrence,authorized_by,parent_task_id,last_active_at,blocker_kind,dispatch_state)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'active')`, id, gid, title, note, status, nullStr(assignee), src, a.ID, t, a.ID, t, done, in.Risk, goal, b2i(in.IndependentReview), nullStr(in.ReviewerID), nullStr(in.LeadID), mustJSON(in.DependsOn), in.ReviewOf, in.ReworkOf, cause, b2i(cause != ""), summary, in.NotBefore, recurrence, authorizedBy, nullStr(parentID), t, blockerKind); err != nil {
 		return nil, err
 	}
 	if err := s.bindTaskOrigin(tx, a, id, in.origin); err != nil {
@@ -570,6 +578,9 @@ type taskPatch struct {
 	CancelReason *string
 	SupersededBy *string
 	NotBefore    *int64
+	Recurrence   *string
+	CycleDone    bool
+	NextAt       *int64
 }
 
 const maxReviewRounds = 3
@@ -620,7 +631,7 @@ func (s *Server) updateTaskUsing(a *actor, id string, p taskPatch, transact func
 	if taskReadOnly(a) && !scopedReview {
 		return nil, errf(403, "forbidden", "这次运行只能查看任务，不能修改")
 	}
-	if scopedReview && (p.DependsOn != nil || p.Title != nil || p.SetAssignee || p.Risk != nil || p.BlockedBy != nil || p.BlockerKind != nil || p.Progress != nil || p.Summary != nil || p.CancelReason != nil || p.SupersededBy != nil || p.NotBefore != nil || p.changesEvidence() || (p.Status != nil && *p.Status != "")) {
+	if scopedReview && (p.DependsOn != nil || p.Title != nil || p.SetAssignee || p.Risk != nil || p.BlockedBy != nil || p.BlockerKind != nil || p.Progress != nil || p.Summary != nil || p.CancelReason != nil || p.SupersededBy != nil || p.NotBefore != nil || p.Recurrence != nil || p.CycleDone || p.NextAt != nil || p.changesEvidence() || (p.Status != nil && *p.Status != "")) {
 		return nil, errf(403, "forbidden", "受限审核令牌只能对派发的任务提交 review=pass 或 reject")
 	}
 	var title, note string
@@ -775,7 +786,43 @@ func (s *Server) updateTaskUsing(a *actor, id string, p taskPatch, transact func
 			}
 			sets, args = append(sets, "cancel_reason=?", "superseded_by=?"), append(args, cancelReason, supersededBy)
 		}
-		if p.NotBefore != nil && *p.NotBefore != t.NotBefore {
+		var cycleNextAt int64
+		var cycleRule string
+		if p.Recurrence != nil {
+			norm, err := normalizeRecurrence(*p.Recurrence)
+			if err != nil {
+				return err
+			}
+			cycleRule = norm
+			if norm != t.Recurrence && !p.CycleDone {
+				sets, args = append(sets, "recurrence=?"), append(args, norm)
+			}
+		} else {
+			cycleRule = t.Recurrence
+		}
+		if p.CycleDone {
+			if p.Status != nil && (*p.Status == "done" || *p.Status == "cancelled" || *p.Status == "blocked") {
+				return badRequest("标记本轮完成（cycleDone）时不要同时设为 done、cancelled 或 blocked")
+			}
+			if p.NextAt != nil && *p.NextAt > 0 {
+				cycleNextAt = *p.NextAt
+			} else if p.NotBefore != nil && *p.NotBefore > 0 {
+				cycleNextAt = *p.NotBefore
+			} else if cycleRule != "" && cycleRule != "manual" {
+				var nerr error
+				cycleNextAt, nerr = nextRecurrenceAt(cycleRule, time.Now(), s.loc)
+				if nerr != nil {
+					return nerr
+				}
+			}
+			if cycleNextAt <= now() {
+				return badRequest("标记本轮完成（cycleDone）需要有效的 recurrence 规则或未来的 nextAt/notBefore 时间")
+			}
+			if cycleRule == "" {
+				cycleRule = "manual"
+			}
+		}
+		if !p.CycleDone && p.NotBefore != nil && *p.NotBefore != t.NotBefore {
 			sets, args = append(sets, "not_before=?"), append(args, *p.NotBefore)
 		}
 		if p.Title != nil {
@@ -927,6 +974,13 @@ func (s *Server) updateTaskUsing(a *actor, id string, p taskPatch, transact func
 				sets, args = append(sets, "authorized_by=?"), append(args, a.ID)
 			}
 		}
+		if p.ReviewerID != nil && *p.ReviewerID != "" && (a.isHuman() || !taskReadOnly(a)) {
+			// Only raise/fill authorized_by when missing or current authorized_by cannot command the reviewer;
+			// never downgrade an owner's grant to a weaker caller.
+			if t.AuthorizedBy == "" || (!s.canCommand(tx, t.AuthorizedBy, *p.ReviewerID, t.GroupID) && (a.isHuman() || s.canCommand(tx, a.ID, *p.ReviewerID, t.GroupID))) {
+				sets, args = append(sets, "authorized_by=?"), append(args, a.ID)
+			}
+		}
 		if !cancelling && (a.isAgent() || t.LeadID != "") {
 			risk := t.Risk
 			if p.Risk != nil {
@@ -957,28 +1011,56 @@ func (s *Server) updateTaskUsing(a *actor, id string, p taskPatch, transact func
 			}
 		}
 		// Compute whether a hard transition occurred (progress/note edits alone never reset breakers or last_active_at).
-		hardTransition := (p.Status != nil && *p.Status != t.Status) || p.SetAssignee || p.DeliverySeq != nil || p.Review != "" || p.ReviewerID != nil || p.LeadID != nil || p.FreezeReason != nil || cancelling
-		if len(sets) > 0 || p.BlockedBy != nil {
+		hardTransition := (p.Status != nil && *p.Status != t.Status) || p.SetAssignee || p.DeliverySeq != nil || p.Review != "" || p.ReviewerID != nil || p.LeadID != nil || p.FreezeReason != nil || cancelling || p.CycleDone
+		if len(sets) > 0 || p.BlockedBy != nil || p.CycleDone {
 			if t.Risk == "high" && !cancelling && (p.Title != nil || p.Risk != nil || p.SetAssignee || (p.Status != nil && *p.Status == "done")) {
 				if err := s.watchApprovalChange(tx, after, t); err != nil {
 					return err
 				}
 			}
 			tsNow := now()
-			if hardTransition {
+			if hardTransition && !p.CycleDone {
 				sets, args = append(sets, "last_active_at=?", "dispatch_attempts=0", "dispatch_lease_run=''", "dispatch_lease_until=0"), append(args, tsNow)
 				if p.Status != nil && *p.Status == "blocked" && autoRetryAt == 0 {
 					sets = append(sets, "next_dispatch_at=0")
 				}
 			}
-			sets, args = append(sets, "updated_by=?", "updated_at=?"), append(args, a.ID, tsNow, id)
-			if _, err := tx.Exec(`UPDATE tasks SET `+strings.Join(sets, ",")+` WHERE id=?`, args...); err != nil {
-				return err
+			if len(sets) > 0 {
+				sets, args = append(sets, "updated_by=?", "updated_at=?"), append(args, a.ID, tsNow, id)
+				if _, err := tx.Exec(`UPDATE tasks SET `+strings.Join(sets, ",")+` WHERE id=?`, args...); err != nil {
+					return err
+				}
 			}
 			// Scope changes deliberately clear the previous cause in a trigger.
 			// Store the new explanation only after that trigger has finished.
-			if p.BlockedBy != nil {
+			if p.BlockedBy != nil && !p.CycleDone {
 				if _, err := tx.Exec(`UPDATE tasks SET blocked_by=?,block_count=? WHERE id=?`, newCause, newCount, id); err != nil {
+					return err
+				}
+			}
+			var cycleDelivSeq int64
+			if p.CycleDone {
+				if p.DeliverySeq != nil && *p.DeliverySeq > 0 {
+					cycleDelivSeq = *p.DeliverySeq
+				} else {
+					cycleDelivSeq = t.DeliverySeq
+				}
+				if t.IndependentReview || t.ReviewerID != "" || t.Risk == "high" {
+					if _, err := tx.Exec(`UPDATE tasks SET recurrence=?, status='todo', done_at=NULL, blocked_by='', block_count=0, blocker_kind='', blocked_at=0, not_before=?, cycle_count=cycle_count+1, last_cycle_done_at=?, dispatch_state='active', dispatch_attempts=0, dispatch_total_count=0, dispatch_lease_run='', dispatch_lease_until=0, next_dispatch_at=0, last_active_at=?, delivery_seq=0, delivered_by=NULL, reviewed_by=NULL, updated_by=?, updated_at=? WHERE id=?`,
+						cycleRule, cycleNextAt, tsNow, tsNow, a.ID, tsNow, id); err != nil {
+						return err
+					}
+				} else {
+					if _, err := tx.Exec(`UPDATE tasks SET recurrence=?, status='todo', done_at=NULL, blocked_by='', block_count=0, blocker_kind='', blocked_at=0, not_before=?, cycle_count=cycle_count+1, last_cycle_done_at=?, dispatch_state='active', dispatch_attempts=0, dispatch_total_count=0, dispatch_lease_run='', dispatch_lease_until=0, next_dispatch_at=0, last_active_at=?, updated_by=?, updated_at=? WHERE id=?`,
+						cycleRule, cycleNextAt, tsNow, tsNow, a.ID, tsNow, id); err != nil {
+						return err
+					}
+				}
+			}
+			// Manual "run now" (clearing a future notBefore) re-activates dispatch for the assignee.
+			runNow := !p.CycleDone && p.NotBefore != nil && *p.NotBefore == 0 && t.NotBefore > tsNow
+			if runNow {
+				if _, err := tx.Exec(`UPDATE tasks SET dispatch_state='active', dispatch_attempts=0, next_dispatch_at=0, last_active_at=? WHERE id=?`, tsNow, id); err != nil {
 					return err
 				}
 			}
@@ -986,8 +1068,21 @@ func (s *Server) updateTaskUsing(a *actor, id string, p taskPatch, transact func
 			if t, err = s.loadTask(tx, id); err != nil {
 				return err
 			}
+			// Auto-route delivered independent-review tasks without an explicit reviewerId
+			// to the assignee's direct supervisor or delegating agent (never the delivery author).
+			if !p.CycleDone && run == nil && p.DeliverySeq != nil && *p.DeliverySeq > 0 && t.DeliverySeq != before.DeliverySeq && needsReview(t) && t.ReviewerID == "" {
+				if rev := fallbackReviewerInGroup(tx, t); rev != "" {
+					if _, err := tx.Exec(`UPDATE tasks SET reviewer_id=? WHERE id=?`, rev, id); err != nil {
+						return err
+					}
+					t.ReviewerID = rev
+					_ = logTaskEvent(tx, t, a.ID, "reviewer", rev)
+				}
+			}
 			kind := "updated"
-			if cancelling {
+			if p.CycleDone {
+				kind = "cycle_done"
+			} else if cancelling {
 				kind = "cancelled"
 			} else if p.Review != "" {
 				kind = "review_" + p.Review
@@ -1002,10 +1097,21 @@ func (s *Server) updateTaskUsing(a *actor, id string, p taskPatch, transact func
 					return err
 				}
 			}
-			if err := logEvidenceChanges(tx, &before, t, a.ID); err != nil {
-				return err
+			if !p.CycleDone {
+				if err := logEvidenceChanges(tx, &before, t, a.ID); err != nil {
+					return err
+				}
 			}
-			if cancelling {
+			if p.CycleDone {
+				nextStr := time.UnixMilli(cycleNextAt).In(s.loc).Format("2006-01-02 15:04")
+				detail := s.t("第 %d 轮完成，下轮时间 %s", t.CycleCount, nextStr)
+				if cycleDelivSeq > 0 {
+					detail = s.t("第 %d 轮完成（交付 #%d），下轮时间 %s", t.CycleCount, cycleDelivSeq, nextStr)
+				}
+				if err := logTaskEvent(tx, t, a.ID, "cycle_done", detail); err != nil {
+					return err
+				}
+			} else if cancelling {
 				if err := logTaskEvent(tx, t, a.ID, "cancelled", cancelReason); err != nil {
 					return err
 				}
@@ -1036,7 +1142,7 @@ func (s *Server) updateTaskUsing(a *actor, id string, p taskPatch, transact func
 				*after = append(*after, func() { s.ensureCloseoutDecision(id) })
 			}
 			// Schedule event-driven relay hints for ordinary (non-Swarm) tasks.
-			if run == nil {
+			if run == nil && !p.CycleDone {
 				if p.DeliverySeq != nil && *p.DeliverySeq > 0 && t.DeliverySeq != before.DeliverySeq && t.ReviewerID != "" {
 					rev := t.ReviewerID
 					*after = append(*after, func() { s.dispatchHint(rev) })
@@ -1046,6 +1152,10 @@ func (s *Server) updateTaskUsing(a *actor, id string, p taskPatch, transact func
 					*after = append(*after, func() { s.dispatchHint(who) })
 				}
 				if p.SetAssignee && t.AssigneeID != "" && t.AssigneeID != before.AssigneeID && t.Status == "todo" {
+					who := t.AssigneeID
+					*after = append(*after, func() { s.dispatchHint(who) })
+				}
+				if runNow && t.AssigneeID != "" {
 					who := t.AssigneeID
 					*after = append(*after, func() { s.dispatchHint(who) })
 				}
@@ -1189,6 +1299,7 @@ func (s *Server) postTask(c *ctx) (any, error) {
 		SourceGroupID            string          `json:"sourceGroupId"`
 		Risk                     string          `json:"risk"`
 		NotBefore                json.RawMessage `json:"notBefore"`
+		Recurrence               string          `json:"recurrence"`
 		ParentTaskID             string          `json:"parentTaskId"`
 	}
 	if err := c.decode(&req); err != nil {
@@ -1201,7 +1312,7 @@ func (s *Server) postTask(c *ctx) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	t, err := s.createTask(c.a, c.r.PathValue("id"), newTask{taskDependencies: req.taskDependencies, Title: req.Title, Note: req.Note, Status: req.Status, BlockedBy: req.BlockedBy, BlockerKind: req.BlockerKind, Summary: req.Summary, Assignee: req.AssigneeID, SourceGroupID: req.SourceGroupID, SourceSeq: req.SourceSeq, Risk: req.Risk, Goal: req.Goal, ReviewerID: req.ReviewerID, IndependentReview: req.IndependentReview, LeadID: req.LeadID, NotBefore: nb, ParentTaskID: req.ParentTaskID})
+	t, err := s.createTask(c.a, c.r.PathValue("id"), newTask{taskDependencies: req.taskDependencies, Title: req.Title, Note: req.Note, Status: req.Status, BlockedBy: req.BlockedBy, BlockerKind: req.BlockerKind, Summary: req.Summary, Assignee: req.AssigneeID, SourceGroupID: req.SourceGroupID, SourceSeq: req.SourceSeq, Risk: req.Risk, Goal: req.Goal, ReviewerID: req.ReviewerID, IndependentReview: req.IndependentReview, LeadID: req.LeadID, NotBefore: nb, Recurrence: req.Recurrence, ParentTaskID: req.ParentTaskID})
 	if err != nil {
 		return nil, err
 	}
@@ -1266,6 +1377,21 @@ func (s *Server) patchTask(c *ctx) (any, error) {
 			return nil, err
 		}
 		p.NotBefore = &nb
+	}
+	if b, ok := raw["nextAt"]; ok {
+		na, err := parseNotBeforeRaw(b, s.loc)
+		if err != nil {
+			return nil, err
+		}
+		p.NextAt = &na
+	}
+	if p.Recurrence, err = str("recurrence"); err != nil {
+		return nil, err
+	}
+	if b, ok := raw["cycleDone"]; ok && string(b) != "null" {
+		if err := json.Unmarshal(b, &p.CycleDone); err != nil {
+			return nil, badRequest("无效的任务字段 %s", "cycleDone")
+		}
 	}
 	if pr, err := str("progress"); err != nil {
 		return nil, err
@@ -1579,6 +1705,13 @@ func fmtTaskLine(lang string, b *strings.Builder, t obj) {
 	if check, _ := t["nextCheckAt"].(int64); check > 0 {
 		b.WriteString(i18n.T(lang, "｜下次检查 %s", time.UnixMilli(check).Format(time.RFC3339)))
 	}
+	if rec, _ := t["recurrence"].(string); rec != "" {
+		cc, _ := t["cycleCount"].(int)
+		b.WriteString(i18n.T(lang, "｜周期 %s（已完成 %d 轮）", rec, cc))
+		if nb, _ := t["notBefore"].(int64); nb > now() {
+			b.WriteString(i18n.T(lang, "｜下轮 %s", time.UnixMilli(nb).Format("01-02 15:04")))
+		}
+	}
 	if pr, _ := t["progress"].(string); pr != "" {
 		b.WriteString(i18n.T(lang, "｜进展 %s", pr))
 	}
@@ -1697,7 +1830,11 @@ func (s *Server) toolTaskAdd(a *actor, args toolArgs) obj {
 	if args.BlockerKind != nil {
 		blockerKind = strings.TrimSpace(*args.BlockerKind)
 	}
-	t, err := s.createTask(a, gid, newTask{BlockedBy: cause, BlockerKind: blockerKind, Summary: summary, taskDependencies: args.taskDependencies, Title: *args.Title, Note: args.Note, Status: status, Assignee: assignee, SourceGroupID: args.SourceGroupID, SourceSeq: int64(args.SourceSeq), Risk: strings.TrimSpace(args.Risk), Goal: taskGoalArg(args), IndependentReview: boolOr(args.IndependentReview, false), ReviewerID: taskReviewerArg(args), NotBefore: nb, ParentTaskID: strings.TrimSpace(args.ParentTaskID)})
+	rec := ""
+	if args.Recurrence != nil {
+		rec = strings.TrimSpace(*args.Recurrence)
+	}
+	t, err := s.createTask(a, gid, newTask{BlockedBy: cause, BlockerKind: blockerKind, Summary: summary, taskDependencies: args.taskDependencies, Title: *args.Title, Note: args.Note, Status: status, Assignee: assignee, SourceGroupID: args.SourceGroupID, SourceSeq: int64(args.SourceSeq), Risk: strings.TrimSpace(args.Risk), Goal: taskGoalArg(args), IndependentReview: boolOr(args.IndependentReview, false), ReviewerID: taskReviewerArg(args), NotBefore: nb, Recurrence: rec, ParentTaskID: strings.TrimSpace(args.ParentTaskID)})
 	if err != nil {
 		return toolErrFrom(s.actorLang(a), err)
 	}
@@ -1712,13 +1849,20 @@ func (s *Server) toolTaskUpdate(a *actor, args toolArgs) obj {
 	if id == "" {
 		return toolErr(s.ta(a, "缺少 taskId"))
 	}
-	p := taskPatch{CheckMinutes: args.CheckMinutes, DependsOn: args.DependsOn, Title: args.Title, BlockedBy: args.BlockedBy, BlockerKind: args.BlockerKind, CancelReason: args.CancelReason, SupersededBy: args.SupersededBy, Goal: args.Goal, DeliverySeq: args.DeliverySeq, ReviewerID: args.ReviewerID, IndependentReview: args.IndependentReview, FreezeReason: args.FreezeReason, ScopeVersion: args.ScopeVersion}
+	p := taskPatch{CheckMinutes: args.CheckMinutes, DependsOn: args.DependsOn, Title: args.Title, BlockedBy: args.BlockedBy, BlockerKind: args.BlockerKind, CancelReason: args.CancelReason, SupersededBy: args.SupersededBy, Goal: args.Goal, DeliverySeq: args.DeliverySeq, ReviewerID: args.ReviewerID, IndependentReview: args.IndependentReview, FreezeReason: args.FreezeReason, ScopeVersion: args.ScopeVersion, Recurrence: args.Recurrence, CycleDone: args.CycleDone}
 	if len(args.NotBefore) > 0 && string(args.NotBefore) != "null" {
 		nb, err := parseNotBeforeRaw(args.NotBefore, s.loc)
 		if err != nil {
 			return toolErrFrom(s.actorLang(a), err)
 		}
 		p.NotBefore = &nb
+	}
+	if len(args.NextAt) > 0 && string(args.NextAt) != "null" {
+		na, err := parseNotBeforeRaw(args.NextAt, s.loc)
+		if err != nil {
+			return toolErrFrom(s.actorLang(a), err)
+		}
+		p.NextAt = &na
 	}
 	if st := strings.TrimSpace(args.Status); st != "" {
 		if st == "blocked" && args.Review == "" && args.BlockedBy == nil && (a.TokenKind == "run" || strings.TrimSpace(args.Note) == "") {
@@ -1754,8 +1898,8 @@ func (s *Server) toolTaskUpdate(a *actor, args toolArgs) obj {
 		sm := cleanHumanSummary(*args.Summary)
 		p.Summary = &sm
 	}
-	if p.DependsOn == nil && p.Title == nil && p.Status == nil && p.Note == nil && !p.SetAssignee && p.Risk == nil && p.Review == "" && p.Progress == nil && p.Summary == nil && p.BlockedBy == nil && p.BlockerKind == nil && p.CancelReason == nil && p.SupersededBy == nil && p.NotBefore == nil && !p.changesEvidence() {
-		return toolErr(s.ta(a, "没有要改的内容：给 dependsOn、title、status、note、assignee、risk、review、blockedBy、progress 或 summary"))
+	if p.DependsOn == nil && p.Title == nil && p.Status == nil && p.Note == nil && !p.SetAssignee && p.Risk == nil && p.Review == "" && p.Progress == nil && p.Summary == nil && p.BlockedBy == nil && p.BlockerKind == nil && p.CancelReason == nil && p.SupersededBy == nil && p.NotBefore == nil && p.Recurrence == nil && !p.CycleDone && p.NextAt == nil && !p.changesEvidence() {
+		return toolErr(s.ta(a, "没有要改的内容：给 dependsOn、title、status、note、assignee、risk、review、blockedBy、progress、summary、recurrence 或 cycleDone"))
 	}
 	// Run tokens only touch tasks of the run's group; updateTask checks that.
 	t, err := s.updateTask(a, id, p)

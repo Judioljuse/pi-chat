@@ -131,6 +131,7 @@ func (s *Server) builtinToolDefs(a *actor) []obj {
 				"blockedBy":         obj{"type": "string", "maxLength": maxTaskProgress, "description": s.ta(a, "受阻写简短、人能理解的原因，例如“缺少两笔退款记录”。同一原因重试仍失败用相同值，解除时传空串。")},
 				"blockerKind":       obj{"type": "string", "enum": []string{"decision", "upstream", "retry"}, "description": s.ta(a, "受阻时的唤醒源：decision（需先关联待决定卡）、upstream（需存在未就绪前置）或 retry（自动复查）")},
 				"notBefore":         obj{"description": s.ta(a, "最早开始时间：unix 毫秒/秒时间戳、HH:MM 或 RFC 3339 时间")},
+				"recurrence":        obj{"type": "string", "description": s.ta(a, "周期规则：daily HH:MM、weekdays HH:MM、every Nm/Nh/Nd 或 manual（设为空串取消周期）")},
 				"parentTaskId":      obj{"type": "string", "description": s.ta(a, "所属父任务 ID（用于同目标归组）")},
 				"sourceGroupId":     obj{"type": "string", "description": s.ta(a, "来源消息所在群，跨群时使用本轮指令所在群")},
 				"sourceSeq":         obj{"type": "integer", "description": s.ta(a, "来源消息的序号")},
@@ -166,6 +167,9 @@ func (s *Server) builtinToolDefs(a *actor) []obj {
 				"cancelReason":      obj{"type": "string", "maxLength": 300, "description": s.ta(a, "取消任务（status=cancelled）时必填的原因")},
 				"supersededBy":      obj{"type": "string", "description": s.ta(a, "取消任务时指定的新替代任务 ID")},
 				"notBefore":         obj{"description": s.ta(a, "最早开始时间：unix 毫秒/秒时间戳、HH:MM 或 RFC 3339 时间")},
+				"recurrence":        obj{"type": "string", "description": s.ta(a, "周期规则：daily HH:MM、weekdays HH:MM、every Nm/Nh/Nd 或 manual（设为空串取消周期）")},
+				"cycleDone":         obj{"type": "boolean", "description": s.ta(a, "周期任务完成本轮：保持 todo 并推算下一轮 notBefore，清零本轮调度计数（不要借用 blocked）")},
+				"nextAt":            obj{"description": s.ta(a, "配合 cycleDone 显式指定下一轮开始时间（unix 时间戳、HH:MM 或 RFC 3339）")},
 				"checkMinutes":      obj{"type": "integer", "minimum": 1, "maximum": 1440, "description": s.ta(a, "随进度或 retry 阻塞指定下一次复查的间隔分钟数")},
 				"progress":          obj{"type": "string", "maxLength": 200, "description": s.ta(a, "用户直接看到这一行，每次覆盖旧进度。用一句独立可读的话说清核实了什么、影响和接下来谁做什么。保留关键数字和不确定性。没有新事实不更新，不在群里重复发。空串清除。")}},
 				"required": []string{"taskId"}, "additionalProperties": false},
@@ -522,6 +526,9 @@ type toolArgs struct {
 	CancelReason *string         `json:"cancelReason"`
 	SupersededBy *string         `json:"supersededBy"`
 	NotBefore    json.RawMessage `json:"notBefore"`
+	Recurrence   *string         `json:"recurrence"`
+	CycleDone    bool            `json:"cycleDone"`
+	NextAt       json.RawMessage `json:"nextAt"`
 	ParentTaskID string          `json:"parentTaskId"`
 	ApprovalKind string          `json:"approvalKind"`
 	Progress     *string         `json:"progress"` // task_update (v1.3.0)
