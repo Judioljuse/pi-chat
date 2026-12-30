@@ -63,7 +63,7 @@ func (s *Server) scheduleJSON(q querier, id, lang string) (obj, error) {
 	if gkind == "dm" {
 		gname = i18n.T(lang, "私聊")
 	}
-	o := obj{"id": id, "agentId": agent, "groupId": gid, "groupName": gname, "name": name, "prompt": prompt, "at": nil, "everyMin": nil,
+	o := obj{"id": id, "agentId": agent, "groupId": gid, "groupName": gname, "name": name, "prompt": currentTidyPrompt(name, prompt), "at": nil, "everyMin": nil,
 		"exceptionsOnly": exceptionsOnly, "enabled": enabled != 0, "nextAt": next, "lastAt": nil, "createdAt": created, "model": model}
 	if at.Valid {
 		o["at"] = at.String
@@ -403,6 +403,21 @@ func (s *Server) fireSchedule(id string, advance bool) error {
 		if in == 0 {
 			return nil
 		}
+		if isTidyName(name) {
+			p, err := loadMemoryPolicy(tx, agent)
+			if err != nil {
+				return err
+			}
+			if err := s.collectLessons(tx, agent, p, t.UnixMilli()); err != nil {
+				return err
+			}
+			prompt = currentTidyPrompt(name, prompt)
+			// Turning off recall must not force a session reset or make a
+			// pointless model call. Never discard a user's custom schedule.
+			if !p.Read && (prompt == defaultTidyPrompt || prompt == i18n.T("en", defaultTidyPrompt)) {
+				return nil
+			}
+		}
 		text := s.t("🗓 定时任务「%s」：%s\n%s", name, s.principalName(tx, gid, agent), s.dispatchSchedule(prompt))
 		// The memory tidy ends the day: the listener starts a fresh session after it (v0.8.8).
 		seq, err = s.systemMessageFor(tx, after, gid, text, obj{"type": "schedule", "exceptionsOnly": exceptionsOnly, "scheduleId": id, "name": name, "agentId": agent, "commander": true, "resetAfter": isTidyName(name), "runModel": model}, agent)
@@ -463,7 +478,25 @@ func isTidyName(name string) bool {
 
 // defaultTidyPrompt (a translation key, English in i18n_en_work.go): about what happened in pichat. Bots with their own memory (an external bot in
 // forward mode) keep that; this is only about the groups. i18n-ignore
-const defaultTidyPrompt = `每晚整理你在 pichat 的长期记忆（只管群里的事；你自己平台上的记忆不归这里管）：
+const defaultTidyPrompt = `仅为你和负责人的当前私聊做交接。不要读取、复制其他群的内容，不整理审批、凭据或个人资料。项目进度以任务卡为准。
+用 memory_write 写一条以「交接：」开头的简短提示，指出下一步该查看什么。没有待办就写「交接：无待办」。不要将交接写成长期规则，也不要重写、清理已有记忆。保存成功后输出 [SILENT]。没有保存成功就说明原因。`
+
+// Only upgrade the unmodified, bilingual built-in template. The saved
+// schedule and any owner customisations are left untouched.
+func currentTidyPrompt(name, prompt string) string {
+	if isTidyName(name) {
+		switch prompt {
+		case previousTidyPrompt:
+			return defaultTidyPrompt
+		case i18n.T("en", previousTidyPrompt):
+			return i18n.T("en", defaultTidyPrompt)
+		}
+	}
+	return prompt
+}
+
+// i18n-ignore: v1.23.0 default template used for exact-match migration
+const previousTidyPrompt = `每晚整理你在 pichat 的长期记忆（只管群里的事；你自己平台上的记忆不归这里管）：
 1. 回顾今天你所在的群和工作区里发生的事：可以用 search_messages 按群查（群 id 用 api GET /groups 看）。
 2. 把新定下的规矩、决定和原因、owner 和群里人的偏好、踩过的坑，用 memory_write 各记成一条。
 3. 用 memory_list 看全部记忆：重复的合并成一条（先写新的，再用 memory_forget 删旧的），过时或记错的删掉。

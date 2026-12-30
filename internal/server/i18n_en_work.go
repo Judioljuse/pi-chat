@@ -5,6 +5,13 @@ import "pichat/internal/i18n"
 // English versions of server text (work area), keyed by the Chinese format string.
 func init() {
 	i18n.Add(map[string]string{
+		"交付前核对正文、索引和附件的版本，标明共同的数据日期。": "Check that the document, index and attachments use the same version and identify the common data date.",
+		"逐条给结论附上能打开的来源，查不到依据的部分标为待核实。": "Link each conclusion to an accessible source and flag anything that still needs verification.",
+		"先标明单位和计算口径，换算一致后再汇总或比较。": "State the units and calculation basis, then convert to a common basis before comparing totals.",
+		"核对起止日期和时区，检查首日、末日是否遗漏或重复。": "Check the date range and time zone. Look for missing or repeated days at both ends.",
+		"交付时列出实际跑过的检查、结果和未覆盖的情况，别把未测项算作通过。": "List checks actually run, their results and gaps. Never count an untested case as a pass.",
+		"分享前检查正文和附件中的个人信息，只保留接收人确实需要的字段。": "Check the text and attachments for personal data. Keep only fields the recipient needs.",
+		"先逐项核对明细与合计，排除重复和遗漏，再说明差额。": "Reconcile the line items and totals, check for duplicates and omissions, and explain the difference.",
 		"主题最多 80 字，有效期必须晚于现在。": "A topic can have up to 80 characters. Expiry must be in the future.",
 		"请勿保存密钥、临时指令或操作授权。进度写回任务，审批以决定记录为准。": "Keep credentials, temporary instructions and grants out of memory. Track progress in tasks and approvals in decisions.",
 		"记忆类型无效": "Invalid memory category.",
@@ -355,7 +362,9 @@ func init() {
 		"agent 之间的接力已到上限（%d 跳），需要人类 @ 才能继续；群主或管理员可以在群设置里调整上限":           "Agent hand-offs reached the limit (%d hops); a person must @ to continue. The group owner or admins can change the limit in Group settings",
 		"%s 这一小时被其他 agent 唤醒的次数到上限了（%d 次），需要人类 @ 才能继续；群主或管理员可以在群设置里调整":  "%s has reached its limit of wakes by other agents for this hour (%d times); a person must @ to continue. The group owner or admins can change this in Group settings",
 		defaultTidyName: "Tidy memory",
-		defaultTidyPrompt: `Every night, tidy your long-term memory in pichat (only about what happens in groups; memory on your own platform is not managed here):
+		defaultTidyPrompt: `Prepare a hand-off only for the current DM with your owner. Do not read or copy other rooms, approvals, credentials or personal information. Check task cards for progress.
+Use memory_write to save a short note starting with "Hand-off:" saying what to check next. If nothing is pending, write "Hand-off: nothing pending". Do not turn this into a permanent rule or rewrite or prune existing memories. Output [SILENT] only after a successful write. Otherwise explain why the write failed.`,
+		previousTidyPrompt: `Every night, tidy your long-term memory in pichat (only about what happens in groups; memory on your own platform is not managed here):
 1. Look back at what happened today in your groups and workspace: you can use search_messages per group (see group ids with api GET /groups).
 2. Save each new rule, decision and its reason, preference of the owner and group members, and pitfall you hit as one entry with memory_write.
 3. Look at all memories with memory_list: merge duplicates into one (write the new one first, then delete the old ones with memory_forget), and delete outdated or wrong ones.

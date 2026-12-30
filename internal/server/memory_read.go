@@ -16,7 +16,8 @@ type memory struct {
 	Task, Role, SupersededBy, LessonKey, GroupName            string
 	CreatedAt, UpdatedAt, Seq, ExpiresAt, Revision, Authority int64
 	Confirmed, Shared, Live                                   bool
-	Uses                                                      int
+	Uses, Proofs                                              int
+	Reference, Title                                          string
 }
 
 func (m memory) status(at int64) string {
@@ -36,7 +37,7 @@ func (m memory) json() obj {
 	return obj{"id": m.ID, "content": m.Content, "source": m.Source, "createdAt": m.CreatedAt, "updatedAt": m.UpdatedAt,
 		"category": m.Category, "topic": m.Topic, "groupId": m.Group, "groupName": m.GroupName, "state": m.status(now()),
 		"sourceSeq": m.Seq, "taskId": m.Task, "expiresAt": m.ExpiresAt, "revision": m.Revision, "confirmed": m.Confirmed,
-		"shared": m.Shared, "supersededBy": m.SupersededBy, "role": m.Role, "selections": m.Uses, "derived": m.LessonKey != ""}
+		"shared": m.Shared, "supersededBy": m.SupersededBy, "role": m.Role, "selections": m.Uses, "derived": m.LessonKey != "", "verifiedTasks": m.Proofs, "exampleTaskId": m.Reference, "taskTitle": m.Title}
 }
 
 const memorySelect = `SELECT m.id,m.agent_id,m.content,m.source,m.created_at,m.updated_at,m.category,m.group_id,m.source_seq,
@@ -47,6 +48,10 @@ const memorySelect = `SELECT m.id,m.agent_id,m.content,m.source,m.created_at,m.u
       AND (m.source='owner' OR m.authority=p.handoff_note_seq)
       AND (m.source_seq=0 OR EXISTS(SELECT 1 FROM messages msg WHERE msg.group_id=m.group_id AND msg.seq=m.source_seq AND msg.recalled_at IS NULL))
       AND (m.source_task='' OR EXISTS(SELECT 1 FROM live_tasks t WHERE t.id=m.source_task AND t.group_id=m.group_id AND t.status!='cancelled')),0)
+    , CASE WHEN m.lesson_key!='' THEN (SELECT count(*) FROM live_memory_proofs f WHERE f.memory_id=m.id AND f.verified) ELSE 0 END,
+    CASE WHEN m.lesson_key!='' THEN coalesce((SELECT f.task_id FROM live_memory_proofs f WHERE f.memory_id=m.id ORDER BY f.verified DESC,f.event_id DESC LIMIT 1),'') ELSE m.source_task END,
+    CASE WHEN m.lesson_key!='' THEN coalesce((SELECT f.title FROM live_memory_proofs f WHERE f.memory_id=m.id ORDER BY f.verified DESC,f.event_id DESC LIMIT 1),'')
+     ELSE coalesce((SELECT title FROM live_tasks t WHERE t.id=m.source_task AND t.group_id=m.group_id),'') END
     FROM bot_memories m JOIN principals p ON p.id=m.agent_id LEFT JOIN groups g ON g.id=m.group_id `
 
 func readMemories(q querier, clause string, args ...any) ([]memory, error) {
@@ -60,8 +65,15 @@ func readMemories(q querier, clause string, args ...any) ([]memory, error) {
 		var m memory
 		if err := rows.Scan(&m.ID, &m.Agent, &m.Content, &m.Source, &m.CreatedAt, &m.UpdatedAt, &m.Category, &m.Group, &m.Seq, &m.Task,
 			&m.Topic, &m.State, &m.ExpiresAt, &m.Revision, &m.SupersededBy, &m.Role, &m.Authority, &m.Confirmed, &m.Shared,
-			&m.LessonKey, &m.GroupName, &m.Uses, &m.Live); err != nil {
+			&m.LessonKey, &m.GroupName, &m.Uses, &m.Live, &m.Proofs, &m.Reference, &m.Title); err != nil {
 			return nil, err
+		}
+		if m.LessonKey != "" {
+			m.Live = m.Live && m.Reference != ""
+			// Never promote a free-form suggestion or the author's own opinion.
+			if m.State == "candidate" && m.Proofs >= 2 && !m.Confirmed {
+				m.State = "active"
+			}
 		}
 		out = append(out, m)
 	}

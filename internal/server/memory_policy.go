@@ -5,16 +5,17 @@ import "database/sql"
 // Selection, unattended extraction and the enhanced handoff are independent.
 // The switches never bypass visibility, stale input or delivery checks.
 type memoryPolicy struct {
-	Read       bool  `json:"read"`
-	Extract    bool  `json:"extract"`
-	Brief      bool  `json:"brief"`
-	Revision   int64 `json:"revision"`
-	generation int64
+	Read         bool  `json:"read"`
+	Extract      bool  `json:"extract"`
+	Brief        bool  `json:"brief"`
+	Revision     int64 `json:"revision"`
+	generation   int64
+	extractSince int64
 }
 
 func loadMemoryPolicy(q querier, agent string) (memoryPolicy, error) {
 	var p memoryPolicy
-	err := q.QueryRow("SELECT read_enabled,extract_enabled,brief_enabled,revision,generation FROM memory_policies WHERE agent_id=?", agent).Scan(&p.Read, &p.Extract, &p.Brief, &p.Revision, &p.generation)
+	err := q.QueryRow("SELECT read_enabled,extract_enabled,brief_enabled,revision,generation,extract_since FROM memory_policies WHERE agent_id=?", agent).Scan(&p.Read, &p.Extract, &p.Brief, &p.Revision, &p.generation, &p.extractSince)
 	if err == sql.ErrNoRows {
 		return memoryPolicy{Read: true, Brief: true}, nil
 	}
@@ -47,16 +48,19 @@ func (s *Server) patchMemoryPolicy(c *ctx) (any, error) {
 			p.Read = *in.Read
 		}
 		if in.Extract != nil {
+			if !p.Extract && *in.Extract {
+				p.extractSince = now()
+			}
 			p.Extract = *in.Extract
 		}
 		if in.Brief != nil {
 			p.Brief = *in.Brief
 		}
 		p.Revision++
-		_, err = tx.Exec(`INSERT INTO memory_policies(agent_id,read_enabled,extract_enabled,brief_enabled,revision,generation)
-		 VALUES(?,?,?,?,?,1) ON CONFLICT(agent_id) DO UPDATE SET read_enabled=excluded.read_enabled,
-         extract_enabled=excluded.extract_enabled,brief_enabled=excluded.brief_enabled,revision=excluded.revision,generation=generation+1`,
-			agent, p.Read, p.Extract, p.Brief, p.Revision)
+		_, err = tx.Exec(`INSERT INTO memory_policies(agent_id,read_enabled,extract_enabled,brief_enabled,revision,generation,extract_since)
+		 VALUES(?,?,?,?,?,1,?) ON CONFLICT(agent_id) DO UPDATE SET read_enabled=excluded.read_enabled,
+         extract_enabled=excluded.extract_enabled,brief_enabled=excluded.brief_enabled,revision=excluded.revision,generation=generation+1,extract_since=excluded.extract_since`,
+			agent, p.Read, p.Extract, p.Brief, p.Revision, p.extractSince)
 		return err
 	})
 	return obj{"policy": p}, err

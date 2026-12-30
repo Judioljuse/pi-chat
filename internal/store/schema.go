@@ -1452,4 +1452,41 @@ WHEN NEW.recalled_at IS NOT NULL AND OLD.recalled_at IS NULL BEGIN
  UPDATE bot_memories SET state='revoked',shared=0,revision=revision+1
   WHERE group_id=NEW.group_id AND source_seq=NEW.seq;
 END;
+`,
+	// 66: Optional retrospective. Retain references, never a second copy of a review.
+	`
+ALTER TABLE memory_policies ADD COLUMN extract_since INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE memory_proofs (
+ memory_id TEXT NOT NULL REFERENCES bot_memories(id) ON DELETE CASCADE,
+ task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+ event_id INTEGER NOT NULL REFERENCES task_events(id) ON DELETE CASCADE,
+ PRIMARY KEY(memory_id,task_id)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX ix_memory_proof_task ON memory_proofs(task_id);
+CREATE UNIQUE INDEX ix_memory_lesson ON bot_memories(agent_id,group_id,lesson_key) WHERE lesson_key!='';
+CREATE TABLE retired_lessons (
+ agent_id TEXT NOT NULL REFERENCES principals(id) ON DELETE CASCADE,
+ group_id TEXT NOT NULL, lesson_key TEXT NOT NULL,
+ PRIMARY KEY(agent_id,group_id,lesson_key)
+) STRICT, WITHOUT ROWID;
+CREATE TRIGGER retire_lesson BEFORE DELETE ON bot_memories WHEN OLD.lesson_key!='' BEGIN
+ INSERT OR IGNORE INTO retired_lessons VALUES(OLD.agent_id,OLD.group_id,OLD.lesson_key);
+END;
+-- Evidence is live. Reopening, withdrawing a delivery, deleting or changing
+-- the original task can drop the count below the independent-review threshold.
+CREATE VIEW live_memory_proofs AS
+ SELECT x.memory_id,t.id AS task_id,t.title,t.group_id,e.id AS event_id,
+  (t.status='done' AND t.independent_review=1 AND t.delivered_by=m.agent_id
+    AND t.reviewed_by IS NOT NULL AND t.reviewed_by<>m.agent_id AND t.delivery_seq>0
+    AND EXISTS(SELECT 1 FROM messages msg WHERE msg.group_id=t.group_id AND msg.seq=t.delivery_seq
+       AND msg.recalled_at IS NULL AND msg.author_id=t.delivered_by AND msg.created_at>=e.at)
+    AND EXISTS(SELECT 1 FROM task_events v WHERE v.task_id=t.id AND v.group_id=t.group_id
+       AND v.kind='passed' AND v.actor_id=t.reviewed_by AND v.id>e.id)) AS verified
+ FROM memory_proofs x JOIN bot_memories m ON m.id=x.memory_id
+ JOIN live_tasks t ON t.id=x.task_id AND t.group_id=m.group_id AND t.assignee_id=m.agent_id
+ JOIN task_events e ON e.id=x.event_id AND e.task_id=t.id AND e.kind='rejected'
+ WHERE t.status!='cancelled' AND e.at>=t.last_cycle_done_at
+  AND (t.source_seq IS NULL OR EXISTS(SELECT 1 FROM messages src WHERE src.group_id=t.group_id
+     AND src.seq=t.source_seq AND src.recalled_at IS NULL))
+  AND NOT EXISTS(SELECT 1 FROM swarm_links l WHERE l.task_id=t.id AND l.archived=1);
 `}
