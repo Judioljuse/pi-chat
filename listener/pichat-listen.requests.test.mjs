@@ -111,6 +111,45 @@ test('optional owner brief uses no tools or CLI, never sends credentials or task
   assert.doesNotMatch(JSON.stringify(body),/never-export/);
   assert.match(log.at(-1).body.text,/Prioritise version 3/);
 });
+test('private briefs never fall through an invalid or incomplete override to another provider', async t => {
+  const { mkdtempSync, writeFileSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const home = mkdtempSync(join(tmpdir(), 'pichat-brief-route-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const { l, log } = fixture();
+  const sent = [];
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    sent.push([url.href, options.headers.Authorization]);
+    return Response.json({ output_text: 'Review the draft before release.' });
+  });
+  const call = l.call;
+  l.call = (m, p, b) => p.includes('/brief?') ? { pending: true, ownerDM: true, lang: 'en', text: 'Private question' } : call(m, p, b);
+  l.briefModel = 'small';
+  l.cli = () => 'codex';
+  l.countRun = () => true;
+  const ask = async (extra = {}) => {
+    l.agentEnv = () => ({ CODEX_HOME: home, OPENAI_API_KEY: 'main', PICHAT_TOKEN: 'private', ...extra });
+    await l.replyBrief({ groupId: gid, seq: 583 + log.length });
+  };
+  await ask({ PICHAT_BRIEF_URL: 'http://external.example/responses', PICHAT_BRIEF_API_KEY: 'limited' });
+  await ask({ PICHAT_BRIEF_URL: 'https://custom.example/responses' });
+  await ask({ PICHAT_BRIEF_API_KEY: 'limited' });
+  assert.deepEqual(sent, []);
+  assert.equal(log.length, 3);
+  assert.ok(log.every(entry => entry.body.response === 'brief' && !entry.body.text.includes('Review the draft')));
+
+  const config = key => writeFileSync(join(home, 'config.toml'),
+    'model_provider = "editor"\n[model_providers.editor]\nbase_url = "https://custom.example/v1"\nenv_key = "' + key + '"\n');
+  config('PICHAT_TOKEN');
+  await ask();
+  config('EDITOR_KEY');
+  await ask();
+  assert.deepEqual(sent, []);
+  await ask({ EDITOR_KEY: 'scoped' });
+  assert.deepEqual(sent, [['https://custom.example/v1/responses', 'Bearer scoped']]);
+  assert.match(log.at(-1).body.text, /Review the draft/);
+});
 test('a dedicated quick assessment credential stays out of the environment of ordinary work', async t => {
   const { mkdtempSync, writeFileSync, rmSync } = await import('node:fs');
   const { tmpdir } = await import('node:os');

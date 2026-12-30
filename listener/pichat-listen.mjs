@@ -2423,16 +2423,16 @@ function tidyAnswers(text, items) {
 // tokens, or a writable CLI. Only the owner's DM and visible task titles go in.
 async function generateBrief(env, cli, choice, question, tasks, lang) {
   const { model } = splitModel(choice);
-  let u = env.PICHAT_BRIEF_URL ? safeModelURL(env.PICHAT_BRIEF_URL) : null;
-  let key = env.PICHAT_BRIEF_API_KEY;
-  if (!u && cli === 'codex') {
-    const route = codexResponses(env)(choice);
-    if (!route) return '';
-    u = route.url;
-    key = route.key;
+  // A broken override must not send the owner's DM to a different provider.
+  let route;
+  if (env.PICHAT_BRIEF_URL || env.PICHAT_BRIEF_API_KEY) {
+    route = { url: safeModelURL(env.PICHAT_BRIEF_URL), key: env.PICHAT_BRIEF_API_KEY?.trim() };
+  } else if (cli === 'codex') {
+    route = codexResponses(env)(choice);
   }
-  if (!u || !model || !key) return '';
-  const res = await fetch(u, {
+  if (!route?.url || !route.key || !model) return '';
+  const { url, key } = route;
+  const res = await fetch(url, {
     method: 'POST', redirect: 'error', signal: AbortSignal.timeout(20000),
     headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key },
     body: JSON.stringify({ model, store: false, max_output_tokens: 600, tools: [],

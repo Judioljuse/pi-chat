@@ -90,7 +90,7 @@
 | 多台机器共享故障状态 | 同一 owner 的 agent 使用同一网关时自动按可识别的来源摘要归组。多个别名实际共用一池账号时，给它们设置相同的 `pool`。来源不明确时默认按 agent 隔离。 |
 | 允许备用线路 | 由 owner 明确指定 `fallbackModel`，格式为 `provider::model`。listener 须能在本机确认不同的提供方、地址和凭据。仍需管理员核实后端账号池及数据处理边界确实独立。未指定或无法核实就等待。 |
 
-启用模型快答前确认允许向目标提供方发送该条私聊前 2,000 个字符及上述可见任务摘要。请求设置 `store:false`，不附聊天历史、附件、工具或 Pi-Chat 令牌。可复用本机 Codex 中配置的兼容提供方，或在 listener 进程环境或 agent 的 `env` 文件中设置完整的 `PICHAT_BRIEF_URL` 和 `PICHAT_BRIEF_API_KEY`。地址如 `https://gateway.example.com/v1/responses`，仅回环地址可使用 HTTP，不跟随重定向。密钥只放在本机，限制文件读取权限。更改进程环境后重启 listener。
+启用模型快答前确认允许向目标提供方发送该条私聊前 2,000 个字符及上述可见任务摘要。请求设置 `store:false`，不附聊天历史、附件、工具或 Pi-Chat 令牌。可复用本机 Codex 中配置的兼容提供方，或在 listener 进程环境或 agent 的 `env` 文件中设置完整的 `PICHAT_BRIEF_URL` 和 `PICHAT_BRIEF_API_KEY`。地址如 `https://gateway.example.com/v1/responses`，仅回环地址可使用 HTTP，不跟随重定向。指定快答地址或密钥后，如果缺少另一项或地址不合规，只显示已有任务进度，不会改用默认模型。使用自定义 Codex 网关时，请在对应提供方配置中指定 `env_key` 或 `experimental_bearer_token`。`env_key` 不能指向 `PICHAT_` 开头的环境变量。密钥只放在本机，限制文件读取权限。更改进程环境后重启 listener。
 
 owner 可用 `PATCH /agents/{id}` 更新 `routing` 对象。此字段整组替换，先读取原配置并保留仍需要的字段。下面的配置只调整推理档位并指定共享池。
 
