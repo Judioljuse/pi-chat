@@ -18,8 +18,6 @@ import { TaskDialog, type TaskDraft } from './task-dialog'
 import { TaskRow } from './task-row'
 import { TimelineView } from '@/components/timeline/timeline-view'
 
-export const TASK_PANEL_PX = 360
-
 /** Owner/admin of the group, or the creator, may delete. */
 export const canDeleteTask = (t: Task, meId: string, role?: string) => role === 'owner' || role === 'admin' || t.createdBy?.id === meId
 
@@ -211,7 +209,6 @@ export function TaskPanel({
       open={open}
       onOpenChange={onOpenChange}
       wide={wide}
-      width={TASK_PANEL_PX}
       sheetClassName="w-full max-w-none gap-0 bg-card p-0 data-[side=right]:w-full data-[side=right]:sm:max-w-none"
     >
       <TasksBody info={info} meId={meId} onNew={onNew} onPicked={wide ? undefined : () => onOpenChange(false)} />

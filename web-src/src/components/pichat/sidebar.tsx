@@ -20,7 +20,7 @@ import { api } from '@/lib/api'
 import { fmtShort } from '@/lib/format'
 import { plainText } from '@/lib/markdown'
 import { navigate } from '@/lib/router'
-import { fail, loadAgents, loadGroups, notify, prefetchChat, useStore, workingAgentIds } from '@/lib/store'
+import { fail, loadAgents, loadGroups, notify, prefetchChat, setState, useStore, workingAgentIds } from '@/lib/store'
 import type { GroupSummary } from '@/lib/types'
 import { cn } from '@/lib/utils'
 import { t, tp } from '@/lib/t'
@@ -49,8 +49,9 @@ export function Sidebar({ className }: { className?: string }) {
   const route = useStore((s) => s.route)
   const working = useStore((s) => s.working)
   const [q, setQ] = useState('')
-  const [creating, setCreating] = useState(false)
-  const [dming, setDming] = useState(false)
+  const newChatDialog = useStore((s) => s.newChatDialog)
+  const setCreating = (open: boolean) => setState({ newChatDialog: open ? 'group' : null })
+  const setDming = (open: boolean) => setState({ newChatDialog: open ? 'dm' : null })
 
   const current = route.name === 'chat' || route.name === 'settings' ? route.gid : undefined
   const filtered = useMemo(() => {
@@ -81,15 +82,9 @@ export function Sidebar({ className }: { className?: string }) {
         search.current?.focus()
       }
     }
-    const onNew = () => setCreating(true)
-    const onNewDm = () => setDming(true)
     window.addEventListener('keydown', onKey)
-    window.addEventListener('pichat:new-group', onNew)
-    window.addEventListener('pichat:new-dm', onNewDm)
     return () => {
       window.removeEventListener('keydown', onKey)
-      window.removeEventListener('pichat:new-group', onNew)
-      window.removeEventListener('pichat:new-dm', onNewDm)
     }
   }, [])
 
@@ -208,8 +203,8 @@ export function Sidebar({ className }: { className?: string }) {
         </div>
       )}
 
-      <NewGroupDialog open={creating} onOpenChange={setCreating} />
-      <NewDmDialog open={dming} onOpenChange={setDming} />
+      <NewGroupDialog open={newChatDialog === 'group'} onOpenChange={setCreating} />
+      <NewDmDialog open={newChatDialog === 'dm'} onOpenChange={setDming} />
     </aside>
   )
 }

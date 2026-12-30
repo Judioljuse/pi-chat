@@ -85,11 +85,11 @@ function Main() {
           title={t('欢迎回来')}
           actions={
             <>
-              <Button onClick={() => window.dispatchEvent(new Event('pichat:new-group'))}>
+              <Button onClick={() => setState({ newChatDialog: 'group' })}>
                 <Plus />
                 {t('新建群')}
               </Button>
-              <Button variant="outline" onClick={() => window.dispatchEvent(new Event('pichat:new-dm'))}>
+              <Button variant="outline" onClick={() => setState({ newChatDialog: 'dm' })}>
                 <MessageCirclePlus />
                 {t('发起私聊')}
               </Button>

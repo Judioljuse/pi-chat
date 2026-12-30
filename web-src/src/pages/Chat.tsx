@@ -1,16 +1,17 @@
 import { RecallImpact, useRecallWork } from '@/components/tasks/message-progress'
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from 'react'
 import { ImageUp } from 'lucide-react'
 import { ChatHeader } from '@/components/chat/chat-header'
 import { Composer, type ComposerHandle } from '@/components/chat/composer'
 import { MemberPanel } from '@/components/chat/member-panel'
 import { MessageList } from '@/components/chat/message-list'
 import { ForwardDialog } from '@/components/chat/forward-dialog'
-import { SearchPanel, SEARCH_PANEL_PX } from '@/components/chat/search-panel'
+import { SearchPanel } from '@/components/chat/search-panel'
 import { TaskDialog, type TaskDraft } from '@/components/tasks/task-dialog'
-import { TaskPanel, TASK_PANEL_PX } from '@/components/tasks/task-panel'
+import { TaskPanel } from '@/components/tasks/task-panel'
 import { mentionTargets, memberName } from '@/components/chat/util'
 import { Empty } from '@/components/pichat/page'
+import type { ChatPanel } from '@/components/pichat/side-panel'
 import type { WorkingAgent } from '@/components/pichat/working-indicator'
 import {
   AlertDialog,
@@ -26,6 +27,7 @@ import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { api, ApiError, errorText } from '@/lib/api'
 import { useOutbox } from '@/components/chat/use-outbox'
+import { useMedia } from '@/lib/hooks/use-media'
 import { draftKey, readDraft, writeDraft } from '@/lib/storage'
 import { agentStateOf, fail, loadQuote, loadTasks, openChat, receiveRecall, setState, useStore } from '@/lib/store'
 import { taskTitleFrom } from '@/lib/tasks'
@@ -33,18 +35,6 @@ import { t, tp } from '@/lib/t'
 import type { Message } from '@/lib/types'
 
 const EMPTY_WORKING: Record<string, number> = {}
-
-function useWide() {
-  const q = '(min-width: 1180px)'
-  const [wide, setWide] = useState(() => matchMedia(q).matches)
-  useEffect(() => {
-    const mq = matchMedia(q)
-    const f = () => setWide(mq.matches)
-    mq.addEventListener('change', f)
-    return () => mq.removeEventListener('change', f)
-  }, [])
-  return wide
-}
 
 export function Chat({ gid }: { gid: string }) {
   const me = useStore((s) => s.me)
@@ -75,12 +65,12 @@ export function Chat({ gid }: { gid: string }) {
   const [recalling, setRecalling] = useState<Message | null>(null)
   const impact = useRecallWork(gid, recalling?.seq)
   const checking = !!recalling && !__PICHAT_DEMO__ && !impact.error && !impact.snapshot
-  const wide = useWide()
+  const wide = useMedia('(min-width: 1180px)')
   // Desktop has one side slot: only one panel can be open at a time.
-  const [panel, setPanel] = useState<'members' | 'search' | 'tasks' | null>(null)
+  const [panel, setPanel] = useState<ChatPanel | null>(null)
   const [taskDraft, setTaskDraft] = useState<TaskDraft | null>(null)
-  const togglePanel = (target: 'members' | 'search' | 'tasks') => setPanel((p) => (p === target ? null : target))
-  const panelChange = (target: 'members' | 'search' | 'tasks') => (o: boolean) => setPanel((p) => (o ? target : p === target ? null : p))
+  const togglePanel = (target: ChatPanel) => setPanel((p) => (p === target ? null : target))
+  const panelChange = (target: ChatPanel) => (o: boolean) => setPanel((p) => (o ? target : p === target ? null : p))
   // "#/g/<id>?tasks" (from the #/tasks board) opens the task panel.
   const taskPanel = useStore((s) => s.taskPanel)
   useEffect(() => {
@@ -217,7 +207,7 @@ export function Chat({ gid }: { gid: string }) {
 
   const ready = info && chat?.loaded
   return (
-    <div className="flex h-full min-h-0 flex-col" style={{ '--panel': !wide || !info ? '0px' : panel === 'members' ? '280px' : panel === 'search' ? `${SEARCH_PANEL_PX}px` : panel === 'tasks' ? `${TASK_PANEL_PX}px` : '0px' } as CSSProperties}>
+    <div className="flex h-full min-h-0 flex-col" data-panel={info && panel ? panel : undefined}>
       <ChatHeader
         gid={gid}
         info={info}

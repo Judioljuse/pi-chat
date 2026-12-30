@@ -235,8 +235,14 @@
   }
 }
 
-/* Chat column: centered on the whole chat pane. --panel is the open member panel's width; with it open the
-   column first gives up outer space, then shifts. Works the same inside the list's symmetric scrollbar gutter. */
+/* The chat column and its desktop panel share one width. The exiting panel
+   keeps its own key while the chat switches to the next one. */
+@media (min-width: 1180px) {
+  [data-panel='members'] { --panel: 280px; }
+  [data-panel='search'] { --panel: 320px; }
+  [data-panel='tasks'] { --panel: 360px; }
+}
+
 .chat-column {
   width: min(760px, 100%);
   margin-left: max(0px, min((100% + var(--panel, 0px) - 760px) / 2, 100% - 760px));

@@ -8,7 +8,6 @@ import { highlightParts, normalizeHit, searchQuery, type SearchHit } from '@/lib
 import { setState } from '@/lib/store'
 import { t, tp } from '@/lib/t'
 
-export const SEARCH_PANEL_PX = 320
 const DEBOUNCE_MS = 300
 const MAX_QUERY = 100
 
@@ -166,7 +165,6 @@ export function SearchPanel({ gid, open, onOpenChange, wide }: { gid: string; op
       open={open}
       onOpenChange={onOpenChange}
       wide={wide}
-      width={SEARCH_PANEL_PX}
       sheetClassName="w-full max-w-none gap-0 bg-card p-0 data-[side=right]:w-full data-[side=right]:sm:max-w-none"
       onKeyDown={(e) => e.key === 'Escape' && onOpenChange(false)}
     >
