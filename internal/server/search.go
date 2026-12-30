@@ -166,21 +166,11 @@ func snippet(body, q string, n int) string {
 
 // searchGroup resolves which group a search may run in for actor a.
 func (s *Server) searchGroup(a *actor, gid string) (string, error) {
-	if a.TokenKind == "run" {
-		if gid == "" {
-			gid = a.RunLabel
-		}
-		if gid != a.RunLabel {
-			return "", errf(403, "forbidden", "run token 只能搜索它所属的群")
-		}
-	}
-	if gid == "" {
-		return "", badRequest("缺少 groupId")
-	}
-	if _, err := s.role(s.db.R, a, gid); err != nil {
-		return "", err
-	}
-	return gid, nil
+	return s.resolveGroup(a, gid,
+		errf(403, "forbidden", "run token 只能搜索它所属的群"),
+		badRequest("缺少 groupId"),
+		nil,
+	)
 }
 
 // GET /groups/{id}/search?q=&from=&before=&after=&limit=

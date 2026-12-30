@@ -45,6 +45,6 @@ self.addEventListener('pushsubscriptionchange', (e) => {
     if (!key) return
     const sub = await self.registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key })
     await fetch('/api/v1/push/subscriptions', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(sub.toJSON()) })
-    if (old) await fetch('/api/v1/push/subscriptions', { method: 'DELETE', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ endpoint: old.endpoint }) })
+    await fetch('/api/v1/push/subscriptions', { method: 'DELETE', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ endpoint: old.endpoint }) })
   })())
 })

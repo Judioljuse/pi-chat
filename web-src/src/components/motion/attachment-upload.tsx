@@ -1114,8 +1114,7 @@ export function AttachmentUpload({
           </h3>
           ) : null}
 
-          {items.length > 0 ? (
-            <ul className={cn(dropzone ? "mt-3 space-y-2" : "space-y-1.5", classNames?.list)}>
+          <ul className={cn(dropzone ? "mt-3 space-y-2" : "space-y-1.5", classNames?.list)}>
               <AnimatePresence initial={uploadOrder.length > 0}>
                 {items.map((item) => (
                   <AttachmentRow
@@ -1149,7 +1148,6 @@ export function AttachmentUpload({
                 ))}
               </AnimatePresence>
             </ul>
-          ) : null}
         </section>
       ) : null}
 

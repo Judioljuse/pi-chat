@@ -50,24 +50,36 @@ func opsAllowed(a *actor) error {
 	return nil
 }
 
-// opsGroup: run tokens act in their own group; agent tokens must name one they are in.
-func (s *Server) opsGroup(a *actor, gid string) (string, error) {
+// resolveGroup enforces run-token confinement and group membership.
+func (s *Server) resolveGroup(a *actor, gid string, crossGroupErr, missingErr error, mapRoleErr func(string, error) error) (string, error) {
 	gid = strings.TrimSpace(gid)
 	if a.TokenKind == "run" {
 		if gid == "" {
 			gid = a.RunLabel
 		}
 		if gid != a.RunLabel {
-			return "", errf(403, "forbidden", "run token 只能用于它所属的群")
+			return "", crossGroupErr
 		}
 	}
 	if gid == "" {
-		return "", badRequest("缺少 groupId")
+		return "", missingErr
 	}
 	if _, err := s.role(s.db.R, a, gid); err != nil {
+		if mapRoleErr != nil {
+			return "", mapRoleErr(gid, err)
+		}
 		return "", err
 	}
 	return gid, nil
+}
+
+// opsGroup: run tokens act in their own group; agent tokens must name one they are in.
+func (s *Server) opsGroup(a *actor, gid string) (string, error) {
+	return s.resolveGroup(a, gid,
+		errf(403, "forbidden", "run token 只能用于它所属的群"),
+		badRequest("缺少 groupId"),
+		nil,
+	)
 }
 
 // opsCommander: whether the follow-up wake keeps command authority. A commander run's own
@@ -734,7 +746,7 @@ func (s *Server) createDecision(a *actor, r decisionReq) (obj, error) {
 	if len(opts) < 2 || len(opts) > maxDecisionOpts {
 		return nil, badRequest("选项 2 到 %d 个", maxDecisionOpts)
 	}
-	if a.isAgent() && len(r.Changes) == 0 {
+	if len(r.Changes) == 0 {
 		if err := checkDecisionReadability(q, opts); err != nil {
 			return nil, err
 		}
