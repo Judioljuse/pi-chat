@@ -119,18 +119,32 @@ func (s *Server) authenticate(w http.ResponseWriter, r *http.Request) (*actor, e
 	}
 	// Touch at most once a minute to keep writes rare; sessions slide their expiry.
 	if !lastUsed.Valid || t-lastUsed.Int64 > 60_000 {
-		var newExp int64
-		_ = s.tx(func(tx *sql.Tx, _ *[]func()) error {
+		newExp := t + sessionTTL.Milliseconds()
+		err := s.tx(func(tx *sql.Tx, _ *[]func()) error {
+			var result sql.Result
+			var err error
 			if a.TokenKind == "session" {
-				newExp = t + sessionTTL.Milliseconds()
-				tx.Exec(`UPDATE tokens SET last_used_at=?, expires_at=? WHERE hash=?`, t, newExp, hash)
+				result, err = tx.Exec(`UPDATE tokens SET last_used_at=?, expires_at=? WHERE hash=?`, t, newExp, hash)
 			} else {
-				tx.Exec(`UPDATE tokens SET last_used_at=? WHERE hash=?`, t, hash)
+				result, err = tx.Exec(`UPDATE tokens SET last_used_at=? WHERE hash=?`, t, hash)
 			}
-			tx.Exec(`UPDATE principals SET last_seen_at=? WHERE id=?`, t, a.ID)
-			return nil
+			if err != nil {
+				return err
+			}
+			if n, err := result.RowsAffected(); err != nil {
+				return err
+			} else if n == 0 {
+				return sql.ErrNoRows
+			}
+			_, err = tx.Exec(`UPDATE principals SET last_seen_at=? WHERE id=?`, t, a.ID)
+			return err
 		})
-		if a.TokenKind == "session" && cookie && newExp > 0 {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, errUnauthorized()
+		}
+		if err != nil {
+			s.log.Warn("session activity update failed", "err", err)
+		} else if a.TokenKind == "session" && cookie {
 			s.setCookie(w, r, tok, time.UnixMilli(newExp))
 		}
 	}

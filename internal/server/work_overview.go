@@ -1,13 +1,11 @@
 package server
 
 import (
-	"context"
 	"database/sql"
 	"encoding/json"
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 )
 
 // One read-only snapshot for the Tasks page and the small progress line in
@@ -46,13 +44,11 @@ func (s *Server) getWorkOverview(c *ctx) (any, error) {
 			seqs = append(seqs, n)
 		}
 	}
-	txCtx, txCancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer txCancel()
-	tx, err := s.db.R.BeginTx(txCtx, &sql.TxOptions{ReadOnly: true})
+	tx, release, err := s.beginSnapshot(c.r.Context())
 	if err != nil {
 		return nil, err
 	}
-	defer tx.Rollback()
+	defer release()
 	gids, err := scanStrings(tx.Query(workstreamGroups, user))
 	if err != nil {
 		return nil, err

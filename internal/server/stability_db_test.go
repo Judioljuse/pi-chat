@@ -124,3 +124,95 @@ func TestWaitBGDrainsBackgroundWork(t *testing.T) {
 		t.Fatal("expected waitBG to wait until background goroutine completed")
 	}
 }
+
+func TestWorkstreamCanceledDuringRead(t *testing.T) {
+	e := newEnv(t)
+	a := e.human("alice")
+	a.group("first")
+	a.group("second")
+	request, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	c := &ctx{r: httptest.NewRequest("GET", "/workstream?tasks=1", nil).WithContext(request),
+		a: &actor{ID: a.id, Kind: "human", TokenKind: "session"}}
+	calls := 0
+	got, err := e.s.readWorkstream(c, func(string) []obj {
+		calls++
+		cancel()
+		return nil
+	})
+	if got != nil || !errors.Is(err, context.Canceled) || calls != 1 {
+		t.Fatalf("canceled read: calls=%d err=%v returnedData=%v", calls, err, got != nil)
+	}
+}
+
+func TestSessionRenewalRollsBackOnTouchFailure(t *testing.T) {
+	e := newEnv(t)
+	a := e.human("alice")
+	expires := now() + time.Hour.Milliseconds()
+	if _, err := e.s.db.W.Exec(`UPDATE tokens SET last_used_at=0,expires_at=? WHERE principal_id=?`, expires, a.id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.s.db.W.Exec(`CREATE TRIGGER fail_seen BEFORE UPDATE OF last_seen_at ON principals
+		BEGIN SELECT RAISE(ABORT,'test: seen update failed'); END`); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest("GET", e.ts.URL+"/api/v1/me", nil)
+	for _, cookie := range a.hc.Jar.Cookies(req.URL) {
+		req.AddCookie(cookie)
+	}
+	w := httptest.NewRecorder()
+	if got, err := e.s.authenticate(w, req); err != nil || got == nil || got.ID != a.id {
+		t.Fatalf("a failed touch must not invalidate an existing session: %v", err)
+	}
+	var last, expiry int64
+	if err := e.s.db.R.QueryRow(`SELECT last_used_at,expires_at FROM tokens WHERE principal_id=?`, a.id).Scan(&last, &expiry); err != nil {
+		t.Fatal(err)
+	}
+	if last != 0 || expiry != expires || w.Header().Get("Set-Cookie") != "" {
+		t.Fatal("a failed touch must not extend the stored session or renew its cookie")
+	}
+	if _, err := e.s.db.W.Exec("DROP TRIGGER fail_seen"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.s.authenticate(w, req); err != nil || w.Header().Get("Set-Cookie") == "" {
+		t.Fatalf("the next successful touch should renew the session: %v", err)
+	}
+}
+
+func TestSnapshotCancellationWhileWaitingForReader(t *testing.T) {
+	e := newEnv(t)
+	pool := e.s.db.R
+	pool.SetMaxOpenConns(1)
+	conn, err := pool.Conn(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	before := pool.Stats().WaitCount
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, release, err := e.s.beginSnapshot(ctx)
+		if release != nil {
+			release()
+		}
+		done <- err
+	}()
+	deadline := time.Now().Add(2 * time.Second)
+	for pool.Stats().WaitCount == before {
+		if time.Now().After(deadline) {
+			t.Fatal("snapshot never waited for the saturated reader pool")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("waiting for reader: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("canceled snapshot still waiting for a reader")
+	}
+}

@@ -1,11 +1,9 @@
 package server
 
 import (
-	"context"
 	"database/sql"
 	"encoding/json"
 	"slices"
-	"time"
 )
 
 type tidyProposal struct {
@@ -91,13 +89,11 @@ func (s *Server) tidyPreview(c *ctx) (any, error) {
 		return nil, badRequest("请求参数无效")
 	}
 	onlyRemoval := c.r.URL.Query().Get("filter") == "remove"
-	txCtx, txCancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer txCancel()
-	tx, err := s.db.R.BeginTx(txCtx, &sql.TxOptions{ReadOnly: true})
+	tx, release, err := s.beginSnapshot(c.r.Context())
 	if err != nil {
 		return nil, err
 	}
-	defer tx.Rollback()
+	defer release()
 	user := c.a.ID
 	gids, err := scanStrings(tx.Query(workstreamGroups, user))
 	if err != nil {

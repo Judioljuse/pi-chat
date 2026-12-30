@@ -14,14 +14,12 @@ package server
 // those groups.
 
 import (
-	"context"
 	"database/sql"
 	"fmt"
 	"regexp"
 	"slices"
 	"sort"
 	"strings"
-	"time"
 	"unicode/utf8"
 )
 
@@ -121,13 +119,11 @@ func logWorkstreamProgress(tx *sql.Tx, a *actor, t *taskRow) error {
 // Filter before the cap. Read just IDs and titles until the page fills, not hundreds
 // of unrelated notes, member names and other task details for ordinary issue tags.
 func (s *Server) listWorkstreamTasks(c *ctx, conds []string, args []any) (any, error) {
-	txCtx, txCancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer txCancel()
-	tx, err := s.db.R.BeginTx(txCtx, &sql.TxOptions{ReadOnly: true})
+	tx, release, err := s.beginSnapshot(c.r.Context())
 	if err != nil {
 		return nil, err
 	}
-	defer tx.Rollback()
+	defer release()
 	gids, err := scanStrings(tx.Query(workstreamGroups, c.a.ID))
 	if err != nil {
 		return nil, err
@@ -169,6 +165,9 @@ func (s *Server) listWorkstreamTasks(c *ctx, conds []string, args []any) (any, e
 			return nil, err
 		}
 		res["tasks"] = s.tasksJSON(tx, c.a.ID, ts)
+	}
+	if err := c.r.Context().Err(); err != nil {
+		return nil, err
 	}
 	if err := c.r.Context().Err(); err != nil {
 		return nil, err
@@ -234,13 +233,11 @@ func (s *Server) finishWorkstreamRead(tx *sql.Tx, viewer string, gids []string) 
 }
 
 func (s *Server) readWorkstream(c *ctx, listWorking func(string) []obj) (any, error) {
-	txCtx, txCancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer txCancel()
-	tx, err := s.db.R.BeginTx(txCtx, &sql.TxOptions{ReadOnly: true})
+	tx, release, err := s.beginSnapshot(c.r.Context())
 	if err != nil {
 		return nil, err
 	}
-	defer tx.Rollback()
+	defer release()
 	gids, err := scanStrings(tx.Query(workstreamGroups, c.a.ID))
 	if err != nil {
 		return nil, err
@@ -354,6 +351,9 @@ func (s *Server) readWorkstream(c *ctx, listWorking func(string) []obj) (any, er
 		}
 		rows.Close()
 		for _, g := range gids {
+			if err := c.r.Context().Err(); err != nil {
+				return nil, err
+			}
 			// workingList also includes helpers from other workspaces.
 			for _, w := range listWorking(g) {
 				w["groupId"] = g
@@ -363,6 +363,9 @@ func (s *Server) readWorkstream(c *ctx, listWorking func(string) []obj) (any, er
 				}
 			}
 		}
+	}
+	if err := c.r.Context().Err(); err != nil {
+		return nil, err
 	}
 	people := map[string]obj{}
 	pids := make([]string, 0, len(peopleIDs))
