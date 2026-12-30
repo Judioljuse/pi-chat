@@ -1225,7 +1225,7 @@ nginx 前置时要关 buffering（Hub 已经发 `X-Accel-Buffering: no`）并把
 
 ### 12.5 升级
 
-- 替换二进制后重启。数据库迁移在启动时自动执行（`PRAGMA user_version` 记版本），迁移前自动 `VACUUM INTO data/pre-upgrade-<version>.db`。
+- 替换二进制后重启。数据库迁移在启动时自动执行（`PRAGMA user_version` 记版本），在线更新在重启前用 `VACUUM INTO` 生成临时快照，压缩并写入 `<数据目录>/bin/pre-<版本>.db.gz`，成功后清理旧备份。
 - 重启期间 SSE 断开，客户端按 `Last-Event-ID` 和 cursor 补齐，不丢消息。
 - `GET /healthz` 用于监控，`hub stats` 打印连接数、RSS、数据库和附件大小。
 

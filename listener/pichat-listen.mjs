@@ -2040,7 +2040,7 @@ function gatewayFailure(s) {
   if (MODEL_NOT_SERVED.test(msg) || /(?:Pi-?Chat|\/api\/(?:v\d+\/)?(?:events|inbox|run-tokens|groups|runs|model-route)\b|\/mcp\b)/i.test(msg)) return '';
   if (/no available (?:accounts?|credentials?)|account_select_failed|no (?:usable|healthy) accounts?|insufficient_quota|quota (?:has been )?exhausted|无可用账号|没有可用的?账号|可用账户不足/i.test(msg)) return 'exhausted';
   if (/(?:^|http(?:\/\d\.?\d?)?\s+|status(?: code)?["' :]+|error[: ]+)429\b|rate.?limit exceeded|too many requests/im.test(msg)) return 'overload';
-  return /(?:^|http(?:\/\d\.?\d?)?\s+|status(?: code)?["' :]+|error[: ]+)(?:502|503|504)\b|service unavailable|bad gateway|gateway timeout/im.test(msg) ? 'unavailable' : '';
+  return /(?:^|http(?:\/\d\.?\d?)?\s+|status(?: code)?["' :]+|error[: ]+)(?:502|503|504|529)\b|service unavailable|bad gateway|gateway timeout|overloaded/im.test(msg) ? 'unavailable' : '';
 }
 
 // Shared Codex config.toml / auth.json provider endpoint and credential resolver.
@@ -2997,9 +2997,7 @@ class Listener {
     // 10 minutes and before runs. Listed for the CLI this listener resolved, not config.agent, so
     // the dropdown follows the owner's pick (claude models after switching to claude, codex's after
     // switching to codex). A run passes its pinned CLI before it starts.
-    const refreshModels = (cli = this.cli()) => listModels(this.runConfig(undefined, cli), this.agentEnv()).then((m) => {
-      if (m.length && (JSON.stringify(m) !== JSON.stringify(this.models) || m.provider !== this.models?.provider)) { this.models = m; if (this.free()) this.reportRuntime(this.active ? 'running' : 'idle'); }
-    });
+    const refreshModels = modelRefresher(this);
     refreshModels();
     // Every 10 minutes (an hour was too slow after the owner changed models), and before runs.
     setInterval(refreshModels, 10 * 60e3).unref();
@@ -4277,7 +4275,7 @@ class Listener {
         this.reportRuntime('running', notice);
         beatTimer = setInterval(beat, 5 * 60e3);
         beatTimer.unref?.();
-        route.onActivity = (act) => { beatAct = act; if (Date.now() - beatSent > 30e3) beat(); };
+        route.onActivity = (act) => { beatAct = act; if (Date.now() - beatSent > 120e3) beat(); };
       };
       const t0 = Date.now();
       let r, mcp;
@@ -4680,7 +4678,8 @@ class Listener {
       if (replySeq) usage.replySeq = replySeq;
       if (extras.length) detail += ` 一起处理了 ${extras.length} 个排队的群`;
       const handoffNoteSeq = r.ok && meRes.handoffNote?.trim() ? meRes.handoffNoteSeq : undefined;
-      await this.call('POST', '/runs', { groupId: gid, ok: r.ok, detail: detail.slice(0, 1000), ...usage, handoffNoteSeq, executionId, sseReconnects: (this.streamAttempts || 0) - streamStart }).catch((e) => this.log('上报 run 失败：', e.message));
+      const errorCode = r.ok ? undefined : failErrorCode(`${r.apiError || ''}\n${r.error || ''}\n${r.stderr || ''}`);
+      await this.call('POST', '/runs', { groupId: gid, ok: r.ok, detail: detail.slice(0, 1000), ...usage, handoffNoteSeq, executionId, sseReconnects: (this.streamAttempts || 0) - streamStart, ...(errorCode ? { errorCode } : {}) }).catch((e) => this.log('上报 run 失败：', e.message));
       if (extras.length) await this.settleExtras(extras, r.ok, me, gid);
       extrasDone = true;
     } finally {
@@ -5237,6 +5236,26 @@ export default function (pi) {
   }
 }
 
+// Share lookups for the pinned CLI. On a switch, a late result for the previous
+// CLI must not replace the new model list or its reported provider.
+function modelRefresher(listener, discover = listModels) {
+  let current;
+  return (cli = listener.cli()) => {
+    const config = listener.runConfig(undefined, cli);
+    if (current && current.cli === cli && current.model === config.model) return current.promise;
+    const flight = { cli, model: config.model };
+    current = flight;
+    flight.promise = discover(config, listener.agentEnv()).then((models) => {
+      if (current !== flight || !models.length) return;
+      if (JSON.stringify(models) === JSON.stringify(listener.models) && models.provider === listener.models?.provider) return;
+      listener.models = models;
+      if (listener.free()) listener.reportRuntime(listener.active ? 'running' : 'idle');
+    }).finally(() => { if (current === flight) current = undefined; });
+    return flight.promise;
+  };
+}
+
+
 // Models this agent can pick on the web page (v0.7.0 dropdown), best effort and never fatal:
 // Claude: its aliases plus the models named in every <config>/settings*.json (model and the
 // ANTHROPIC_DEFAULT_*_MODEL env); Codex: config.toml's model and its model_catalog_json slugs;
@@ -5439,6 +5458,19 @@ function failReason(err, lang = 'zh') {
   if (/\b(401|403)\b|invalid.?api.?key|unauthorized|authentication/i.test(e)) return T('模型服务鉴权失败（key 无效或没有权限）', 'The model service rejected the credentials (invalid key or no permission)');
   if (/ECONNREFUSED|ENOTFOUND|ETIMEDOUT|Reconnecting|stream disconnected|network|fetch failed/i.test(e)) return T('连不上模型服务（网络问题）', 'Can\'t reach the model service (network problem)');
   return T('运行出错', 'The run failed');
+}
+
+function failErrorCode(err) {
+  const e = String(err || '');
+  if (MODEL_NOT_SERVED.test(e) && isPermanent(e)) return 'model';
+  if (sessionRejected(e)) return 'rejected';
+  if (/Not logged in|\/login/i.test(e)) return 'auth';
+  if (/超过 \d+ 分钟|没有输出/.test(e)) return 'timeout';
+  if (TEMPORARY_5XX.test(e)) return 'gateway';
+  if (QUOTA.test(e)) return 'ratelimit';
+  if (MODEL_NAME.test(e)) return 'model';
+  if (/\b(401|403)\b|invalid.?api.?key|unauthorized|authentication/i.test(e)) return 'auth';
+  return 'other';
 }
 
 // v1.5.2: how long to wait before running a failed job again, or 0 to give up. Every failure gets
@@ -6901,7 +6933,7 @@ function dispatcherLine(group, me, nonce, lang = 'zh') {
 // memories) are sent once per session. seen (when given) maps a block key to the hash of the text
 // the session already has: a block whose hash matches is left out, and seen is updated with what
 // this prompt carries. The caller keeps seen per session and drops it to send everything again.
-const PROMPT_FULL_EVERY = 10;
+const PROMPT_FULL_EVERY = 25;
 const blockHash = (t) => crypto.createHash('sha1').update(t).digest('hex').slice(0, 12);
 
 // This block changes independently of the cached org chart and memories.
@@ -7590,7 +7622,7 @@ function isMain() {
   try { return import.meta.url === pathToFileURL(fs.realpathSync(process.argv[1])).href; } catch { return import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href; }
 }
 
-export { unitInfo, loginShortcut, requestStop, stopRequested, releaseRunLock, windowsService, windowsRunBusy, prepareVisuals };
+export { unitInfo, loginShortcut, requestStop, stopRequested, releaseRunLock, windowsService, windowsRunBusy, prepareVisuals, failErrorCode, modelRefresher };
 export { keepRetry, READ_RETRY_DELAYS, startFileBridge, projectTransfers, transferRoot, checkedLocal, openProjectFile, reconnectDelay, modelPlan, gatewayFailure, gatewayInfo, independentRoute, Listener, pickedCli, attachCliRefusal, localCeiling, groupCliChange, isHandoffNote, agyResumeCounts, NO_MCP_CLIS, TRANSIENT, AGY_MISSING, agyResumeStale, codexResumeUnusable, CODEX_PROVIDER_MISMATCH, codexFailHint, agentKind, langOf, fmtInbox, freeMemory, parseAfter, parseSize, queueTurn, codexContext, agyCommand, agyInput, detectClis, findExe, agentKindWith, cliChangeOf, cliNoteOf, outputParser, sessionRejected, pickTrigger, extraGroupsBlock, MERGE_MAX, memoryBlock, MEMORY_FULL, pendingRetries, RETRY_MS, retryDelay, TRANSIENT_DELAYS, mdWithUploadedImages, installSkills, skillDirs, blockHash, PROMPT_FULL_EVERY, claudeContext, gatewayModels, tomlSection, splitModel, orgBlock, botBlocksKeyed, sessionFiles, retiredFromLog, SESSION_ID, CONTEXT_FULL, COMPACT_FAILED, MODEL_NOT_SERVED, isPermanent, hostlessEnv, describeTool, agentCommand, botBlocks, listModels, failReason, isSilentReply, isAckOnly, repeatsReply, fmtMessage, fmtForward, stripReplyPrefix, askerIds, rulesBlock, dispatcherLine, buildPrompt, normalizeMentions };
 
 if (isMain()) {

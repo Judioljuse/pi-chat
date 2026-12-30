@@ -52,6 +52,7 @@ export const agents: Record<string, string> = {
   '控制组等待 · 60 秒': 'Cgroup stalls · 60s',
   '主机等待 · 60 秒': 'Host stalls · 60s',
   '内存估算': 'Est. memory',
+  '估算 {cost}': 'Est. {cost}',
   '检测请求较多，稍后自动重试。': 'Too many checks. Retrying shortly.',
   '这台机器的 listener 已离线。': 'The listener is offline.',
   '检测超时。请检查连接，或更新这台机器的 listener 后再刷新。': 'Check timed out. Check the connection or update the listener on this machine, then refresh.',

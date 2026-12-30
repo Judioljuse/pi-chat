@@ -610,9 +610,16 @@ test('only upstream service errors trip the model circuit, including versioned A
   for (const msg of ['GET /api/v1/events -> 503', 'POST /mcp 503 no available accounts', 'line 503: invalid field', 'read 429 records', 'task #503', 'tool returned 503 rows']) {
     assert.equal(m.gatewayFailure(msg), '', msg);
   }
-  for (const msg of ['server returned HTTP 503','unexpected status 503','http/2 502', 'Bad Gateway', 'status code: 504']) {
+  for (const msg of ['server returned HTTP 503','unexpected status 503','http/2 502', 'Bad Gateway', 'status code: 504', 'HTTP 529 overloaded', 'upstream overloaded']) {
     assert.equal(m.gatewayFailure(msg), 'unavailable', msg);
   }
+  assert.equal(m.failErrorCode('HTTP 503 unrecognized_model'), 'gateway');
+  assert.equal(m.failErrorCode('model_not_found'), 'model');
+  assert.equal(m.failErrorCode('HTTP 429 rate limit'), 'ratelimit');
+  assert.equal(m.failErrorCode('Not logged in'), 'auth');
+  assert.equal(m.failErrorCode('HTTP 529 overloaded'), 'gateway');
+  assert.equal(m.failErrorCode('HTTP 429 model_not_found'), 'ratelimit');
+  assert.equal(m.failErrorCode('超过 30 分钟'), 'timeout');
   assert.equal(m.gatewayFailure('Reconnecting... 503 no available accounts'), 'exhausted');
   assert.equal(m.modelPlan({kind:'text',text:'风险：高。先说方案',author:{canCommandYou:true}}, {complexEffort:'high'},'project').effort,'high');
 });
@@ -712,4 +719,29 @@ test('explanation on restricted clients reads the exact card without invoking a 
     }
   }
   assert.equal(bytes(),before);
+});
+
+test('model refresh shares calls for the same CLI, never across a switch', async () => {
+  const pending = [];
+  const reports = [];
+  const listener = {
+    cli: () => 'codex', runConfig: (_, agent) => ({ agent }), agentEnv: () => ({}),
+    free: () => true, reportRuntime: phase => reports.push(phase),
+  };
+  const refresh = m.modelRefresher(listener, config => new Promise(resolve => pending.push({ cli: config.agent, resolve })));
+  const old = refresh();
+  assert.equal(refresh('codex'), old);
+  const active = refresh('claude');
+  assert.deepEqual(pending.map(p => p.cli), ['codex', 'claude']);
+  pending[1].resolve(['new']);
+  await active;
+  pending[0].resolve(['late']);
+  await old;
+  assert.deepEqual(listener.models, ['new']);
+  assert.deepEqual(reports, ['idle']);
+  const again = refresh('claude');
+  assert.equal(pending.length, 3);
+  pending[2].resolve(['new']);
+  await again;
+  assert.deepEqual(reports, ['idle']);
 });

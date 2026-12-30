@@ -1595,7 +1595,7 @@ function Runs({ a }: { a: Agent }) {
         ? [
             {
               label: t('输入 {input} · 输出 {output} · 缓存 {cache}', { input: tok(r.inputTokens), output: tok(r.outputTokens), cache: tok(r.cacheTokens) }),
-              meta: r.costUsd ? `$${r.costUsd.toFixed(r.costUsd < 1 ? 3 : 2)}` : 'token',
+              meta: r.costUsd ? t('估算 {cost}', { cost: `$${r.costUsd.toFixed(r.costUsd < 1 ? 3 : 2)}` }) : 'token',
             },
           ]
         : []),

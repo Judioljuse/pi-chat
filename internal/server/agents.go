@@ -719,6 +719,7 @@ func (s *Server) reportRun(c *ctx) (any, error) {
 		HandoffNoteSeq int64  `json:"handoffNoteSeq"`
 		ExecutionID    string `json:"executionId"`
 		SSEReconnects  int64  `json:"sseReconnects"`
+		ErrorCode      string `json:"errorCode"`
 	}
 	if err := c.decode(&req); err != nil {
 		return nil, err
@@ -755,7 +756,7 @@ func (s *Server) reportRun(c *ctx) (any, error) {
 	}
 	s.finishRun(req.GroupID, c.a.ID)
 	if err == nil {
-		s.failureAlerts(c.a.ID, req.GroupID, req.OK, req.Detail)
+		s.failureAlerts(c.a.ID, req.GroupID, req.OK, req.Detail, req.ErrorCode)
 	}
 	return obj{}, err
 }

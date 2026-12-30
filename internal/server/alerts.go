@@ -27,31 +27,62 @@ const (
 // failKind names a failure from the run's detail (the listener writes its reason there).
 // The patterns match the listener's Chinese text; label and advice are translation keys.
 func failKind(detail string) (key, label, advice string) {
-	d := strings.ToLower(detail)
-	switch {
+	return failKindWithCode(detail, "")
+}
+
+func failKindWithCode(detail, code string) (key, label, advice string) {
 	// Not the agent failing: the run was queued again (merged group without a reply, the main
 	// session held by a terminal). They neither alert nor count towards a streak.
-	case strings.HasPrefix(detail, "已暂停故障线路并保留任务。") || strings.Contains(detail, "一起处理时没有回复") || strings.Contains(detail, "被终端进程占用"): // i18n-ignore
+	if strings.HasPrefix(detail, "已暂停故障线路并保留任务。") || strings.Contains(detail, "一起处理时没有回复") || strings.Contains(detail, "被终端进程占用") { // i18n-ignore
 		return "requeued", "", ""
+	}
+	// New listeners supply a code. Older or generic reports can still have a
+	// specific reason in the detail, including a gateway or quota failure.
+	key = strings.ToLower(strings.TrimSpace(code))
+	switch key {
+	case "model", "gateway", "ratelimit", "rejected", "timeout", "auth":
+	default:
+		key = legacyFailCode(detail)
+	}
+	switch key {
+	case "model":
+		return "model", i18n.K("模型在当前网关的组里不可用"), i18n.K("在「我的 agent」里换一个模型；换新会话没用。")
+	case "gateway":
+		return "gateway", i18n.K("模型网关暂时不可用（5xx / 没有可用账号）"), i18n.K("请检查网关账号和额度。只有确认独立且已获授权的线路才能用于故障切换。")
+	case "ratelimit":
+		return "ratelimit", i18n.K("模型额度不足或被限流（429）"), i18n.K("去模型网关后台看额度；或者临时换模型。")
+	case "rejected":
+		return "rejected", i18n.K("模型网关拒绝了请求（400）"), i18n.K("换新会话也没好，看看是不是这次的消息内容或网关的问题；可以在「我的 agent」里重置会话后再 @ 它。")
+	case "timeout":
+		return "timeout", i18n.K("运行超时"), i18n.K("长任务应该用 job 放到后台跑；也可以在「我的 agent」里调高单次运行上限。")
+	case "auth":
+		return "auth", i18n.K("模型服务鉴权失败或未登录"), i18n.K("检查这台机器上的模型网关配置。")
+	}
+	return "other", i18n.K("运行出错"), i18n.K("详情在「我的 agent」的最近运行里。")
+}
+
+func legacyFailCode(detail string) string {
+	d := strings.ToLower(detail)
+	switch {
 	// A model the gateway group does not serve (Codex model_not_found). Not the gateway being
 	// down: it fails every run until the owner picks another model, and a new session does not help.
 	// A gateway 5xx/429 quoted in the same text wins, exactly as in the
 	// listener (isPermanent yields to it and retries), so the alert names the outage or the rate
 	// limit, not the model.
 	case isModelError(detail, d) && !gatewayStatus(detail, d) && !rateStatus(detail, d): // i18n-ignore
-		return "model", i18n.K("模型在当前网关的组里不可用"), i18n.K("在「我的 agent」里换一个模型；换新会话没用。")
+		return "model"
 	case gatewayStatus(detail, d):
-		return "gateway", i18n.K("模型网关暂时不可用（5xx / 没有可用账号）"), i18n.K("请检查网关账号和额度。只有确认独立且已获授权的线路才能用于故障切换。")
+		return "gateway"
 	case rateStatus(detail, d): // i18n-ignore
-		return "ratelimit", i18n.K("模型额度不足或被限流（429）"), i18n.K("去模型网关后台看额度；或者临时换模型。")
+		return "ratelimit"
 	case strings.Contains(detail, "（400）") || strings.Contains(d, "api error: 400"): // i18n-ignore
-		return "rejected", i18n.K("模型网关拒绝了请求（400）"), i18n.K("换新会话也没好，看看是不是这次的消息内容或网关的问题；可以在「我的 agent」里重置会话后再 @ 它。")
+		return "rejected"
 	case strings.Contains(detail, "超时") || strings.Contains(detail, "无输出"): // i18n-ignore
-		return "timeout", i18n.K("运行超时"), i18n.K("长任务应该用 job 放到后台跑；也可以在「我的 agent」里调高单次运行上限。")
+		return "timeout"
 	case strings.Contains(detail, "鉴权") || strings.Contains(detail, "未登录"): // i18n-ignore
-		return "auth", i18n.K("模型服务鉴权失败或未登录"), i18n.K("检查这台机器上的模型网关配置。")
+		return "auth"
 	}
-	return "other", i18n.K("运行出错"), i18n.K("详情在「我的 agent」的最近运行里。")
+	return "other"
 }
 
 // isModelError reports Codex's "model the gateway group does not serve". d is detail lower-cased.
@@ -88,7 +119,7 @@ func rateStatus(detail, d string) bool { // i18n-ignore
 }
 
 // failureAlerts runs after a run report is stored (no cursor of the caller is open).
-func (s *Server) failureAlerts(agent, gid string, ok bool, detail string) {
+func (s *Server) failureAlerts(agent, gid string, ok bool, detail, errorCode string) {
 	var owner string
 	if s.db.R.QueryRow(`SELECT COALESCE(owner_id,'') FROM principals WHERE id=? AND kind='agent'`, agent).Scan(&owner) != nil || owner == "" {
 		return
@@ -106,7 +137,7 @@ func (s *Server) failureAlerts(agent, gid string, ok bool, detail string) {
 		}
 		return
 	}
-	key, label, advice := failKind(detail)
+	key, label, advice := failKindWithCode(detail, errorCode)
 	if key == "requeued" {
 		return
 	}
