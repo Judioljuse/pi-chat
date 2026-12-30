@@ -59,8 +59,10 @@ export function useOutbox(gid: string, uid: string) {
       const confirmed = Object.keys(receipts)
       if (confirmed.length) {
         setKeys((old) => new Map([...old, ...confirmed.map((op) => [receipts[op], 'p:' + op] as const)]))
-        update((ps) => ps.filter((p) => !receipts[p.opKey]))
         await catchUp(gid)
+        if (!live.current || !getState().info[gid] || getState().me?.id !== uid) return
+        const present = new Set((getState().chats[gid]?.msgs ?? []).map((m) => m.seq))
+        update((ps) => ps.filter((p) => !receipts[p.opKey] || !present.has(receipts[p.opKey])))
       }
     },
     [gid, uid, update],
@@ -121,7 +123,7 @@ export function useOutbox(gid: string, uid: string) {
         receiveMessage(r.message)
         reportWake(r, getState().info[gid])
       } catch (e) {
-        if (!live.current) return
+        if (!live.current || getState().me?.id !== uid || !getState().info[gid]) return
         const uncertain = !(e instanceof ApiError) || !e.status || e.status >= 500
         const error = uncertain ? unknown() : e.code === 'reply_not_found' ? t('被回复的消息不存在或已撤回') : errorText(e)
         if (e instanceof ApiError && e.code === 'target_changed') loadInfo(gid).catch(() => {})

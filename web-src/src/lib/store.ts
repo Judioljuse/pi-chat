@@ -757,16 +757,37 @@ export async function updateTask(
   patch: { title?: string; note?: string; assigneeId?: string | null; status?: string; risk?: Task['risk']; review?: 'pass' | 'reject' }
     & Pick<Task, 'blockedBy' | 'goal' | 'independentReview' | 'reviewerId' | 'leadId' | 'deliverySeq' | 'freezeReason' | 'dependsOn'>,
 ): Promise<Task | null> {
-  const r = await api<{ task?: unknown }>('PATCH', `/tasks/${encodeURIComponent(t.id)}`, { ...patch, scopeVersion: t.scopeVersion || undefined })
-  const next = taskOf(r)
-  if (next) applyTaskEvent({ groupId: next.groupId || t.groupId, task: next })
-  return next
+  const prevList = getState().tasks[t.groupId]
+  const prevTask = patch.status && prevList ? prevList.find((x) => x.id === t.id) : undefined
+  if (prevTask && patch.status && prevTask.status !== patch.status) {
+    setState((s) => ({
+      tasks: s.tasks[t.groupId]
+        ? { ...s.tasks, [t.groupId]: s.tasks[t.groupId].map((x) => (x.id === t.id ? { ...x, status: patch.status as Task['status'] } : x)) }
+        : s.tasks,
+    }))
+  }
+  try {
+    const r = await api<{ task?: unknown }>('PATCH', `/tasks/${encodeURIComponent(t.id)}`, { ...patch, scopeVersion: t.scopeVersion || undefined })
+    const next = taskOf(r)
+    if (next) applyTaskEvent({ groupId: next.groupId || t.groupId, task: next })
+    return next
+  } catch (e) {
+    if (prevTask && prevList) {
+      setState((s) => ({
+        tasks: s.tasks[t.groupId]
+          ? { ...s.tasks, [t.groupId]: s.tasks[t.groupId].map((x) => (x.id === t.id ? prevTask : x)) }
+          : s.tasks,
+      }))
+    }
+    throw e
+  }
 }
 
 // ---- decisions (v0.4.0) ----
 
 let decisionFetch = 0
 let decisionUpdates = 0
+let decisionRetries = 0
 export async function loadDecisions() {
   const fetchId = ++decisionFetch
   const revision = decisionUpdates
@@ -777,9 +798,12 @@ export async function loadDecisions() {
     if (fetchId !== decisionFetch) return
     // A delayed snapshot must not bring back decisions already answered on another device.
     if (revision !== decisionUpdates) {
-      void loadDecisions()
+      if (++decisionRetries <= 3) {
+        void loadDecisions()
+      }
       return
     }
+    decisionRetries = 0
     if (!Array.isArray(r.decisions)) {
       setState({ decisionsState: 'unknown' })
       return

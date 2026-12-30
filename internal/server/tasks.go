@@ -873,11 +873,26 @@ func (s *Server) listGroupTasks(c *ctx) (any, error) {
 			conds, args = append(conds, "t.assignee_id=?"), append(args, as)
 		}
 	}
-	ts, err := scanTasks(s.db.R.Query(taskSelect+` WHERE coalesce(sl.archived,0)=0 AND `+strings.Join(conds, " AND ")+taskOrder+` LIMIT `+strconv.Itoa(maxTaskList), args...))
+	limit := maxTaskList
+	if raw := strings.TrimSpace(v.Get("limit")); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 1 || n > maxTaskList {
+			return nil, badRequest("请求参数无效")
+		}
+		limit = n
+	}
+	ts, err := scanTasks(s.db.R.Query(taskSelect+` WHERE coalesce(sl.archived,0)=0 AND `+strings.Join(conds, " AND ")+taskOrder+` LIMIT `+strconv.Itoa(limit), args...))
 	if err != nil {
 		return nil, err
 	}
-	return obj{"groupId": gid, "tasks": s.tasksJSON(s.db.R, c.a.ID, ts)}, nil
+	items := s.tasksJSON(s.db.R, c.a.ID, ts)
+	if v.Get("fields") == "summary" {
+		for _, item := range items {
+			delete(item, "note")
+			delete(item, "goal")
+		}
+	}
+	return etagJSON(c, obj{"groupId": gid, "tasks": items})
 }
 
 // GET /tasks?assignee=me|none|<id>&status=open|all|<status>&groupId=&prefixed=1 : across the
