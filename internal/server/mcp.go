@@ -65,8 +65,9 @@ func (s *Server) builtinFor(a *actor, name string) bool {
 }
 
 // taskWriteTool: tools restricted runs (a non-commander's @) never see.
+// Read-only tools (task_list, memory_list, team_report, workstream list) stay visible.
 var taskWriteTool = map[string]bool{"task_add": true, "task_update": true, "wake_me": true, "ask_decision": true,
-	"memory_write": true, "memory_list": true, "memory_forget": true, "delegate": true, "send_message": true, "team_report": true,
+	"memory_write": true, "memory_forget": true, "delegate": true, "send_message": true,
 	"forward_messages": true, "swarm": true}
 
 // mcpTools lists the tools a caller sees: enabled built-ins, then external tools when allowed.
@@ -133,6 +134,7 @@ func (s *Server) builtinToolDefs(a *actor) []obj {
 				"notBefore":         obj{"description": s.ta(a, "最早开始时间：unix 毫秒/秒时间戳、HH:MM 或 RFC 3339 时间")},
 				"recurrence":        obj{"type": "string", "description": s.ta(a, "周期规则：daily HH:MM、weekdays HH:MM、every Nm/Nh/Nd 或 manual（设为空串取消周期）")},
 				"parentTaskId":      obj{"type": "string", "description": s.ta(a, "所属父任务 ID（用于同目标归组）")},
+				"workstreamId":      obj{"type": "string", "description": s.ta(a, "所属主线 ID（ws_...，跨工作区归拢）")},
 				"sourceGroupId":     obj{"type": "string", "description": s.ta(a, "来源消息所在群，跨群时使用本轮指令所在群")},
 				"sourceSeq":         obj{"type": "integer", "description": s.ta(a, "来源消息的序号")},
 				"goal":              obj{"type": "string", "maxLength": 300, "description": s.ta(a, "写清谁会得到什么结果，以及如何核实。与标题不同，不写内部代号。")},
@@ -160,6 +162,8 @@ func (s *Server) builtinToolDefs(a *actor) []obj {
 				"risk":              obj{"type": "string", "enum": []string{"low", "medium", "high"}, "description": s.ta(a, "改风险等级")},
 				"deliverySeq":       obj{"type": "integer", "minimum": 1, "description": s.ta(a, "自己在此群实际发出的交付消息序号")},
 				"deliverables":      obj{"type": "array", "maxItems": maxTaskDeliverables, "description": s.ta(a, "关联交付物列表（文档、报告、明细表或交互页面）：[{fileId, title?, kind?}]，kind 可选 interactive/report/data/chart/evidence"), "items": obj{"type": "object", "required": []string{"fileId"}, "additionalProperties": false, "properties": obj{"fileId": obj{"type": "string", "description": s.ta(a, "本群已上传的文件 ID")}, "title": obj{"type": "string", "maxLength": maxDeliverableTitleRunes, "description": s.ta(a, "面向人阅读的简短标题，如“交互式盈亏分析报告”")}, "kind": obj{"type": "string", "enum": []string{"interactive", "report", "data", "chart", "evidence", "other"}}}}},
+				"parentTaskId":      obj{"type": "string", "description": s.ta(a, "所属父任务 ID（用于同目标归组）")},
+				"workstreamId":      obj{"type": "string", "description": s.ta(a, "所属主线 ID（ws_...，跨工作区归拢）")},
 				"scopeVersion":      obj{"type": "integer", "description": s.ta(a, "操作依赖的任务范围版本，过期则拒绝")},
 				"freezeReason":      obj{"type": "string", "description": s.ta(a, "当前授权负责人可单独设置冻结原因，解除仅限 owner")},
 				"review":            obj{"type": "string", "enum": []string{"pass", "reject"}, "description": s.ta(a, "审核别人交付的任务：pass 通过（标 done），reject 打回（note 写没通过的条目）。同一任务第 3 次打回会自动停下，交给上级决定")},
@@ -250,6 +254,8 @@ func (s *Server) builtinToolDefs(a *actor) []obj {
 				"task":              obj{"type": "string", "minLength": 1, "maxLength": 8000, "description": s.ta(a, "第一句用日常用语写要交付什么和用途。后面再写验收标准、文件和背景，下属看不到原对话。")},
 				"sourceGroupId":     obj{"type": "string", "description": s.ta(a, "来源消息所在群，跨群时使用本轮指令所在群")},
 				"sourceSeq":         obj{"type": "integer", "description": s.ta(a, "这件事来自原来群里哪条消息的 #序号")},
+				"parentTaskId":      obj{"type": "string", "description": s.ta(a, "所属父任务 ID（用于同目标归组）")},
+				"workstreamId":      obj{"type": "string", "description": s.ta(a, "所属主线 ID（ws_...，跨工作区归拢）")},
 				"goal":              obj{"type": "string", "maxLength": 300, "description": s.ta(a, "写清谁会得到什么结果，以及如何核实。与标题不同，不写内部代号。")},
 				"summary":           obj{"type": "string", "maxLength": maxHumanSummary, "description": s.ta(a, "给人看的白话摘要（1–2 句，最多 300 字）：说明为什么做、现在做到哪、对结果有什么影响。禁写提交哈希、文件路径、内部编号，工程细节写到 note 或 progress。")},
 				"independentReview": obj{"type": "boolean", "description": s.ta(a, "重要产物要求实际作者以外的人验收")},
@@ -277,6 +283,18 @@ func (s *Server) builtinToolDefs(a *actor) []obj {
 				"required": []string{"fromGroupId", "groupId", "seqs"}, "additionalProperties": false},
 			"annotations": obj{"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false}},
 		s.swarmDefinition(a),
+		{"name": "workstream", "title": s.ta(a, "管理长期主线"),
+			"description": s.ta(a, "管理跨工作区长期主线：list 查看当前 owner 的所有主线（只读可用），create 新建主线并可同时归入 taskIds/swarmIds，attach 把已有任务或 Swarm（含子协作和关联任务）原地归入主线，update 更新标题、摘要或状态。"),
+			"inputSchema": obj{"type": "object", "properties": obj{
+				"action":       obj{"type": "string", "enum": []string{"list", "create", "attach", "update"}},
+				"workstreamId": obj{"type": "string", "description": s.ta(a, "主线 ID（ws_...）")},
+				"title":        obj{"type": "string", "maxLength": maxWorkstreamTitle},
+				"summary":      obj{"type": "string", "maxLength": maxWorkstreamSummary},
+				"status":       obj{"type": "string", "enum": []string{"active", "done", "archived"}},
+				"taskIds":      obj{"type": "array", "items": obj{"type": "string"}, "maxItems": maxWorkstreamBatch},
+				"swarmIds":     obj{"type": "array", "items": obj{"type": "string"}, "maxItems": maxWorkstreamBatch}},
+				"required": []string{"action"}, "additionalProperties": false},
+			"annotations": obj{"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false}},
 		{"name": "team_report", "title": s.ta(a, "团队报告"),
 			"description": s.ta(a, "汇总你和你下面所有 agent（你的手下、手下的手下）最近一段时间的运行次数、token 和任务（完成、在做、卡住、待办），写日报、复盘、定计划时用，不用去翻群聊。hours 默认 24。"),
 			"inputSchema": obj{"type": "object", "properties": obj{
@@ -546,6 +564,10 @@ type toolArgs struct {
 	NextAt         json.RawMessage    `json:"nextAt"`
 	Deliverables   []deliverableInput `json:"deliverables"`
 	ParentTaskID   string             `json:"parentTaskId"`
+	WorkstreamID   string             `json:"workstreamId"`
+	Action         string             `json:"action"`
+	TaskIDs        []string           `json:"taskIds"`
+	SwarmIDs       []string           `json:"swarmIds"`
 	ApprovalKind   string             `json:"approvalKind"`
 	Progress       *string            `json:"progress"` // task_update (v1.3.0)
 	Summary        *string            `json:"summary"`  // task_add / task_update (v1.21.0)
@@ -582,6 +604,8 @@ func (s *Server) runTool(ctx context.Context, a *actor, name string, args toolAr
 		return s.toolSendMessage(a, args)
 	case "forward_messages":
 		return s.toolForward(a, args)
+	case "workstream":
+		return s.toolWorkstream(a, args)
 	case "team_report":
 		return s.toolTeamReport(a, args)
 	case "view_attachment":

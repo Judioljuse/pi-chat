@@ -140,6 +140,7 @@ type taskRow struct {
 	LastCycleDoneAt                                                                            int64
 	AuthorizedBy                                                                               string
 	ParentTaskID                                                                               string
+	WorkstreamID                                                                               string
 	LastActiveAt                                                                               int64
 	BlockerKind                                                                                string
 	CancelReason                                                                               string
@@ -167,7 +168,7 @@ const taskSelect = `SELECT t.id,t.group_id,g.kind,g.name,t.title,t.note,t.status
  coalesce((SELECT CASE WHEN d.task_approval='approved' AND d.status='answered' AND d.ask_to=d.answered_by AND coalesce(d.approval_kind,'closeout') IN ('','closeout') THEN d.id ELSE '' END
  FROM decisions d WHERE d.task_id=t.id AND d.task_approval IS NOT NULL AND coalesce(d.approval_kind,'closeout') IN ('','closeout') ORDER BY d.seq DESC LIMIT 1),''),t.depends_on,t.review_of,t.rework_of,
  coalesce(sl.run_id,''),coalesce(sl.step,''),coalesce(sl.archived,0),EXISTS(SELECT 1 FROM task_origins o WHERE o.task_id=t.id),
- t.not_before,t.recurrence,t.cycle_count,t.last_cycle_done_at,t.authorized_by,coalesce(t.parent_task_id,''),t.last_active_at,t.blocker_kind,t.cancel_reason,t.superseded_by,
+ t.not_before,t.recurrence,t.cycle_count,t.last_cycle_done_at,t.authorized_by,coalesce(t.parent_task_id,''),coalesce(t.workstream_id,''),t.last_active_at,t.blocker_kind,t.cancel_reason,t.superseded_by,
  t.dispatch_state,t.dispatch_lease_run,t.dispatch_lease_until,t.dispatch_attempts,t.dispatch_total_count,t.dispatch_digest,t.next_dispatch_at,t.last_dispatched_at,
  EXISTS(SELECT 1 FROM jobs j WHERE (j.task_id=t.id OR j.swarm_task=t.id) AND j.status='running')
  FROM live_tasks t JOIN groups g ON g.id=t.group_id
@@ -192,7 +193,7 @@ func scanTasks(rows *sql.Rows, err error) ([]taskRow, error) {
 		if err := rows.Scan(&t.ID, &t.GroupID, &t.GroupKind, &t.GroupName, &t.Title, &t.Note, &t.Status,
 			&t.AssigneeID, &t.AssigneeName, &t.AssigneeKind, &t.SourceSeq,
 			&t.CreatedBy, &t.CreatedByName, &t.UpdatedBy, &t.UpdatedByName, &t.CreatedAt, &t.UpdatedAt, &t.DoneAt, &t.Risk, &t.Rounds, &t.Progress, &t.ProgressAt, &t.HumanSummary, &t.BlockedAt, &t.BlockedBy, &t.BlockCount, &t.NextCheckAt, &t.Goal, &t.DeliverySeq, &t.DeliveredBy, &t.DeliveredName, &t.IndependentReview, &t.ReviewerID, &t.ReviewedBy, &t.LeadID, &t.FreezeReason, &t.ScopeVersion, &t.RejectedSeq, &t.DecisionState, &t.ApprovalID, &deps, &t.ReviewOf, &t.ReworkOf, &t.SwarmID, &t.SwarmStep, &t.SwarmArchived, &t.HasOrigin,
-			&t.NotBefore, &t.Recurrence, &t.CycleCount, &t.LastCycleDoneAt, &t.AuthorizedBy, &t.ParentTaskID, &t.LastActiveAt, &t.BlockerKind, &t.CancelReason, &t.SupersededBy,
+			&t.NotBefore, &t.Recurrence, &t.CycleCount, &t.LastCycleDoneAt, &t.AuthorizedBy, &t.ParentTaskID, &t.WorkstreamID, &t.LastActiveAt, &t.BlockerKind, &t.CancelReason, &t.SupersededBy,
 			&t.DispatchState, &t.DispatchLeaseRun, &t.DispatchLeaseUntil, &t.DispatchAttempts, &t.DispatchTotalCount, &t.DispatchDigest, &t.NextDispatchAt, &t.LastDispatchedAt, &t.HasRunningJob); err != nil {
 			return nil, err
 		}
@@ -233,7 +234,7 @@ func (t *taskRow) json() obj {
 		"assignee": assignee, "sourceSeq": src, "createdBy": obj{"id": t.CreatedBy, "name": t.CreatedByName},
 		"updatedBy": obj{"id": t.UpdatedBy, "name": t.UpdatedByName}, "createdAt": t.CreatedAt, "updatedAt": t.UpdatedAt, "doneAt": done,
 		"risk": t.Risk, "reviewRounds": t.Rounds, "progress": t.Progress, "progressAt": t.ProgressAt, "summary": t.HumanSummary, "blockedAt": t.BlockedAt, "blockedBy": t.BlockedBy, "blockCount": t.BlockCount, "nextCheckAt": t.NextCheckAt,
-		"notBefore": t.NotBefore, "recurrence": t.Recurrence, "cycleCount": t.CycleCount, "lastCycleDoneAt": t.LastCycleDoneAt, "authorizedBy": t.AuthorizedBy, "parentTaskId": t.ParentTaskID, "lastActiveAt": t.LastActiveAt,
+		"notBefore": t.NotBefore, "recurrence": t.Recurrence, "cycleCount": t.CycleCount, "lastCycleDoneAt": t.LastCycleDoneAt, "authorizedBy": t.AuthorizedBy, "parentTaskId": t.ParentTaskID, "workstreamId": t.WorkstreamID, "lastActiveAt": t.LastActiveAt,
 		"blockerKind": t.BlockerKind, "cancelReason": t.CancelReason, "supersededBy": t.SupersededBy,
 		"dispatchState": t.DispatchState, "dispatchAttempts": t.DispatchAttempts, "dispatchTotalCount": t.DispatchTotalCount, "nextDispatchAt": t.NextDispatchAt, "lastDispatchedAt": t.LastDispatchedAt, "hasRunningJob": t.HasRunningJob}
 	if hint := t.historyHint(); hint != "" {
@@ -360,6 +361,7 @@ type newTask struct {
 	NotBefore                      int64  // v1.22: unix ms earliest start time
 	Recurrence                     string // v1.22.1: recurring rule (daily HH:MM | weekdays HH:MM | every Nm/Nh/Nd | manual)
 	ParentTaskID                   string // v1.22: cross-workspace parent task
+	WorkstreamID                   string // v1.25: first-class workstream id
 }
 
 // cleanProgress: one line, at most maxTaskProgress characters.
@@ -523,9 +525,18 @@ func (s *Server) createTaskTx(tx *sql.Tx, after *[]func(), a *actor, gid string,
 	if a.isHuman() || !taskReadOnly(a) {
 		authorizedBy = a.ID
 	}
+	wsID := strings.TrimSpace(in.WorkstreamID)
+	if wsID == "" && parentID != "" {
+		tx.QueryRow(`SELECT coalesce(workstream_id,'') FROM live_tasks WHERE id=?`, parentID).Scan(&wsID)
+	}
+	if wsID != "" {
+		if err := s.checkWorkstreamOwner(tx, s.ownerOfActor(tx, a), wsID); err != nil {
+			return nil, err
+		}
+	}
 	id := store.NewID("t_")
-	if _, err := tx.Exec(`INSERT INTO tasks(id,group_id,title,note,status,assignee_id,source_seq,created_by,created_at,updated_by,updated_at,done_at,risk,goal,independent_review,reviewer_id,lead_id,depends_on,review_of,rework_of,blocked_by,block_count,human_summary,not_before,recurrence,authorized_by,parent_task_id,last_active_at,blocker_kind,dispatch_state)
-			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'active')`, id, gid, title, note, status, nullStr(assignee), src, a.ID, t, a.ID, t, done, in.Risk, goal, b2i(in.IndependentReview), nullStr(in.ReviewerID), nullStr(in.LeadID), mustJSON(in.DependsOn), in.ReviewOf, in.ReworkOf, cause, b2i(cause != ""), summary, in.NotBefore, recurrence, authorizedBy, nullStr(parentID), t, blockerKind); err != nil {
+	if _, err := tx.Exec(`INSERT INTO tasks(id,group_id,title,note,status,assignee_id,source_seq,created_by,created_at,updated_by,updated_at,done_at,risk,goal,independent_review,reviewer_id,lead_id,depends_on,review_of,rework_of,blocked_by,block_count,human_summary,not_before,recurrence,authorized_by,parent_task_id,workstream_id,last_active_at,blocker_kind,dispatch_state)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'active')`, id, gid, title, note, status, nullStr(assignee), src, a.ID, t, a.ID, t, done, in.Risk, goal, b2i(in.IndependentReview), nullStr(in.ReviewerID), nullStr(in.LeadID), mustJSON(in.DependsOn), in.ReviewOf, in.ReworkOf, cause, b2i(cause != ""), summary, in.NotBefore, recurrence, authorizedBy, nullStr(parentID), wsID, t, blockerKind); err != nil {
 		return nil, err
 	}
 	if err := s.bindTaskOrigin(tx, a, id, in.origin); err != nil {
@@ -581,6 +592,8 @@ type taskPatch struct {
 	Recurrence   *string
 	CycleDone    bool
 	NextAt       *int64
+	ParentTaskID *string
+	WorkstreamID *string
 	Deliverables []deliverableInput
 }
 
@@ -1053,6 +1066,31 @@ func (s *Server) updateTaskUsing(a *actor, id string, p taskPatch, transact func
 		}
 		// Compute whether a hard transition occurred (progress/note edits alone never reset breakers or last_active_at).
 		hardTransition := (p.Status != nil && *p.Status != t.Status) || p.SetAssignee || p.DeliverySeq != nil || p.Review != "" || p.ReviewerID != nil || p.LeadID != nil || p.FreezeReason != nil || cancelling || p.CycleDone
+		if p.WorkstreamID != nil {
+			wsVal := strings.TrimSpace(*p.WorkstreamID)
+			if err := s.checkWorkstreamOwner(tx, s.ownerOfActor(tx, a), wsVal); err != nil {
+				return err
+			}
+			sets, args = append(sets, "workstream_id=?"), append(args, wsVal)
+		}
+		if p.ParentTaskID != nil {
+			pid := strings.TrimSpace(*p.ParentTaskID)
+			if pid == id {
+				return badRequest("父任务不能指向自己")
+			}
+			if pid != "" {
+				var pGroup string
+				if err := tx.QueryRow(`SELECT group_id FROM live_tasks WHERE id=?`, pid).Scan(&pGroup); err != nil {
+					return badRequest("父任务不存在：%s", pid)
+				}
+				if _, err := s.role(tx, a, pGroup); err != nil {
+					return err
+				}
+				sets, args = append(sets, "parent_task_id=?"), append(args, pid)
+			} else {
+				sets = append(sets, "parent_task_id=NULL")
+			}
+		}
 		if len(sets) > 0 || p.BlockedBy != nil || p.CycleDone || len(p.Deliverables) > 0 {
 			if t.Risk == "high" && !cancelling && (p.Title != nil || p.Risk != nil || p.SetAssignee || (p.Status != nil && *p.Status == "done")) {
 				if err := s.watchApprovalChange(tx, after, t); err != nil {
@@ -1390,6 +1428,7 @@ func (s *Server) postTask(c *ctx) (any, error) {
 		NotBefore                json.RawMessage `json:"notBefore"`
 		Recurrence               string          `json:"recurrence"`
 		ParentTaskID             string          `json:"parentTaskId"`
+		WorkstreamID             string          `json:"workstreamId"`
 	}
 	if err := c.decode(&req); err != nil {
 		return nil, err
@@ -1401,7 +1440,7 @@ func (s *Server) postTask(c *ctx) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	t, err := s.createTask(c.a, c.r.PathValue("id"), newTask{taskDependencies: req.taskDependencies, Title: req.Title, Note: req.Note, Status: req.Status, BlockedBy: req.BlockedBy, BlockerKind: req.BlockerKind, Summary: req.Summary, Assignee: req.AssigneeID, SourceGroupID: req.SourceGroupID, SourceSeq: req.SourceSeq, Risk: req.Risk, Goal: req.Goal, ReviewerID: req.ReviewerID, IndependentReview: req.IndependentReview, LeadID: req.LeadID, NotBefore: nb, Recurrence: req.Recurrence, ParentTaskID: req.ParentTaskID})
+	t, err := s.createTask(c.a, c.r.PathValue("id"), newTask{taskDependencies: req.taskDependencies, Title: req.Title, Note: req.Note, Status: req.Status, BlockedBy: req.BlockedBy, BlockerKind: req.BlockerKind, Summary: req.Summary, Assignee: req.AssigneeID, SourceGroupID: req.SourceGroupID, SourceSeq: req.SourceSeq, Risk: req.Risk, Goal: req.Goal, ReviewerID: req.ReviewerID, IndependentReview: req.IndependentReview, LeadID: req.LeadID, NotBefore: nb, Recurrence: req.Recurrence, ParentTaskID: req.ParentTaskID, WorkstreamID: req.WorkstreamID})
 	if err != nil {
 		return nil, err
 	}
@@ -1475,6 +1514,12 @@ func (s *Server) patchTask(c *ctx) (any, error) {
 		p.NextAt = &na
 	}
 	if p.Recurrence, err = str("recurrence"); err != nil {
+		return nil, err
+	}
+	if p.WorkstreamID, err = str("workstreamId"); err != nil {
+		return nil, err
+	}
+	if p.ParentTaskID, err = str("parentTaskId"); err != nil {
 		return nil, err
 	}
 	if b, ok := raw["cycleDone"]; ok && string(b) != "null" {
@@ -1928,7 +1973,7 @@ func (s *Server) toolTaskAdd(a *actor, args toolArgs) obj {
 	if args.Recurrence != nil {
 		rec = strings.TrimSpace(*args.Recurrence)
 	}
-	t, err := s.createTask(a, gid, newTask{BlockedBy: cause, BlockerKind: blockerKind, Summary: summary, taskDependencies: args.taskDependencies, Title: *args.Title, Note: args.Note, Status: status, Assignee: assignee, SourceGroupID: args.SourceGroupID, SourceSeq: int64(args.SourceSeq), Risk: strings.TrimSpace(args.Risk), Goal: taskGoalArg(args), IndependentReview: boolOr(args.IndependentReview, false), ReviewerID: taskReviewerArg(args), NotBefore: nb, Recurrence: rec, ParentTaskID: strings.TrimSpace(args.ParentTaskID)})
+	t, err := s.createTask(a, gid, newTask{BlockedBy: cause, BlockerKind: blockerKind, Summary: summary, taskDependencies: args.taskDependencies, Title: *args.Title, Note: args.Note, Status: status, Assignee: assignee, SourceGroupID: args.SourceGroupID, SourceSeq: int64(args.SourceSeq), Risk: strings.TrimSpace(args.Risk), Goal: taskGoalArg(args), IndependentReview: boolOr(args.IndependentReview, false), ReviewerID: taskReviewerArg(args), NotBefore: nb, Recurrence: rec, ParentTaskID: strings.TrimSpace(args.ParentTaskID), WorkstreamID: strings.TrimSpace(args.WorkstreamID)})
 	if err != nil {
 		return toolErrFrom(s.actorLang(a), err)
 	}
@@ -1944,6 +1989,14 @@ func (s *Server) toolTaskUpdate(a *actor, args toolArgs) obj {
 		return toolErr(s.ta(a, "缺少 taskId"))
 	}
 	p := taskPatch{CheckMinutes: args.CheckMinutes, DependsOn: args.DependsOn, Title: args.Title, BlockedBy: args.BlockedBy, BlockerKind: args.BlockerKind, CancelReason: args.CancelReason, SupersededBy: args.SupersededBy, Goal: args.Goal, DeliverySeq: args.DeliverySeq, ReviewerID: args.ReviewerID, IndependentReview: args.IndependentReview, FreezeReason: args.FreezeReason, ScopeVersion: args.ScopeVersion, Recurrence: args.Recurrence, CycleDone: args.CycleDone, Deliverables: args.Deliverables}
+	if args.WorkstreamID != "" {
+		ws := strings.TrimSpace(args.WorkstreamID)
+		p.WorkstreamID = &ws
+	}
+	if args.ParentTaskID != "" {
+		pid := strings.TrimSpace(args.ParentTaskID)
+		p.ParentTaskID = &pid
+	}
 	if len(args.NotBefore) > 0 && string(args.NotBefore) != "null" {
 		nb, err := parseNotBeforeRaw(args.NotBefore, s.loc)
 		if err != nil {
@@ -1992,7 +2045,7 @@ func (s *Server) toolTaskUpdate(a *actor, args toolArgs) obj {
 		sm := cleanHumanSummary(*args.Summary)
 		p.Summary = &sm
 	}
-	if p.DependsOn == nil && p.Title == nil && p.Status == nil && p.Note == nil && !p.SetAssignee && p.Risk == nil && p.Review == "" && p.Progress == nil && p.Summary == nil && p.BlockedBy == nil && p.BlockerKind == nil && p.CancelReason == nil && p.SupersededBy == nil && p.NotBefore == nil && p.Recurrence == nil && !p.CycleDone && p.NextAt == nil && len(p.Deliverables) == 0 && !p.changesEvidence() {
+	if p.DependsOn == nil && p.Title == nil && p.Status == nil && p.Note == nil && !p.SetAssignee && p.Risk == nil && p.Review == "" && p.Progress == nil && p.Summary == nil && p.BlockedBy == nil && p.BlockerKind == nil && p.CancelReason == nil && p.SupersededBy == nil && p.NotBefore == nil && p.Recurrence == nil && !p.CycleDone && p.NextAt == nil && p.WorkstreamID == nil && p.ParentTaskID == nil && len(p.Deliverables) == 0 && !p.changesEvidence() {
 		return toolErr(s.ta(a, "没有要改的内容：给 dependsOn、title、status、note、assignee、risk、review、blockedBy、progress、summary、recurrence 或 cycleDone"))
 	}
 	// Run tokens only touch tasks of the run's group; updateTask checks that.

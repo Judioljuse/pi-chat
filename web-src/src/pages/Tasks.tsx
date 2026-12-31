@@ -172,6 +172,7 @@ export function Tasks() {
       {snapshot ? (
         <GoalBrowser
           goals={goals}
+          workstreams={snapshot?.workstreams ?? []}
           allTasks={tasks ?? []}
           onReload={reload}
           onJump={jumpTo}

@@ -20,8 +20,9 @@ type workPlan struct {
 	State     string            `json:"state"`
 	Created   int64             `json:"createdAt"`
 	Updated   int64             `json:"updatedAt"`
-	Goal      string            `json:"goal"`
-	Steps     []*swarmStep      `json:"steps"`
+	Goal         string            `json:"goal"`
+	WorkstreamID string            `json:"workstreamId,omitempty"`
+	Steps        []*swarmStep      `json:"steps"`
 	Parent    *swarmParent      `json:"parent,omitempty"`
 	Held      bool              `json:"heldByParent,omitempty"`
 	Names     map[string]string `json:"names"`
@@ -77,6 +78,10 @@ func (s *Server) getWorkOverview(c *ctx) (any, error) {
      JOIN members m ON m.group_id=r.group_id AND m.principal_id=?1
      JOIN json_each(r.plan,'$.steps') v
      WHERE json_extract(r.plan,'$.owner')=?1 AND json_extract(v.value,'$.child') IS NOT NULL
+   UNION SELECT ch.value FROM linked l JOIN swarm_runs r ON r.id=l.id
+     JOIN members m ON m.group_id=r.group_id AND m.principal_id=?1
+     JOIN json_each(r.plan,'$.steps') v, json_each(v.value,'$.children') ch
+     WHERE json_extract(r.plan,'$.owner')=?1 AND json_type(v.value,'$.children')='array'
   ) `
 		planFilter = " AND r.id IN linked"
 		taskFilter = ` AND t.id IN (SELECT id FROM bound UNION
@@ -162,11 +167,15 @@ func (s *Server) getWorkOverview(c *ctx) (any, error) {
 	if err := c.r.Context().Err(); err != nil {
 		return nil, err
 	}
+	workstreams, err := s.listWorkstreamsForOwner(tx, user)
+	if err != nil {
+		return nil, err
+	}
 	if err = s.finishWorkstreamRead(tx, user, gids); err != nil {
 		return nil, err
 	}
 	agents := map[string]obj{}
-	arows, aerr := tx.Query(`SELECT DISTINCT p.id, COALESCE(p.last_seen_at,0) FROM principals p
+	arows, aerr := s.db.R.Query(`SELECT DISTINCT p.id, COALESCE(p.last_seen_at,0) FROM principals p
 		JOIN members m ON m.principal_id=p.id
 		WHERE p.kind='agent' AND p.deleted_at IS NULL AND m.group_id IN (SELECT value FROM json_each(?))`, mustJSON(gids))
 	if aerr == nil {
@@ -179,7 +188,7 @@ func (s *Server) getWorkOverview(c *ctx) (any, error) {
 		}
 		arows.Close()
 	}
-	return etagJSON(c, obj{"tasks": tasks, "plans": plans, "dispatch": dispatch, "clipped": clipped, "agents": agents})
+	return etagJSON(c, obj{"tasks": tasks, "plans": plans, "workstreams": workstreams, "dispatch": dispatch, "clipped": clipped, "agents": agents})
 }
 
 func fillWorkPlans(tx *sql.Tx, plans map[string]*workPlan, ids []string, dispatch map[string]string, user string) error {
@@ -205,7 +214,7 @@ func fillWorkPlans(tx *sql.Tx, plans map[string]*workPlan, ids []string, dispatc
 			valid := false
 			if pp := plans[parent.ID]; pp != nil && pp.Group == parent.Group {
 				for _, v := range pp.Steps {
-					if v.Key == parent.Step && v.Task == parent.Task && v.Worker == p.Lead && v.Child == p.ID {
+					if v.Key == parent.Step && v.Task == parent.Task && v.Worker == p.Lead && (v.Child == p.ID || slices.Contains(v.Children, p.ID)) {
 						valid = true
 						break
 					}
@@ -225,6 +234,10 @@ func fillWorkPlans(tx *sql.Tx, plans map[string]*workPlan, ids []string, dispatc
 			if child := plans[v.Child]; child == nil || child.Parent == nil || child.Parent.ID != p.ID || child.Parent.Step != v.Key {
 				v.Child = ""
 			}
+			v.Children = slices.DeleteFunc(v.Children, func(cid string) bool {
+				child := plans[cid]
+				return child == nil || child.Parent == nil || child.Parent.ID != p.ID || child.Parent.Step != v.Key
+			})
 		}
 	}
 	rows, err := tx.Query(`SELECT r.id,m.principal_id,coalesce(nullif(m.nick,''),p.display_name) FROM json_each(?) x

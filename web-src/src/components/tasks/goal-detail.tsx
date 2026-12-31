@@ -42,8 +42,10 @@ import {
   type Phase,
   type WorkGoal,
   type WorkPart,
+  type Workstream,
 } from '@/lib/work-goals'
 import { reason } from '@/lib/swarm-reason'
+import { AttachWorkstreamButton } from './workstream-dialog'
 import {
   DeliverableInlineBar,
   DeliverablePreviewModal,
@@ -242,11 +244,13 @@ function Records({ goal }: { goal: WorkGoal }) {
 
 export function GoalDetail({
   goal: g,
+  workstreams = [],
   render,
   onReload = () => {},
   onJump = () => {},
 }: {
   goal: WorkGoal
+  workstreams?: Workstream[]
   render: TaskRenderer
   onReload?: () => void
   onJump?: (gid: string, seq: number) => void
@@ -343,6 +347,7 @@ export function GoalDetail({
             )}
           </div>
           <div className="flex items-center gap-2">
+            {!__PICHAT_DEMO__ && <AttachWorkstreamButton goal={g} workstreams={workstreams} onDone={onReload} />}
             {g.line && lineTask && <ClearLine line={g.line} groupId={lineTask.groupId} groupName={lineTask.groupName} />}
             <PhaseTag phase={g.phase} />
           </div>

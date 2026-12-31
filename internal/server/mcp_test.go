@@ -123,7 +123,7 @@ func TestMCPHandshake(t *testing.T) {
 			t.Fatalf("schema: %v", tl)
 		}
 	}
-	if strings.Join(names, ",") != "view_attachment,web_fetch,web_search,search_messages,task_list,task_add,task_update,wake_me,ask_decision,memory_write,memory_list,memory_forget,delegate,send_message,forward_messages,team_report" {
+	if strings.Join(names, ",") != "view_attachment,web_fetch,web_search,search_messages,task_list,task_add,task_update,wake_me,ask_decision,memory_write,memory_list,memory_forget,delegate,send_message,forward_messages,workstream,team_report" {
 		t.Fatalf("tools: %v", names)
 	}
 	_, out = mcpPost(t, e, cc.token, map[string]any{"jsonrpc": "2.0", "id": 4, "method": "ping"})

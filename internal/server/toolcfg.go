@@ -18,10 +18,11 @@ import (
 
 // builtinTools are the server's own MCP tools, in tools/list order (all read-only except
 // task_add / task_update, which only write pichat's own task records).
-var builtinTools = []string{"view_attachment", "web_fetch", "web_search", "search_messages", "task_list", "task_add", "task_update", "wake_me", "ask_decision", "memory_write", "memory_list", "memory_forget", "delegate", "send_message", "forward_messages", "swarm", "team_report"}
+var builtinTools = []string{"view_attachment", "web_fetch", "web_search", "search_messages", "task_list", "task_add", "task_update", "wake_me", "ask_decision", "memory_write", "memory_list", "memory_forget", "delegate", "send_message", "forward_messages", "swarm", "workstream", "team_report"}
 
 var builtinDesc = map[string]string{
 	"swarm":            i18n.K("按计划分批派工、交接输入、独立审核和查看协作进度"),
+	"workstream":       i18n.K("管理跨工作区长期主线，把多轮 Swarm 和任务归拢到同一条主线"),
 	"team_report":      i18n.K("汇总自己和下属 agent 一段时间内的运行、token 和任务（写日报用）"),
 	"view_attachment":  i18n.K("查看群消息里的附件（图片、文本文件等）"),
 	"web_fetch":        i18n.K("读取公开网页的正文"),

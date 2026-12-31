@@ -473,7 +473,7 @@ INSERT INTO decisions(id,group_id,seq,agent_id,ask_to,question,options,status,cr
 	if err := db.QueryRow("PRAGMA user_version").Scan(&uv); err != nil || uv != len(migrations) {
 		t.Errorf("user_version=%d want %d (err=%v)", uv, len(migrations), err)
 	}
-	for _, tbl := range []string{"task_deliverables", "task_cycles"} {
+	for _, tbl := range []string{"task_deliverables", "task_cycles", "workstreams"} {
 		var name string
 		if err := db.QueryRow("SELECT name FROM sqlite_master WHERE type='table' AND name=?", tbl).Scan(&name); err != nil || name != tbl {
 			t.Errorf("missing table %s (err=%v)", tbl, err)

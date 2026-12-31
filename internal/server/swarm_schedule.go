@@ -126,7 +126,7 @@ func (s *Server) swarmRelease(tx *sql.Tx, after *[]func(), r *swarmRun, v *swarm
 		origin = taskOrigin{r.Origin, r.Source}
 	}
 	task, err := s.createTaskTx(tx, after, lead, r.Group, newTask{origin: origin,
-		swarmID: r.ID, swarmStep: v.Key,
+		swarmID: r.ID, swarmStep: v.Key, WorkstreamID: r.WorkstreamID,
 		taskDependencies: taskDependencies{DependsOn: deps}, Title: v.Title, Note: v.Brief, Assignee: &v.Worker,
 		IndependentReview: v.Reviewer != "", ReviewerID: v.Reviewer, Goal: r.Goal, Risk: v.Risk,
 	})

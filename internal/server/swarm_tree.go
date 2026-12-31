@@ -2,6 +2,7 @@ package server
 
 import (
 	"database/sql"
+	"slices"
 
 	"pichat/internal/i18n"
 )
@@ -113,9 +114,15 @@ func (s *Server) branchTx(tx *sql.Tx, after *[]func(), a *actor, req swarmReques
 			return err
 		}
 		if v.Child != "" {
-			child, err = swarmLoad(tx, v.Child)
-			if err != nil || child.State != "cancelled" || child.Parent == nil || child.Parent.Version != v.Version {
+			prev, err := swarmLoad(tx, v.Child)
+			if err != nil {
 				return err
+			}
+			// Return the existing child only while it is still active/paused for the same version.
+			// Once completed or cancelled, allow starting a new iteration round on this step.
+			if prev.State != "cancelled" && prev.State != "completed" || prev.Parent == nil || prev.Parent.Version != v.Version {
+				child = prev
+				return nil
 			}
 		}
 		if req.Revision != parent.Revision || parent.depth() >= maxSwarmDepth {
@@ -148,6 +155,9 @@ func (s *Server) branchTx(tx *sql.Tx, after *[]func(), a *actor, req swarmReques
 			return err
 		}
 		req.Urgent = parent.Urgent
+		if req.WorkstreamID == "" {
+			req.WorkstreamID = parent.WorkstreamID
+		}
 		req.Lead = v.Worker
 		req.branch = &swarmParent{ID: parent.ID, Group: parent.Group, Step: v.Key, Task: v.Task, Version: v.Version, Depth: parent.depth() + 1}
 		child, err = s.swarmPlan(tx, a, req)
@@ -167,7 +177,13 @@ func (s *Server) branchTx(tx *sql.Tx, after *[]func(), a *actor, req swarmReques
 				return err
 			}
 		}
+		if v.Child != "" && !slices.Contains(v.Children, v.Child) {
+			v.Children = append(v.Children, v.Child)
+		}
 		v.Child = child.ID
+		if !slices.Contains(v.Children, child.ID) {
+			v.Children = append(v.Children, child.ID)
+		}
 		v.resetCheck()
 		if err = parent.closeChecks(tx, v); err != nil {
 			return err
@@ -359,6 +375,7 @@ func (s *Server) childSummaries(q querier, r *swarmRun, a *actor) ([]obj, error)
 		list = append(list, item)
 		if a.isAgent() && a.ID != v.Worker {
 			v.Child = ""
+			v.Children = nil
 		}
 	}
 	return list, nil

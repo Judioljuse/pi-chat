@@ -273,6 +273,36 @@ test('v1.23 splits closed goals at 3 days and exposes structure and task type cl
   assert.equal(goalStructure(byId('d_recent')), 'single')
 })
 
+test('v1.25 merges cross-group tasks and multi-round child Swarms under one workstreamId', () => {
+  const top = plan('sw_top', 'neon_ws', 'head', 'LightGBM 研究', [
+    step('main', '统筹多因子主线', 'lead', 'doing', 't_top', { child: 'sw_p2', children: ['sw_p1', 'sw_p2'] }),
+  ], { workstreamId: 'ws_lgbm' })
+  const p1 = plan('sw_p1', 'cmd_ws', 'lead', '阶段一', [
+    step('s1', '因子体检', 'sales', 'done', 't_1a'),
+  ], { parent: { id: 'sw_top', groupId: 'neon_ws', step: 'main', taskId: 't_top' }, workstreamId: 'ws_lgbm' })
+  const p2 = plan('sw_p2', 'cmd_ws', 'lead', '阶段二', [
+    step('s2', '受控实验', 'sales', 'doing', 't_2a'),
+  ], { parent: { id: 'sw_top', groupId: 'neon_ws', step: 'main', taskId: 't_top' }, workstreamId: 'ws_lgbm' })
+  const rows = tasks(
+    ['t_top', '统筹多因子主线', { groupId: 'neon_ws', swarmId: 'sw_top', workstreamId: 'ws_lgbm', status: 'doing' }],
+    ['t_1a', '因子体检', { groupId: 'cmd_ws', swarmId: 'sw_p1', status: 'done' }],
+    ['t_2a', '受控实验', { groupId: 'cmd_ws', swarmId: 'sw_p2', status: 'doing' }],
+    ['t_del', '直派独立复算', { groupId: 'cmd_ws', workstreamId: 'ws_lgbm', status: 'doing' }],
+  )
+  const gs = buildGoals(
+    { tasks: rows, plans: [top, p1, p2], dispatch: {}, workstreams: [{ id: 'ws_lgbm', ownerId: 'u', title: '多因子与 LightGBM 主线', summary: '', status: 'active', createdBy: 'u', createdAt: 1, updatedAt: 2 }] },
+    [],
+    1000,
+  )
+  assert.equal(gs.length, 1)
+  assert.equal(gs[0].id, 'ws_lgbm')
+  assert.equal(gs[0].title, '多因子与 LightGBM 主线')
+  assert.equal(gs[0].kind, 'line')
+  assert.equal(gs[0].tasks.length, 4)
+  assert.equal(gs[0].plans.length, 3)
+  assert.equal(goalStructure(gs[0]), 'line')
+})
+
 test('v1.22 uses lastActiveAt aging and protects running jobs and future notBefore', () => {
   const now = 20 * 86400000
   const old = 1 * 86400000

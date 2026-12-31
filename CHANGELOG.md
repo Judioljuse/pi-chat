@@ -2,6 +2,32 @@
 
 [English](CHANGELOG.en.md) · **简体中文**
 
+## v1.25.0
+
+**一等公民跨工作区「主线」、多轮 `swarm branch` 迭代、打通 `agy` 全量内置工具与记忆整理权限，以及放开同 owner 同级只读协作。** 现在可以将分散在不同工作区的多轮 Swarm 与直派任务原地归拢到同一条主线中统一查看；阶段一子 Swarm 完结后可直接在同一父步骤上开启阶段二/三子 Swarm；`agy` 代理的 `coord` 桥接不再硬编码 7 工具白名单，直接对齐服务端全部内置工具开关（含 `memory_list/write/forget`、`task_add`、`wake_me`、`view_attachment`、`search_messages`、`web_search`、`web_fetch`、`workstream`），并解除过时的 Swarm 临时执行与多群合并禁令。
+
+**升级建议** 先备份数据目录，再升级服务端与各机 Listener。首次启动以纯增量迁移将 SQLite 从结构 66 升至 67（新增 `workstreams` 表，为 `tasks` 与 `swarm_runs` 新增 `workstream_id` 列并刷新 `live_tasks` 视图），不重建旧表、不中断在途任务。
+
+### 主要改进
+
+- **一等公民「主线」（跨工作区、支持原地归拢）**：
+  - 新增 `workstreams` 表、`GET/POST /api/v1/workstreams`、`PATCH /api/v1/workstreams/{id}` 以及内置 `workstream` MCP 工具（`list` / `create` / `attach` / `update`；`list` 对只读回合开放）。
+  - 归入某个 Swarm 到主线时，服务端递归将全部子 Swarm 及其 `swarm_links` 关联任务同步归入同一 `workstream_id`，并严格校验跨 owner 隔离与群成员权限。
+  - 任务总览新增 **`新建主线`** 入口，详情页头部新增 **`归入主线` / `切换主线`** 按钮，可原地将已存在的 Swarm 和独立任务无痛合并到同一条主线流程图中。
+- **解除 `swarm branch` 单轮限制**：
+  - `swarmStep` 新增 `children[]` 历史列表（保留 `child` 指向最新一轮兼容旧端）。当上一轮子 Swarm 仍在运行/暂停时继续去重返回旧子计划防并发；当上一轮已 `completed` 或 `cancelled` 时允许在同一父步骤上直接 `branch` 开启下一轮子 Swarm，并在 `work-overview` 与前端总览中自动聚合所有轮次。
+- **修复 MCP Schema 漏字段**：
+  - 在 `delegate`、`task_add` 与 `task_update` 的 MCP `inputSchema` 中正式暴露 `parentTaskId` 与 `workstreamId`（`PATCH /tasks/{id}` 亦同步支持原地改挂 `workstreamId` / `parentTaskId`）。
+- **释放被过度拦截的只读工具**：
+  - 将纯只读的 `memory_list` 和 `team_report` 从 `taskWriteTool` 移除，连同 `workstream(list)` 一并在受限回合保持可见；所有写工具与外部副作用仍严格保持拦截。
+- **打通 `agy` 全量内置工具并清理 v1.6.0 过时禁令**：
+  - `listener/pichat-listen.mjs` 移除残缺的 7 工具 `coordTools` 白名单，改为工具名安全校验并完全以服务端 `/mcp` 及 `group.builtinTools` 为准，解决 `agy`（如 Neon）凌晨定时「整理记忆」报无 `memory_*` 权限的问题。
+  - 移除 `drainSwarm()` 中对 `NO_MCP_CLIS` 的一刀切跳过，允许 `agy` 领取 Swarm 临时并行 helper；当 `bridge` 可用且具备 `send_message` 时，解除 `agy` 多群并发排队合并限制。
+- **放开同 owner 同级只读协作**：
+  - `POST /run-tokens` 新增 `sameOwnerPeer` 标记：当触发消息来自同一 owner 名下、未停用且非受限的另一位 Agent 时，Codex（`read-only` 沙箱）与 `agy`（`coord` 携带服务端受限只读令牌）不再静默跳过或发固定拒答，可正常调用只读工具并回复讨论。非指挥人类或外部触发及本机 `--max-tier restricted` 上限仍严格维持拦截。
+
+[查看与 v1.24.0 的完整差异](https://github.com/Judioljuse/pi-chat/compare/v1.24.0...v1.25.0)
+
 ## v1.24.0
 
 **主管能根据普通消息选择分工，接手人能看见这次要做什么，长期记忆按项目和角色使用。** 沿用现有组织、任务卡、Swarm 和审批。没有新增需要每天查看的页面。比如让主管「核对库存和退货，明天给补货建议，只分析、不下单」，他可以交给一位下属，也可以安排两人分头核对，再交给第三人独审。下单仍须另有授权。

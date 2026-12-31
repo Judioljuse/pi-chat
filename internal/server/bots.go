@@ -367,7 +367,7 @@ func (s *Server) toolDelegate(a *actor, args toolArgs) obj {
 		if nerr != nil {
 			return nerr
 		}
-		t, err = s.createTaskTx(tx, after, a, ws, newTask{taskDependencies: args.taskDependencies, Title: title, Note: note, Summary: summary, Status: "todo", Assignee: &hid, SourceGroupID: ws, origin: origin, SourceSeq: seq, Risk: strings.TrimSpace(args.Risk), Goal: taskGoalArg(args), IndependentReview: boolOr(args.IndependentReview, false), ReviewerID: taskReviewerArg(args), NotBefore: nb, ParentTaskID: strings.TrimSpace(args.ParentTaskID)})
+		t, err = s.createTaskTx(tx, after, a, ws, newTask{taskDependencies: args.taskDependencies, Title: title, Note: note, Summary: summary, Status: "todo", Assignee: &hid, SourceGroupID: ws, origin: origin, SourceSeq: seq, Risk: strings.TrimSpace(args.Risk), Goal: taskGoalArg(args), IndependentReview: boolOr(args.IndependentReview, false), ReviewerID: taskReviewerArg(args), NotBefore: nb, ParentTaskID: strings.TrimSpace(args.ParentTaskID), WorkstreamID: strings.TrimSpace(args.WorkstreamID)})
 		if err != nil {
 			return err
 		}

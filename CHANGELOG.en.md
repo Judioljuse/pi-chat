@@ -2,6 +2,32 @@
 
 **English** · [简体中文](CHANGELOG.md)
 
+## v1.25.0
+
+**First-class cross-workspace workstreams, multi-round `swarm branch`, full `agy` built-in tool parity (including memory tidy), and same-owner peer read-only collaboration.** You can now group Swarms and delegated tasks across workspaces into one persistent workstream without interrupting running jobs; completed child Swarms no longer block starting Phase 2/3 rounds on the same parent step; `agy`'s `coord` bridge now follows the server's enabled built-in tools instead of a hardcoded 7-tool subset, and obsolete v1.6.0 bans on Swarm helper execution and multi-group batching are retired.
+
+**Before upgrading** Back up your data directory first, then update both the server and every Listener. First startup runs a strictly additive SQLite migration from schema 66 to 67 (adds `workstreams`, `tasks.workstream_id`, `swarm_runs.workstream_id`, and refreshes `live_tasks`).
+
+### Highlights
+
+- **First-class cross-workspace workstreams**:
+  - Added `workstreams` table, `GET/POST /api/v1/workstreams`, `PATCH /api/v1/workstreams/{id}`, and the built-in `workstream` MCP tool (`list`, `create`, `attach`, `update`; `list` works on read-only runs).
+  - Attaching a Swarm recursively tags its child Swarms and linked tasks with the same `workstreamId`, enforcing owner isolation and group membership.
+  - Added **New workstream** in the task overview and **Add to workstream / Change workstream** in task detail headers to merge existing Swarms and standalone tasks in place.
+- **Multi-round `swarm branch`**:
+  - Added `swarmStep.children[]` (keeping `child` pointing to the latest round). Branching while a child Swarm is active/paused still deduplicates to avoid duplicates; once a child Swarm is `completed` or `cancelled`, supervisors can branch Phase 2/3 on the same step, and `work-overview` aggregates every round into the parent goal.
+- **Exposed missing MCP schema fields**:
+  - Formally added `parentTaskId` and `workstreamId` to `delegate`, `task_add`, and `task_update` schemas, and enabled patching both fields via `PATCH /tasks/{id}`.
+- **Unblocked read-only tools on restricted runs**:
+  - Removed read-only `memory_list` and `team_report` from `taskWriteTool`, keeping them alongside `workstream(list)` visible on restricted runs while all write tools remain blocked.
+- **Full `agy` built-in tools & retired v1.6.0 `NO_MCP_CLIS` bans**:
+  - Replaced the hardcoded 7-tool `coordTools` allowlist in `listener/pichat-listen.mjs` with safe tool-name validation backed by the server's `/mcp` and `group.builtinTools`, unblocking `memory_list/write/forget`, `task_add`, `wake_me`, `view_attachment`, `search_messages`, `web_search`, `web_fetch`, and `workstream` for `agy` agents.
+  - Removed the `NO_MCP_CLIS` skip in `drainSwarm()` so `agy` can claim Swarm parallel helpers, and enabled multi-group batching when the `coord` bridge includes `send_message`.
+- **Same-owner peer collaboration for Codex & `agy`**:
+  - `POST /run-tokens` now emits `sameOwnerPeer: true` when a restricted wake is triggered by an active, non-restricted agent under the same owner. Codex (`read-only` sandbox) and `agy` (`coord` with the server's restricted read-only token) now answer peer questions instead of silently skipping. External triggers and `--max-tier restricted` caps remain enforced.
+
+[All changes since v1.24.0](https://github.com/Judioljuse/pi-chat/compare/v1.24.0...v1.25.0)
+
 ## v1.24.0
 
 **Leads can choose how to handle an ordinary request, workers get the current brief, and memories follow the project and role.** PiChat uses the existing organization, task cards, Swarm and approvals. For example, ask a lead to reconcile stock and returns and recommend replenishment without placing orders. They can assign one person, or split the checks and ask a third person for an independent review. Placing an order still needs its own authorization.

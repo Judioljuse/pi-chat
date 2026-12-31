@@ -26,9 +26,11 @@ import {
   type GoalStructure,
   type GoalType,
   type WorkGoal,
+  type Workstream,
 } from '@/lib/work-goals'
 import type { TaskRenderer } from './task-row'
 import { GoalDetail, PhaseTag, StructBadge, TypeBadge } from './goal-detail'
+import { CreateWorkstreamButton } from './workstream-dialog'
 
 type Chart = { orgs: { id: string; name: string }[]; chart: ChartAgent[] }
 const empty = {
@@ -81,6 +83,7 @@ function matches(g: WorkGoal, f: Filters, chart: Chart, task?: Task) {
 interface Props {
   selected?: string
   goals: WorkGoal[]
+  workstreams?: Workstream[]
   allTasks?: Task[]
   onReload?: () => void
   onJump?: (gid: string, seq: number) => void
@@ -90,7 +93,7 @@ interface Props {
   filters: Filters
   setFilters: (v: Filters) => void
 }
-export function GoalBrowser({ selected, goals, allTasks = [], onReload = () => {}, onJump = () => {}, list, onList, render, filters, setFilters }: Props) {
+export function GoalBrowser({ selected, goals, workstreams = [], allTasks = [], onReload = () => {}, onJump = () => {}, list, onList, render, filters, setFilters }: Props) {
   const { status, stale } = useDecisionStatus()
   const me = useStore((s) => s.me?.id)
   const groups = useStore((s) => s.groups)
@@ -348,15 +351,18 @@ export function GoalBrowser({ selected, goals, allTasks = [], onReload = () => {
                 { value: 'list', label: t('清单') },
               ]}
             />
-            {total > 0 && (
-              <span className="text-[12px] text-muted-foreground tabular-nums">
-                {showList
-                  ? tp('{n} 个任务', total)
-                  : !flags && !current.q && historical >= 10 && currentCount > 0
-                    ? tp('先看 {n} 项', currentCount)
-                    : tp('{n} 个目标', total)}
-              </span>
-            )}
+            <div className="flex items-center gap-2">
+              {!__PICHAT_DEMO__ && <CreateWorkstreamButton onDone={onReload} />}
+              {total > 0 && (
+                <span className="text-[12px] text-muted-foreground tabular-nums">
+                  {showList
+                    ? tp('{n} 个任务', total)
+                    : !flags && !current.q && historical >= 10 && currentCount > 0
+                      ? tp('先看 {n} 项', currentCount)
+                      : tp('{n} 个目标', total)}
+                </span>
+              )}
+            </div>
           </div>
           {controls}
           <div className="space-y-1.5">
@@ -584,7 +590,7 @@ export function GoalBrowser({ selected, goals, allTasks = [], onReload = () => {
             </a>
           )}
           {active ? (
-            <GoalDetail goal={active} render={render} onReload={onReload} onJump={onJump} />
+            <GoalDetail goal={active} workstreams={workstreams} render={render} onReload={onReload} onJump={onJump} />
           ) : selected ? (
             <Empty title={t('无法打开这个目标')}>
               <a className="text-brand" href="#/tasks">

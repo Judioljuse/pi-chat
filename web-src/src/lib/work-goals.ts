@@ -6,11 +6,22 @@ import type { SwarmRun, SwarmStep } from './swarm.ts'
 import { parsePrefix, parseProgress, taskBlocker } from './workstream.ts'
 import { reason as stepReason } from './swarm-reason.ts'
 
+export interface Workstream {
+  id: string
+  ownerId: string
+  title: string
+  summary: string
+  status: 'active' | 'done' | 'archived'
+  createdBy: string
+  createdAt: number
+  updatedAt: number
+}
 export type WorkPlan = Pick<
   SwarmRun,
   | 'id'
   | 'groupId'
   | 'goal'
+  | 'workstreamId'
   | 'lead'
   | 'state'
   | 'parent'
@@ -24,6 +35,7 @@ export type WorkPlan = Pick<
 export interface WorkSnapshot {
   plans: WorkPlan[]
   tasks: Task[]
+  workstreams?: Workstream[]
   dispatch: Record<string, string>
   clipped?: boolean
   agents?: Record<string, { online: boolean; lastSeenAt: number }>
@@ -42,8 +54,8 @@ export type GoalType = 'recurring' | 'swarm' | 'normal'
 
 export const RECENT_CLOSED_MS = 3 * 86_400_000
 
-export function goalStructure(g: Pick<WorkGoal, 'kind' | 'line'>): GoalStructure {
-  return g.kind === 'line' || !!g.line ? 'line' : 'single'
+export function goalStructure(g: Pick<WorkGoal, 'kind' | 'line' | 'workstreamId'>): GoalStructure {
+  return g.kind === 'line' || !!g.line || !!g.workstreamId ? 'line' : 'single'
 }
 
 export function goalType(g: Pick<WorkGoal, 'tasks' | 'plans'>): GoalType {
@@ -122,6 +134,7 @@ export type WorkPart = {
 export type WorkGoal = {
   id: string
   title: string
+  workstreamId?: string
   line?: string
   /** Optional personal label. Never used as an identifier or to clear tasks. */
   lineCaption?: string
@@ -415,6 +428,7 @@ export function readableProgress(raw: string): string {
 export function buildGoals(data: WorkSnapshot, decisions: Decision[] = [], now = Date.now(), forMessages = false): WorkGoal[] {
   const tasks = new Map(data.tasks.map((x) => [x.id, x]))
   const plans = new Map(data.plans.map((x) => [x.id, x]))
+  const wsMap = new Map((data.workstreams ?? []).map((w) => [w.id, w]))
   const parents = new Map<string, string>()
   function find(key: string) {
     let root = key
@@ -447,28 +461,34 @@ export function buildGoals(data: WorkSnapshot, decisions: Decision[] = [], now =
       // Only explicit plan links carry progress across commands in chat.
       if (!forMessages) link(x.id, JSON.stringify([x.groupId, line]))
     }
+    if (x.workstreamId) link(x.id, 'ws:' + x.workstreamId)
     if (x.swarmId && plans.get(x.swarmId)?.groupId === x.groupId) link(x.id, x.swarmId)
     if (x.parentTaskId && tasks.has(x.parentTaskId)) link(x.id, x.parentTaskId)
     if (x.reviewOf && tasks.has(x.reviewOf)) link(x.id, x.reviewOf)
     if (x.reworkOf && tasks.has(x.reworkOf)) link(x.id, x.reworkOf)
   }
   const childIDs = new Set<string>()
-  for (const p of plans.values())
+  for (const p of plans.values()) {
+    if (p.workstreamId) link(p.id, 'ws:' + p.workstreamId)
     for (const step of p.steps) {
       const task = tasks.get(step.taskId || '')
       if (task?.groupId === p.groupId && (!task.swarmId || task.swarmId === p.id)) link(task.id, p.id)
-      const child = plans.get(step.child || '')
-      if (
-        child?.parent?.id === p.id &&
-        child.parent.groupId === p.groupId &&
-        child.parent.step === step.key &&
-        child.parent.taskId === step.taskId &&
-        child.lead === step.worker
-      ) {
-        link(child.id, p.id)
-        childIDs.add(child.id)
+      const cids = [...new Set([...(step.children ?? []), ...(step.child ? [step.child] : [])])]
+      for (const cid of cids) {
+        const child = plans.get(cid)
+        if (
+          child?.parent?.id === p.id &&
+          child.parent.groupId === p.groupId &&
+          child.parent.step === step.key &&
+          child.parent.taskId === step.taskId &&
+          child.lead === step.worker
+        ) {
+          link(child.id, p.id)
+          childIDs.add(child.id)
+        }
       }
     }
+  }
   const groups = new Map<string, WorkGoal>()
   function group(id: string) {
     const key = find(id)
@@ -581,11 +601,16 @@ export function buildGoals(data: WorkSnapshot, decisions: Decision[] = [], now =
     g.roots.sort((a, b) => Number(b.state === 'running') - Number(a.state === 'running') || a.id.localeCompare(b.id))
     const primary = g.roots[0]
     g.line = byAge.map((x) => lines.get(x.id)).find(Boolean)
-    g.id = g.line && first ? first.id : primary?.id || first?.id || g.id
-    g.kind = g.line ? 'line' : primary ? 'team' : 'task'
+    const wsId =
+      g.tasks.find((x) => !!x.workstreamId)?.workstreamId || g.plans.find((p) => !!p.workstreamId)?.workstreamId || ''
+    const wsObj = wsId ? wsMap.get(wsId) : undefined
+    if (wsId) g.workstreamId = wsId
+    g.id = wsId || (g.line && first ? first.id : primary?.id || first?.id || g.id)
+    g.kind = wsId || g.line ? 'line' : primary ? 'team' : 'task'
     const lineTitle = g.line && byAge.find((x) => lines.get(x.id) === g.line && x.reading?.line)?.reading?.line
-    g.lineCaption = g.line && (lineTitle || (g.tasks.length === 1 && first?.reading?.topic) || g.line)
+    g.lineCaption = wsObj?.title || (g.line && (lineTitle || (g.tasks.length === 1 && first?.reading?.topic) || g.line))
     g.title =
+      wsObj?.title ||
       (forMessages && !primary && first ? first.reading?.title || workTitle(first.title) : undefined) ||
       lineTitle ||
       g.line ||

@@ -1496,4 +1496,25 @@ CREATE VIEW live_memory_proofs AS
   AND (t.source_seq IS NULL OR EXISTS(SELECT 1 FROM messages src WHERE src.group_id=t.group_id
      AND src.seq=t.source_seq AND src.recalled_at IS NULL))
   AND NOT EXISTS(SELECT 1 FROM swarm_links l WHERE l.task_id=t.id AND l.archived=1);
+`,
+	// 67: First-class workstreams for cross-workspace multi-round tracking (v1.25.0). Strictly additive.
+	`
+CREATE TABLE workstreams (
+  id TEXT PRIMARY KEY,
+  owner_id TEXT NOT NULL,
+  title TEXT NOT NULL,
+  summary TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','done','archived')),
+  created_by TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+) STRICT;
+CREATE INDEX ix_workstreams_owner ON workstreams(owner_id, updated_at DESC);
+ALTER TABLE tasks ADD COLUMN workstream_id TEXT NOT NULL DEFAULT '';
+CREATE INDEX ix_tasks_workstream ON tasks(workstream_id) WHERE workstream_id<>'';
+ALTER TABLE swarm_runs ADD COLUMN workstream_id TEXT NOT NULL DEFAULT '';
+CREATE INDEX ix_swarm_runs_workstream ON swarm_runs(workstream_id) WHERE workstream_id<>'';
+DROP VIEW IF EXISTS live_tasks;
+CREATE VIEW live_tasks AS SELECT * FROM tasks t
+ WHERE NOT EXISTS(SELECT 1 FROM task_trash b WHERE b.task_id=t.id);
 `}

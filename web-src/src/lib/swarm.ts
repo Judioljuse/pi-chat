@@ -21,6 +21,7 @@ export interface SwarmStep extends SwarmSpec {
   imported?: boolean
   state: StepState
   child?: string
+  children?: string[]
   taskId?: string
   reason?: string
   progress?: string
@@ -75,6 +76,7 @@ export interface SwarmHelper {
 }
 export interface SwarmRun extends SwarmSummary {
   urgent?: boolean
+  workstreamId?: string
   parent?: { id: string; step: string; depth: number; groupId: string; taskId: string }
   heldByParent?: boolean
   narrator?: string

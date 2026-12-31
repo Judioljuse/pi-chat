@@ -96,6 +96,7 @@ export interface Task {
   lastCycleDoneAt?: number
   authorizedBy?: string
   parentTaskId?: string
+  workstreamId?: string
   lastActiveAt?: number
   blockerKind?: '' | 'decision' | 'upstream' | 'retry'
   cancelReason?: string
@@ -234,6 +235,7 @@ export function normalizeTask(raw: unknown): Task | null {
     ...(num(r.lastCycleDoneAt) > 0 ? { lastCycleDoneAt: num(r.lastCycleDoneAt) } : {}),
     ...(str(r.authorizedBy) ? { authorizedBy: str(r.authorizedBy) } : {}),
     ...(str(r.parentTaskId) ? { parentTaskId: str(r.parentTaskId) } : {}),
+    ...(str(r.workstreamId) ? { workstreamId: str(r.workstreamId) } : {}),
     ...(num(r.lastActiveAt) > 0 ? { lastActiveAt: num(r.lastActiveAt) } : {}),
     ...(r.blockerKind === 'decision' || r.blockerKind === 'upstream' || r.blockerKind === 'retry'
       ? { blockerKind: r.blockerKind }

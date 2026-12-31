@@ -144,6 +144,9 @@ func (s *Server) routes() {
 	// The workstreams view: a person's session only (no agent or run tokens).
 	h("GET "+p+"/workstream", human, s.getWorkstream)
 	h("GET "+p+"/work-overview", human, s.getWorkOverview)
+	h("GET "+p+"/workstreams", human|agentTok|runCmd, s.listWorkstreams)
+	h("POST "+p+"/workstreams", human|agentTok|runCmd, s.createWorkstream)
+	h("PATCH "+p+"/workstreams/{id}", human|agentTok|runCmd, s.patchWorkstream)
 	h("POST "+p+"/task-history/clear", human, s.clearTaskHistory)
 	h("GET "+p+"/task-history/trash", human, s.taskTrash)
 	h("POST "+p+"/task-history/restore", human, s.restoreTaskHistory)

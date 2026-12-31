@@ -72,8 +72,8 @@ test('a proposal cannot choose an action or a different source and raw directive
   assert.doesNotMatch(confirmed, /PICHAT_PLAN_|a_q/);
 });
 
-test('coord refuses arbitrary tools and rejects absent run credentials before fetching', async () => {
-  for (const tool of ['web_fetch', 'memory_write', 'api', 'shell', 'task_add', 'admin'])
+test('coord validates tool names and rejects absent run credentials before fetching', async () => {
+  for (const tool of ['BAD-TOOL', '../evil', '1bad', ''])
     await assert.rejects(coordTool('ignored', 'ignored', tool, {}), /Invalid coordination request/);
   await assert.rejects(coordTool('ignored', '', 'swarm', {}), /Invalid coordination request/);
 });

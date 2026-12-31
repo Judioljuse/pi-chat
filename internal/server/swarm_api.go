@@ -361,9 +361,10 @@ func (s *Server) swarmDefinition(a *actor) obj {
 				"start", "spawn", "release", "model", "models", "summary", "channel", "status",
 				"branch", "post", "pause", "resume", "skip", "retry", "reassign", "cancel", "limits",
 			}},
-			"accept":    obj{"type": "boolean", "description": s.ta(a, "仅 branch 可用。获派的主管核实输入后设为 true，在同一事务中接单并派给直属下属。")},
-			"goal":      obj{"type": "string", "description": s.ta(a, "让读者一眼看懂团队这次要解决什么问题，避免内部编号和缩写。")},
-			"sourceSeq": number, "fork": str, "urgent": obj{"type": "boolean"},
+			"accept":       obj{"type": "boolean", "description": s.ta(a, "仅 branch 可用。获派的主管核实输入后设为 true，在同一事务中接单并派给直属下属。")},
+			"goal":         obj{"type": "string", "description": s.ta(a, "让读者一眼看懂团队这次要解决什么问题，避免内部编号和缩写。")},
+			"workstreamId": obj{"type": "string", "description": s.ta(a, "可选：关联到已有主线 ID（ws_...），自动归拢该协作及其子协作和任务。")},
+			"sourceSeq":    number, "fork": str, "urgent": obj{"type": "boolean"},
 			"workspace": obj{"type": "string", "enum": []string{"empty", "worktree", "clone"}},
 			"helper":    str,
 			"pieces": obj{"type": "array", "minItems": 1, "maxItems": 8, "items": obj{

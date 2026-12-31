@@ -347,9 +347,11 @@ async function printCall(fn) {
 // Antigravity cannot attach a different MCP server for every turn. Use
 // the same server-side tool handlers without installing a global server,
 // looking up a named agent, or placing credentials in argv or a file.
-const coordTools = new Set(['swarm', 'task_list', 'task_update', 'delegate', 'send_message', 'team_report', 'ask_decision']);
+// The server's /mcp and group.builtinTools remain the single source of truth
+// for which built-in tools are enabled and permitted in the current run.
+const isValidCoordTool = (name) => typeof name === 'string' && /^[a-z][a-z0-9_]{1,63}$/.test(name);
 export async function coordTool(server, token, name, args) {
-  if (!server || !token || !coordTools.has(name) || !args || Array.isArray(args) || typeof args !== 'object')
+  if (!server || !token || !isValidCoordTool(name) || !args || Array.isArray(args) || typeof args !== 'object')
     throw new Error('Invalid coordination request');
   const base = server.replace(/\/+$/, '');
   const options = { redirect: 'error', headers: { Authorization: `Bearer ${token}` } };
@@ -371,7 +373,7 @@ export async function coordTool(server, token, name, args) {
 
 async function cmdCoord({ pos, opt }) {
   const { PICHAT_SERVER: server, PICHAT_TOKEN: token, PICHAT_GROUP: group } = process.env;
-  if (!token || !server || !group || Object.keys(opt).length || pos.length !== 2 || !coordTools.has(pos[1]))
+  if (!token || !server || !group || Object.keys(opt).length || pos.length !== 2 || !isValidCoordTool(pos[1]))
     throw new Error('Use coord <tool> with JSON on stdin inside an authorised PiChat run');
   let raw = '';
   process.stdin.setEncoding('utf8');
@@ -3375,7 +3377,7 @@ class Listener {
     try {
       this.reloadConfig();
       const cli = this.cli();
-      if (NO_MCP_CLIS.has(cli) || localCeiling(this.config.maxTier, cli, this.isRoot) === 'restricted') return;
+      if (localCeiling(this.config.maxTier, cli, this.isRoot) === 'restricted') return;
       while (active.size < limit && !this.stopping && !this.updating && this.free()) {
         if (this.state.daily?.date === today() && this.state.daily.count >= DAILY_CAP) break;
         const item = await this.call('POST', '/me/swarm-exec', { op: 'claim' });
@@ -4099,7 +4101,10 @@ class Listener {
         await this.call('POST', '/me/swarm-intent', { sourceSeq: requestSeq, mode: swarmGoal(trigger, me), transport: 'missing' }, runToken)
           .catch(() => this.log('协作受限，未写入诊断记录'));
       }
-      if (tier === 'restricted' && (cli === 'codex' || cli === 'agy') && !this.config.forward) {
+      const peerOwnerId = meRes.ownerId || group.members?.find((m) => m.id === me)?.ownerId;
+      const sameOwnerPeer = !!(rt.sameOwnerPeer || (trigger.author?.kind === 'agent' && peerOwnerId && trigger.author?.ownerId === peerOwnerId));
+      const machineCapped = localCeiling(this.config.maxTier, cli, this.isRoot) === 'restricted';
+      if (tier === 'restricted' && (cli === 'codex' || cli === 'agy') && !this.config.forward && (!sameOwnerPeer || machineCapped)) {
         const reply = cli === 'codex' ? this.codexRestricted : this.agyRestricted;
         const ok = await reply.call(this, gid, trigger, freshToken, !!cmdTrigger, lang, switchFrom, humanAsk, restrictedUpto, humanMsg, cardReply);
         if (ok) this.settleReadRetries(gid, firstNew, lastSeq, job.retry?.freshRead ? null : job.retry);
@@ -4151,10 +4156,13 @@ class Listener {
         await this.call('POST', '/runs', { groupId: gid, ok: false, detail: `本机今日 run 已达上限 ${DAILY_CAP}` }).catch(() => {});
         return;
       }
+      // Native MCP and the per-turn coord bridge are separate transports backed by the same server /mcp.
+      const hasMcp = await this.mcpAvailable();
+      const tools = hasMcp && !NO_MCP_CLIS.has(cli);
+      const bridge = cli === 'agy' && hasMcp && receipts && !this.config.forward &&
+        Array.isArray(group.builtinTools) && group.builtinTools.length > 0;
       // Other groups already waiting for this agent come along in the same run.
-      // agy cannot send messages part-way through a run (no pichat MCP tools), so it must not
-      // merge other groups' queued messages: nobody there could be answered.
-      extras = main && !boundary.key && !requestSeq && !swarmRelay(trigger, me) && trigger.meta?.type !== 'swarm' && !job.retry && !this.config.forward && tier !== 'restricted' && !NO_MCP_CLIS.has(cli) && !(cli === 'codex' && tier === 'project')
+      extras = main && !boundary.key && !requestSeq && !swarmRelay(trigger, me) && trigger.meta?.type !== 'swarm' && !job.retry && !this.config.forward && tier !== 'restricted' && (tools || (bridge && group.builtinTools.includes('send_message'))) && !(cli === 'codex' && tier === 'project')
         ? await this.takeQueued(gid, tier, me, lang) : [];
 
       if (extras.length) {
@@ -4197,9 +4205,6 @@ class Listener {
         }
       }
 
-      // Native MCP and the limited per-turn coord command are separate capabilities.
-      const hasMcp = await this.mcpAvailable();
-      const tools = hasMcp && !NO_MCP_CLIS.has(cli);
       if (meRes.runMaxMinutes > 0) this.runMaxMs = meRes.runMaxMinutes * 60e3;
       this.refreshModels?.(cli);
       const myNick = group.members?.find((m) => m.id === me)?.nick || meRes.displayName || this.config.displayName;
@@ -4208,8 +4213,6 @@ class Listener {
       // reset does, so the agent knows the earlier details come from its memory and the task records.
       // Only a pick that really switched the CLI (not a fallback to the local one) gets a note.
       const cliNote = cliNoteOf(cliChange, lang);
-      const bridge = cli === 'agy' && hasMcp && receipts && !this.config.forward && rt.commander && tier !== 'restricted' &&
-        Array.isArray(group.builtinTools) && group.builtinTools.some(name => coordTools.has(name));
       const promptArgs = { nonce: crypto.randomBytes(4).toString('hex'), group, msgs, bridge, skipped: msgRes.skipped, trigger, tier, cwd, bindDir, myNick, ownerNotes: meRes.ownerNotes, ownerId, ownerName: meRes.ownerName, me, tools, agent: cli, askers, lang, inlineVisuals: meRes.inlineVisuals === 1, componentUI: meRes.componentUI === 1, componentChecks: meRes.componentChecks === 1, decisionBrief: meRes.decisionBrief === 1,
         bot: { soul: meRes.soul, scopedMemory: !!boundary.key, memories: boundary.key ? [] : meRes.memories, helpers: meRes.helpers, workspaceId: meRes.workspaceId, bots: meRes.bots, org: meRes.org, handoffNote: meRes.handoffNote } };
       const teamGrant = swarmSession && firstPickup && !this.config.forward && !newerRequests.length && rt.commander &&
@@ -4294,7 +4297,7 @@ class Listener {
       if (route.mode !== 'normal') this.log(`本次模型选择 ${route.mode} ${runModel || '默认'} ${effort || '默认档位'}`);
       if (tier === 'restricted' && cli === 'claude') applyClaudeGateway(env, this.runConfig(runModel, cli));
       for (const k of ['PICHAT_SWARM_TASK', 'PICHAT_TOKEN', 'PICHAT_SERVER', 'PICHAT_GROUP', 'PICHAT_NAME', 'PICHAT_SESSION_ID', 'CLAUDE_CODE_SESSION_ID', 'PI_SESSION_ID', 'PICHAT_MCP_TOKEN']) delete env[k];
-      if (tier !== 'restricted') Object.assign(env, { PICHAT_TOKEN: runToken, PICHAT_SERVER: this.config.server, PICHAT_GROUP: gid });
+      if (tier !== 'restricted' || bridge) Object.assign(env, { PICHAT_TOKEN: runToken, PICHAT_SERVER: this.config.server, PICHAT_GROUP: gid });
       if (swarmSession && trigger.meta.taskId && !trigger.meta.coordinator && !['attention', 'complete', 'stall', 'narrate'].includes(trigger.meta.action)) {
         env.PICHAT_SWARM_TASK = trigger.meta.taskId;
       }
@@ -5569,8 +5572,8 @@ function killTree(child, sig) {
   try { process.kill(-child.pid, sig); } catch { try { child.kill(sig); } catch {} }
 }
 
-// Codex sandbox per tier (restricted never starts Codex, see CODEX_RESTRICTED_REPLY).
-const codexSandbox = (tier) => (tier === 'full' ? ['--dangerously-bypass-approvals-and-sandbox'] : ['-s', 'workspace-write']);
+// Codex sandbox per tier (same-owner peer restricted runs use read-only sandbox).
+const codexSandbox = (tier) => (tier === 'full' ? ['--dangerously-bypass-approvals-and-sandbox'] : tier === 'restricted' ? ['-s', 'read-only'] : ['-s', 'workspace-write']);
 // -c overrides that connect Codex to the pichat MCP server for this run only. The bearer is read
 // from env PICHAT_MCP_TOKEN (bearer_token_env_var), so the token is in no argv and no file. Tool
 // calls are pre-approved: exec mode cannot ask. Codex only runs for commanders (project/full), so
@@ -5593,7 +5596,7 @@ function codexCommand(config, tier, s, addDirs, mcp) {
   if (s.started) args.push('resume', s.id);
   args.push('--json', '--skip-git-repo-check');
   if (tier === 'full') args.push('--dangerously-bypass-approvals-and-sandbox');
-  else if (s.started) args.push('-c', 'sandbox_mode="workspace-write"');
+  else if (s.started) args.push('-c', `sandbox_mode="${tier === 'restricted' ? 'read-only' : 'workspace-write'}"`);
   else args.push(...codexSandbox(tier));
   if (tier === 'project') {
     // exec resume has no --add-dir, so the group's project dir goes in as writable_roots on every run
@@ -7352,7 +7355,7 @@ export function planReply(receipt, text, lang) {
 function coordPrompt(group, bot, lang, nonce) {
   const cli = `node "${SCRIPT}" coord`;
   const roster = (bot.helpers || []).map(h => `${cleanName(h.name, nonce)} (${cleanName(h.id, nonce)})`).join(', ');
-  const names = [...coordTools].filter(n => group.builtinTools?.includes(n)).join(', ');
+  const names = (Array.isArray(group.builtinTools) ? group.builtinTools : []).filter(isValidCoordTool).join(', ');
   return tr(lang,
     `本轮可用的协作命令为 ${names}。用终端运行 ${cli} <工具名>，参数为从标准输入读取的一个 JSON 对象。例如把 {"action":"status"} 通过标准输入传给 ${cli} swarm。下文的同名调用都走这个命令。只用本轮权限，不读本机配对配置、不写临时脚本、不修改全局 MCP。直属下属 ${roster || '无'}。`,
     `Use ${cli} <tool> with a single JSON object on stdin for these tools: ${names}. For example, pass {"action":"status"} to ${cli} swarm. All references to those tools below use this command. Use only this turn's authority. Do not read pairing files, write ad hoc scripts or change global MCP settings. Direct reports: ${roster || 'none'}.`);

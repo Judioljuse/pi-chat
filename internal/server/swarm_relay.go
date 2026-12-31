@@ -183,7 +183,7 @@ func (s *Server) acceptRelay(tx *sql.Tx, after *[]func(), a, sender *actor, p *s
 		return nil, err
 	}
 	v := parent.Steps[0]
-	task, err := s.createTaskTx(tx, after, sender, parent.Group, newTask{taskDependencies: taskDependencies{DependsOn: []string{}}, swarmID: parent.ID, swarmStep: v.Key, Title: title, Goal: title,
+	task, err := s.createTaskTx(tx, after, sender, parent.Group, newTask{taskDependencies: taskDependencies{DependsOn: []string{}}, swarmID: parent.ID, swarmStep: v.Key, WorkstreamID: parent.WorkstreamID, Title: title, Goal: title,
 		SourceSeq: p.RelaySeq, origin: taskOrigin{p.Origin, p.Source}, Status: "doing", Assignee: &v.Worker})
 	if err != nil {
 		return nil, err

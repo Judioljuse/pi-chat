@@ -680,7 +680,26 @@ func (s *Server) createRunToken(c *ctx) (any, error) {
 		nullStr(cleanSession(req.Session)), nullStr(cleanLabel(req.Host, 64)), tier, req.ExecutionID, dispatchTaskID, dispatchRole, store.Hash(tok)); err != nil {
 		return nil, err
 	}
+	sameOwnerPeer := false
+	if tier == "restricted" {
+		var peerOK bool
+		err := tx.QueryRow(`SELECT EXISTS(
+			SELECT 1 FROM messages m
+			JOIN principals au ON au.id=m.author_id
+			JOIN principals ag ON ag.id=?1
+			WHERE m.group_id=?2 AND m.seq>=?3 AND m.seq<=?4 AND m.recalled_at IS NULL
+			AND au.kind='agent' AND au.disabled=0 AND au.deleted_at IS NULL
+			AND au.owner_id=ag.owner_id AND au.id<>ag.id
+			AND COALESCE(json_extract(m.via,'$.tier'),'')<>'restricted'
+		)`, c.a.ID, req.GroupID, req.FromSeq, req.UntilSeq).Scan(&peerOK)
+		if err == nil && peerOK {
+			sameOwnerPeer = true
+		}
+	}
 	res := obj{"workContext": 1, "authorityVersion": c.a.AuthorityVersion, "token": tok, "expiresAt": exp, "commander": commander, "tier": tier}
+	if sameOwnerPeer {
+		res["sameOwnerPeer"] = true
+	}
 	if dispatchTaskID != "" {
 		res["dispatchTaskId"] = dispatchTaskID
 		res["dispatchRole"] = dispatchRole

@@ -56,8 +56,9 @@ type swarmRequest struct {
 	ID        string       `json:"id,omitempty"`
 	Revision  int64        `json:"revision,omitempty"`
 	Lead      string       `json:"lead,omitempty"`
-	Goal      string       `json:"goal,omitempty"`
-	SourceSeq int64        `json:"sourceSeq,omitempty"`
+	Goal         string       `json:"goal,omitempty"`
+	WorkstreamID string       `json:"workstreamId,omitempty"`
+	SourceSeq    int64        `json:"sourceSeq,omitempty"`
 	Steps     []swarmSpec  `json:"steps,omitempty"`
 	Limit     int          `json:"maxParallel,omitempty"`
 	PerHost   int          `json:"perHost,omitempty"`
@@ -96,6 +97,7 @@ type swarmStep struct {
 	Progress   string       `json:"progress,omitempty"`
 	ProgressAt int64        `json:"progressAt,omitempty"`
 	Child      string       `json:"child,omitempty"`
+	Children   []string     `json:"children,omitempty"`
 }
 type swarmRun struct {
 	Urgent       bool                     `json:"urgent,omitempty"`
@@ -122,6 +124,7 @@ type swarmRun struct {
 	Created      int64                    `json:"createdAt"`
 	Updated      int64                    `json:"updatedAt"`
 	Goal         string                   `json:"goal"`
+	WorkstreamID string                   `json:"workstreamId,omitempty"`
 	Limit        int                      `json:"maxParallel"`
 	PerHost      int                      `json:"perHost"`
 	Steps        []*swarmStep             `json:"steps"`
@@ -188,8 +191,8 @@ func (s *Server) swarmSave(tx *sql.Tx, after *[]func(), r *swarmRun) error {
 			}
 		}
 	}
-	_, err := tx.Exec(`INSERT INTO swarm_runs(id,group_id,lead_id,origin,source_seq,state,revision,plan,created_at,updated_at,next_check)
- VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET plan=excluded.plan,state=excluded.state,revision=excluded.revision,updated_at=excluded.updated_at,next_check=excluded.next_check`, r.ID, r.Group, r.Lead, r.Origin, r.Source, r.State, r.Revision, mustJSON(r), r.Created, r.Updated, next)
+	_, err := tx.Exec(`INSERT INTO swarm_runs(id,group_id,lead_id,origin,source_seq,state,revision,plan,created_at,updated_at,next_check,workstream_id)
+ VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET plan=excluded.plan,state=excluded.state,revision=excluded.revision,updated_at=excluded.updated_at,next_check=excluded.next_check,workstream_id=excluded.workstream_id`, r.ID, r.Group, r.Lead, r.Origin, r.Source, r.State, r.Revision, mustJSON(r), r.Created, r.Updated, next, r.WorkstreamID)
 	if err != nil {
 		return err
 	}
@@ -256,7 +259,13 @@ func (s *Server) swarmPlan(tx *sql.Tx, a *actor, req swarmRequest) (*swarmRun, e
 	if req.Limit < 1 || req.Limit > 10 || req.PerHost < 1 || req.PerHost > req.Limit {
 		return nil, badRequest("并行上限为 1 到 10，同机上限不能超过并行上限")
 	}
-	r := &swarmRun{Urgent: req.Urgent, ID: store.NewID("sw_"), Created: now(), State: "running", Goal: goal, Limit: req.Limit, PerHost: req.PerHost, Lead: req.Lead}
+	r := &swarmRun{Urgent: req.Urgent, ID: store.NewID("sw_"), Created: now(), State: "running", Goal: goal, WorkstreamID: strings.TrimSpace(req.WorkstreamID), Limit: req.Limit, PerHost: req.PerHost, Lead: req.Lead}
+	if r.WorkstreamID != "" {
+		ownerID := s.ownerOfActor(tx, a)
+		if err := s.checkWorkstreamOwner(tx, ownerID, r.WorkstreamID); err != nil {
+			return nil, err
+		}
+	}
 	if req.branch != nil {
 		r.Parent = req.branch
 		r.Origin = req.branch.Group
