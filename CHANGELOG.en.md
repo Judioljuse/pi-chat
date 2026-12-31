@@ -2,6 +2,27 @@
 
 **English** · [简体中文](CHANGELOG.md)
 
+## v1.25.1
+
+**Fixed workstream flowchart edge derivation and added free node dragging, canvas panning, and zooming.** Multi-level Swarms and detached follow-up tasks attached to one workstream now lay out cleanly by real dependency, hierarchy, and phase-gate relationships instead of stacking unrelated cards into column 1 with arbitrary arrows.
+
+**Upgrade note** No database schema change (stays on schema 67). Update the server from **Admin → Version & Update** and refresh the page.
+
+### Fixes & Improvements
+
+- **Accurate workstream DAG layout (`web-src/src/lib/flow-graph.ts`)**:
+  - Distinguishes **Dependency** (solid: `dependsOn` / `reviewOf` / `reworkOf` / `step.needs`), **Delegated** (dotted: parent Swarm step → child Swarm entry steps and `parentTaskId`), and **Next phase** (dashed: links unlinked follow-up tasks only to completed gate/sink nodes finished before the task was created).
+  - Removed the fallback that fabricated arrows to `columns[ci-1][0]`, and kept sibling steps within the same child Swarm aligned in one column regardless of creation-time skew.
+  - Added barycenter + stage-tag within-column ordering to minimize crossings, and replaced misleading `Stage 1B` card badges with consistent column step numbers (`Step 1 / 2 / ...`).
+- **Interactive draggable canvas (`WorkstreamFlow`)**:
+  - Drag any node freely to rearrange the graph with live edge re-routing (supports forward, reverse, and vertical connections), persisted per workstream in `localStorage` with a one-click **Reset** button.
+  - Supports blank-canvas drag panning, `Ctrl/⌘ + scroll` zooming, toolbar zoom/fit controls, and responsive `ResizeObserver` auto-fit with zero page overflow on tablet and mobile.
+
+### Testing
+
+- Added `web-src/src/lib/flow-graph.test.mjs` covering the 8-node cross-workspace topology and chronological fallback; all frontend unit tests and Vite build pass.
+- Verified live across `1440×900`, `820×1080`, and `390×844` in headless Chromium with real pointer drag tests (`0` JS errors, `0` horizontal overflow, drag persistence confirmed).
+
 ## v1.25.0
 
 **First-class cross-workspace workstreams, multi-round `swarm branch`, full `agy` built-in tool parity (including memory tidy), and same-owner peer read-only collaboration.** You can now group Swarms and delegated tasks across workspaces into one persistent workstream without interrupting running jobs; completed child Swarms no longer block starting Phase 2/3 rounds on the same parent step; `agy`'s `coord` bridge now follows the server's enabled built-in tools instead of a hardcoded 7-tool subset, and obsolete v1.6.0 bans on Swarm helper execution and multi-group batching are retired.
