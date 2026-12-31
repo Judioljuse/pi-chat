@@ -26,6 +26,8 @@ import {
   type GoalStructure,
   type GoalType,
   type WorkGoal,
+  type WorkJob,
+  type WorkLiveTurn,
   type Workstream,
 } from '@/lib/work-goals'
 import type { TaskRenderer } from './task-row'
@@ -84,6 +86,8 @@ interface Props {
   selected?: string
   goals: WorkGoal[]
   workstreams?: Workstream[]
+  jobs?: WorkJob[]
+  working?: WorkLiveTurn[]
   allTasks?: Task[]
   onReload?: () => void
   onJump?: (gid: string, seq: number) => void
@@ -93,7 +97,7 @@ interface Props {
   filters: Filters
   setFilters: (v: Filters) => void
 }
-export function GoalBrowser({ selected, goals, workstreams = [], allTasks = [], onReload = () => {}, onJump = () => {}, list, onList, render, filters, setFilters }: Props) {
+export function GoalBrowser({ selected, goals, workstreams = [], jobs = [], working = [], allTasks = [], onReload = () => {}, onJump = () => {}, list, onList, render, filters, setFilters }: Props) {
   const { status, stale } = useDecisionStatus()
   const me = useStore((s) => s.me?.id)
   const groups = useStore((s) => s.groups)
@@ -590,7 +594,7 @@ export function GoalBrowser({ selected, goals, workstreams = [], allTasks = [], 
             </a>
           )}
           {active ? (
-            <GoalDetail goal={active} workstreams={workstreams} render={render} onReload={onReload} onJump={onJump} />
+            <GoalDetail goal={active} workstreams={workstreams} jobs={jobs} working={working} allTasks={allTasks} render={render} onReload={onReload} onJump={onJump} />
           ) : selected ? (
             <Empty title={t('无法打开这个目标')}>
               <a className="text-brand" href="#/tasks">

@@ -2,6 +2,30 @@
 
 **English** · [简体中文](CHANGELOG.md)
 
+## v1.26.0
+
+**Live background job visibility on task cards, separated business progress timestamps, and Multica-inspired live execution telemetry.** Long-running background jobs are no longer black boxes: Listeners report 60-second liveness heartbeats and sanitized log tails, flagging quiet jobs after 30 minutes with no new output. Task cards and workstream flow nodes now show active agent turns alongside matched background jobs, and stale `human_summary` text no longer masks newer `progress` updates.
+
+**Before upgrading** Back up your data directory first, then upgrade both the server and every Listener (60s job heartbeats and explicit `taskId` binding require the updated Listener; existing unbound running jobs for an agent's sole `doing` task in a group are matched automatically). First startup runs a strictly additive SQLite migration from schema 67 to 68 (adds `heartbeat_at`, `last_output_at`, `tail_output` to `jobs`, `summary_at` to `tasks`, and refreshes `live_tasks`).
+
+### Highlights
+
+- **Live background job heartbeats & output tails (zero LLM tokens)**:
+  - `POST /api/v1/jobs` auto-binds `swarmTask` or the agent's sole `doing` task in that group; `pichat job` also supports `--task <taskId>` and `PICHAT_TASK_ID`.
+  - Added `POST /api/v1/jobs/{id}/beat` (job-secret authenticated): Listeners report liveness heartbeats every 60s along with the last 10 ANSI-stripped log lines, bumping `last_output_at` only when output actually changes.
+  - Job completion persists final sanitized tail output so abnormal exits display exit codes and tail errors directly on the task card.
+- **Fixed stale summary override & misleading timestamps**:
+  - Added `tasks.summary_at`; when `progress_at > summary_at`, task details and flow nodes display the newer `progress` instead of an older `human_summary`.
+  - Attaching or detaching tasks in a workstream no longer updates `tasks.updated_at`; flow node details explicitly show **Last progress**.
+- **Multica-inspired live execution visibility**:
+  - `GET /work-overview` now returns active/recent `jobs` and in-memory live turns `working` (`s.work.list`).
+  - Flow nodes show compact execution pills (`Running: ...`, `Job 4h 55m · out 2m ago`, `No output for 38m`, `Exit 137`), while task details show live turn bars and expandable job log tails; polling automatically accelerates to 15s while work is active.
+
+### Testing
+
+- Added `TestV126LiveJobHeartbeatTailAndSummaryAt` (`-race`), `listener/pichat-listen.v126.test.mjs`, and `web-src/src/lib/live-execution.test.mjs`.
+- Full Go, Listener, Frontend test suites, Vite build, and 3-viewport headless Chromium QA pass.
+
 ## v1.25.1
 
 **Fixed workstream flowchart edge derivation and added free node dragging, canvas panning, and zooming.** Multi-level Swarms and detached follow-up tasks attached to one workstream now lay out cleanly by real dependency, hierarchy, and phase-gate relationships instead of stacking unrelated cards into column 1 with arbitrary arrows.

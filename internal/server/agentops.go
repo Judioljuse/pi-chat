@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -481,9 +482,16 @@ func (s *Server) postJob(c *ctx) (any, error) {
 			if err != nil || t.GroupID != gid || t.Status == "done" || t.Status == "cancelled" || (!canEditTask(a, t) && !opsCommander(a)) {
 				return badRequest("后台任务只能绑定本群未完成且自己有权操作的任务")
 			}
+		} else if r.SwarmTask != "" {
+			boundTaskID = r.SwarmTask
+		} else {
+			if doingIDs, err := scanStrings(tx.Query(`SELECT id FROM live_tasks WHERE group_id=? AND assignee_id=? AND status='doing' LIMIT 2`, gid, a.ID)); err == nil && len(doingIDs) == 1 {
+				boundTaskID = doingIDs[0]
+			}
 		}
-		_, err := tx.Exec(`INSERT INTO jobs(id,agent_id,group_id,label,commander,secret_hash,timeout_min,started_at,queued,wait_note,swarm_task,task_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
-			id, a.ID, gid, label, b2i(opsCommander(a)), store.Hash(secret), tmo, now(), b2i(r.Queued), truncRunes(strings.TrimSpace(r.Wait), 200), nullStr(r.SwarmTask), nullStr(boundTaskID))
+		tsNow := now()
+		_, err := tx.Exec(`INSERT INTO jobs(id,agent_id,group_id,label,commander,secret_hash,timeout_min,started_at,queued,wait_note,swarm_task,task_id,heartbeat_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			id, a.ID, gid, label, b2i(opsCommander(a)), store.Hash(secret), tmo, tsNow, b2i(r.Queued), truncRunes(strings.TrimSpace(r.Wait), 200), nullStr(r.SwarmTask), nullStr(boundTaskID), tsNow)
 		if err != nil {
 			return err
 		}
@@ -557,6 +565,53 @@ func (s *Server) jobStarted(c *ctx) (any, error) {
 	return obj{"start": start}, err
 }
 
+// POST /jobs/{id}/beat {secret, tail, outputChanged}: lightweight liveness heartbeat & sanitized
+// output tail from a running detached job (zero LLM tokens).
+func (s *Server) jobBeat(c *ctx) (any, error) {
+	id := c.r.PathValue("id")
+	var r struct {
+		Secret        string `json:"secret"`
+		Tail          string `json:"tail"`
+		OutputChanged *bool  `json:"outputChanged"`
+	}
+	if err := c.decode(&r); err != nil {
+		return nil, err
+	}
+	var hash []byte
+	if err := s.db.R.QueryRow(`SELECT secret_hash FROM jobs WHERE id=? AND status='running'`, id).Scan(&hash); err != nil ||
+		subtle.ConstantTimeCompare(hash, store.Hash(r.Secret)) != 1 {
+		return nil, errf(404, "not_found", "没有这个后台任务")
+	}
+	tail := cleanJobTail(r.Tail)
+	tsNow := now()
+	err := s.tx(func(tx *sql.Tx, after *[]func()) error {
+		var prevTail, boundTaskID, swarmTask string
+		if err := tx.QueryRow(`SELECT tail_output, coalesce(task_id,''), coalesce(swarm_task,'') FROM jobs WHERE id=? AND status='running'`, id).Scan(&prevTail, &boundTaskID, &swarmTask); err != nil {
+			return errNotFound()
+		}
+		changed := (r.OutputChanged != nil && *r.OutputChanged) || (tail != "" && tail != prevTail)
+		if changed {
+			if _, err := tx.Exec(`UPDATE jobs SET heartbeat_at=?, last_output_at=?, tail_output=? WHERE id=? AND status='running'`, tsNow, tsNow, tail, id); err != nil {
+				return err
+			}
+			tid := boundTaskID
+			if tid == "" {
+				tid = swarmTask
+			}
+			if tid != "" {
+				_, _ = tx.Exec(`UPDATE tasks SET last_active_at=? WHERE id=?`, tsNow, tid)
+			}
+			return nil
+		}
+		_, err := tx.Exec(`UPDATE jobs SET heartbeat_at=? WHERE id=? AND status='running'`, tsNow, id)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return obj{"ok": true, "heartbeatAt": tsNow}, nil
+}
+
 // POST /jobs/{id}/done {secret, exitCode, tail}: the detached job process reports back with the
 // secret it got at start (the run token that started it has usually expired by then).
 func (s *Server) jobDone(c *ctx) (any, error) {
@@ -614,7 +669,13 @@ func (s *Server) endJob(id, status string, code *int, tail, errText string) (obj
 		if queued && status == "done" {
 			return errf(409, "job_not_started", "后台任务仍在排队，确认启动后才能报告完成")
 		}
-		if _, err = tx.Exec(`UPDATE jobs SET status=?,exit_code=?,ended_at=? WHERE id=?`, status, code, now(), id); err != nil {
+		tsNow := now()
+		finalTail := cleanJobTail(tail)
+		if finalTail == "" {
+			finalTail = cleanJobTail(errText)
+		}
+		if _, err = tx.Exec(`UPDATE jobs SET status=?,exit_code=?,ended_at=?,heartbeat_at=?,tail_output=CASE WHEN ?<>'' THEN ? ELSE tail_output END,last_output_at=CASE WHEN ?<>'' THEN ? ELSE last_output_at END WHERE id=?`,
+			status, code, tsNow, tsNow, finalTail, finalTail, finalTail, tsNow, id); err != nil {
 			return err
 		}
 		if boundTaskID != "" && task == "" {
@@ -666,6 +727,28 @@ func (s *Server) endJob(id, status string, code *int, tail, errText string) (obj
 		go s.dispatchHint(agent)
 	}
 	return receipt, nil
+}
+
+var ansiCSIRe = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]`)
+
+// cleanJobTail strips ANSI escapes, keeps up to the last 12 non-empty lines, and caps to 2000 runes.
+func cleanJobTail(raw string) string {
+	s := ansiCSIRe.ReplaceAllString(raw, "")
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	s = strings.ReplaceAll(s, "\r", "\n")
+	parts := strings.Split(s, "\n")
+	lines := make([]string, 0, len(parts))
+	for _, ln := range parts {
+		trimmed := strings.TrimRight(ln, " \t")
+		if trimmed != "" {
+			lines = append(lines, trimmed)
+		}
+	}
+	if len(lines) > 12 {
+		lines = lines[len(lines)-12:]
+	}
+	out := strings.Join(lines, "\n")
+	return truncTail(out, 2000)
 }
 
 // truncTail keeps the last n runes.

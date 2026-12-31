@@ -1017,7 +1017,8 @@ async function cmdJob({ pos, opt, rest }) {
   const queued = !!(after || mem);
   const wait = [after ? `${new Date(after).toTimeString().slice(0, 5)} 以后` : '', mem ? `空闲内存 ≥ ${fmtMem(mem)}` : ''].filter(Boolean).join('、');
   const swarmTask = process.env.PICHAT_SWARM_TASK;
-  const body = { groupId, label, ...(swarmTask ? { swarmTask } : {}), ...(opt['timeout-min'] ? { timeoutMin: Number(opt['timeout-min']) } : {}), ...(queued ? { queued: true, wait } : {}) };
+  const taskId = opt.task && opt.task !== true ? String(opt.task).trim() : (process.env.PICHAT_TASK_ID || '');
+  const body = { groupId, label, ...(swarmTask ? { swarmTask } : {}), ...(taskId ? { taskId } : {}), ...(opt['timeout-min'] ? { timeoutMin: Number(opt['timeout-min']) } : {}), ...(queued ? { queued: true, wait } : {}) };
   let res;
   try { res = await api(creds.server, creds.token, 'POST', '/jobs', body, creds.headers); } catch (e) { die(e.message); }
   const id = res.job.id;
@@ -1301,6 +1302,29 @@ async function waitInQueue(id, after, mem, label) {
   return cleanup;
 }
 
+// readJobTail reads the last bytes of a job log, strips ANSI escapes, keeps up to maxLines non-empty lines capped to maxChars.
+export function readJobTail(logPath, maxBytes = 4096, maxLines = 10, maxChars = 1800) {
+  if (!logPath) return { size: 0, tail: '' };
+  try {
+    const st = fs.statSync(logPath);
+    if (!st.size) return { size: 0, tail: '' };
+    const n = Math.min(st.size, maxBytes);
+    const buf = Buffer.alloc(n);
+    const fd = fs.openSync(logPath, 'r');
+    try { fs.readSync(fd, buf, 0, n, st.size - n); } finally { fs.closeSync(fd); }
+    const cleaned = buf.toString('utf8')
+      .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '')
+      .replace(/\r\n/g, '\n')
+      .replace(/\r/g, '\n');
+    const lines = cleaned.split('\n').map((ln) => ln.trimEnd()).filter(Boolean).slice(-maxLines);
+    let tail = lines.join('\n');
+    if (tail.length > maxChars) tail = tail.slice(-maxChars);
+    return { size: st.size, tail };
+  } catch {
+    return { size: 0, tail: '' };
+  }
+}
+
 // job-run <id> (internal): runs PICHAT_JOB_CMD in a shell, then reports exit code and output tail.
 async function cmdJobRun({ pos }) {
   const id = pos[1], secret = process.env.PICHAT_JOB_SECRET, server = process.env.PICHAT_JOB_SERVER, cmd = process.env.PICHAT_JOB_CMD;
@@ -1358,11 +1382,33 @@ async function cmdJobRun({ pos }) {
   }
   console.log(`[${new Date().toISOString()}] 开始：${display}`);
   const t0 = Date.now();
+  const beatMs = Math.max(200, Number(process.env.PICHAT_JOB_BEAT_MS) || 60000);
+  let lastSize = -1, lastTail = '', beatStopped = false, beating = false;
+  const sendBeat = async () => {
+    if (beatStopped || beating) return;
+    beating = true;
+    try {
+      const snap = readJobTail(log);
+      const outputChanged = lastSize >= 0 ? (snap.size !== lastSize || snap.tail !== lastTail) : !!snap.tail;
+      lastSize = snap.size;
+      lastTail = snap.tail;
+      await api(server, '', 'POST', `/jobs/${id}/beat`, { secret, tail: snap.tail, outputChanged });
+    } catch {
+      // Best-effort heartbeat; never fail or restart the running job.
+    } finally {
+      beating = false;
+    }
+  };
+  const firstBeat = setTimeout(sendBeat, Math.min(3000, beatMs));
+  const beatTimer = setInterval(sendBeat, beatMs);
   const code = await new Promise((res) => {
     const c = spawn(file, args, { stdio: ['ignore', 'inherit', 'inherit'], env: process.env });
     c.on('error', (e) => { console.log(`启动失败：${e.message}`); res(127); });
     c.on('exit', (c2, sig) => res(c2 ?? (sig ? 128 : 1)));
   });
+  beatStopped = true;
+  clearTimeout(firstBeat);
+  clearInterval(beatTimer);
   console.log(`[${new Date().toISOString()}] 结束：退出码 ${code}，用时 ${Math.round((Date.now() - t0) / 1000)}s`);
   let tail = '';
   try {

@@ -21,8 +21,8 @@ export interface FlowGraph {
   positions: Record<string, FlowNodePos>
 }
 
-export const FLOW_NODE_W = 196
-export const FLOW_NODE_H = 108
+export const FLOW_NODE_W = 204
+export const FLOW_NODE_H = 128
 export const FLOW_COL_GAP = 64
 export const FLOW_ROW_GAP = 20
 export const FLOW_PAD = 24

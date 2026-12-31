@@ -171,8 +171,51 @@ func (s *Server) getWorkOverview(c *ctx) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	jobs := []obj{}
+	sinceJob := now() - 86400_000
+	jrows, jerr := tx.Query(`SELECT id,agent_id,group_id,coalesce(task_id,''),coalesce(swarm_task,''),label,status,exit_code,queued,wait_note,started_at,coalesce(ended_at,0),heartbeat_at,last_output_at,tail_output,timeout_min
+		FROM jobs
+		WHERE group_id IN (SELECT value FROM json_each(?))
+		AND (status='running' OR ended_at>=?)
+		ORDER BY status='running' DESC, COALESCE(NULLIF(ended_at,0), started_at) DESC, id
+		LIMIT 100`, mustJSON(gids), sinceJob)
+	if jerr != nil {
+		return nil, jerr
+	}
+	for jrows.Next() {
+		var jid, aid, jgid, tid, stask, label, status, waitNote, tailOut string
+		var exitCode sql.NullInt64
+		var queued bool
+		var startedAt, endedAt, heartbeatAt, lastOutAt int64
+		var tmo int
+		if err := jrows.Scan(&jid, &aid, &jgid, &tid, &stask, &label, &status, &exitCode, &queued, &waitNote, &startedAt, &endedAt, &heartbeatAt, &lastOutAt, &tailOut, &tmo); err != nil {
+			jrows.Close()
+			return nil, err
+		}
+		var code any
+		if exitCode.Valid {
+			code = exitCode.Int64
+		}
+		jobs = append(jobs, obj{
+			"id": jid, "agentId": aid, "groupId": jgid, "taskId": tid, "swarmTask": stask,
+			"label": label, "status": status, "exitCode": code, "queued": queued, "waitNote": waitNote,
+			"startedAt": startedAt, "endedAt": endedAt, "heartbeatAt": heartbeatAt, "lastOutputAt": lastOutAt,
+			"tailOutput": tailOut, "timeoutMin": tmo,
+		})
+	}
+	jrows.Close()
+	if err = jrows.Err(); err != nil {
+		return nil, err
+	}
 	if err = s.finishWorkstreamRead(tx, user, gids); err != nil {
 		return nil, err
+	}
+	working := []obj{}
+	for _, g := range gids {
+		for _, w := range s.work.list(g) {
+			w["groupId"] = g
+			working = append(working, w)
+		}
 	}
 	agents := map[string]obj{}
 	arows, aerr := s.db.R.Query(`SELECT DISTINCT p.id, COALESCE(p.last_seen_at,0) FROM principals p
@@ -188,7 +231,7 @@ func (s *Server) getWorkOverview(c *ctx) (any, error) {
 		}
 		arows.Close()
 	}
-	return etagJSON(c, obj{"tasks": tasks, "plans": plans, "workstreams": workstreams, "dispatch": dispatch, "clipped": clipped, "agents": agents})
+	return etagJSON(c, obj{"tasks": tasks, "plans": plans, "workstreams": workstreams, "jobs": jobs, "working": working, "dispatch": dispatch, "clipped": clipped, "agents": agents})
 }
 
 func fillWorkPlans(tx *sql.Tx, plans map[string]*workPlan, ids []string, dispatch map[string]string, user string) error {

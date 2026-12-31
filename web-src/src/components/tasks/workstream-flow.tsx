@@ -11,7 +11,9 @@ import {
 import { fmtDateTime } from '@/lib/format'
 import { t, tp } from '@/lib/t'
 import { cn } from '@/lib/utils'
-import { closed, sourcePath, type WorkGoal, type WorkPart } from '@/lib/work-goals'
+import { closed, sourcePath, type WorkGoal, type WorkJob, type WorkLiveTurn, type WorkPart } from '@/lib/work-goals'
+import { matchTaskExecution } from '@/lib/live-execution'
+import { ExecutionNodePill, LiveExecutionStrip } from './live-execution'
 import { DeliverableInlineBar, type TaskDeliverable } from './task-deliverables'
 import type { TaskRenderer } from './task-row'
 
@@ -124,12 +126,18 @@ function edgeDash(kind: FlowEdge['kind']) {
 
 export function WorkstreamFlow({
   goal,
+  allTasks = [],
+  jobs = [],
+  working = [],
   deliverablesByTask,
   onPreview,
   render,
   phaseTag,
 }: {
   goal: WorkGoal
+  allTasks?: import('@/lib/tasks').Task[]
+  jobs?: WorkJob[]
+  working?: WorkLiveTurn[]
   deliverablesByTask: Record<string, TaskDeliverable[]>
   onPreview: (d: TaskDeliverable) => void
   render: TaskRenderer
@@ -370,8 +378,14 @@ export function WorkstreamFlow({
   }
 
   const active = goal.parts.find((p) => p.key === selectedKey) ?? goal.parts[0]
+  const execScopeTasks = allTasks.length ? allTasks : goal.tasks
+  const activeExec = useMemo(
+    () => matchTaskExecution(active?.task, execScopeTasks, jobs, working),
+    [active?.task, execScopeTasks, jobs, working],
+  )
   if (!active) return null
   const activeDelivs = active.task ? deliverablesByTask[active.task.id] ?? [] : []
+  const lastProgressTs = active.progressAt || active.task?.progressAt || active.task?.lastActiveAt || active.task?.updatedAt || 0
   const hasCustomLayout = Object.keys(overrides).length > 0
   const canvasHeight = clamp(Math.round(bounds.h * 0.92), 300, 480)
 
@@ -528,6 +542,7 @@ export function WorkstreamFlow({
                   {phaseTag(part.phase)}
                 </div>
                 <div className="line-clamp-2 text-[13px] font-semibold leading-5 text-foreground">{part.title}</div>
+                <ExecutionNodePill exec={matchTaskExecution(part.task, execScopeTasks, jobs, working)} />
                 <div className="flex items-center justify-between gap-2 text-[12px] text-muted-foreground tabular-nums">
                   <span className="truncate">{part.person || t('未分配')}</span>
                   {count > 0 && <span className="shrink-0">{tp('{n} 份交付', count)}</span>}
@@ -547,9 +562,10 @@ export function WorkstreamFlow({
           {phaseTag(active.phase)}
         </div>
         {active.progress && <p className="text-[13px] leading-5 text-body">{active.progress}</p>}
+        <LiveExecutionStrip exec={activeExec} person={active.person} />
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] text-muted-foreground tabular-nums">
           <span>{t('负责人：{name}', { name: active.person || t('未分配') })}</span>
-          {active.task?.updatedAt ? <span>{fmtDateTime(active.task.updatedAt)}</span> : null}
+          {lastProgressTs > 0 ? <span>{t('最后进展 {time}', { time: fmtDateTime(lastProgressTs) })}</span> : null}
           {active.task?.deliverySeq ? (
             <a
               href={sourcePath(active.task.groupId, active.task.deliverySeq)}

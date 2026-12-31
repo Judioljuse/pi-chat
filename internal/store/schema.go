@@ -1517,4 +1517,14 @@ CREATE INDEX ix_swarm_runs_workstream ON swarm_runs(workstream_id) WHERE workstr
 DROP VIEW IF EXISTS live_tasks;
 CREATE VIEW live_tasks AS SELECT * FROM tasks t
  WHERE NOT EXISTS(SELECT 1 FROM task_trash b WHERE b.task_id=t.id);
+`,
+	// 68: Live background job heartbeat/tail visibility and task summary_at (v1.26.0). Strictly additive.
+	`
+ALTER TABLE jobs ADD COLUMN heartbeat_at INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE jobs ADD COLUMN last_output_at INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE jobs ADD COLUMN tail_output TEXT NOT NULL DEFAULT '';
+ALTER TABLE tasks ADD COLUMN summary_at INTEGER NOT NULL DEFAULT 0;
+DROP VIEW IF EXISTS live_tasks;
+CREATE VIEW live_tasks AS SELECT * FROM tasks t
+ WHERE NOT EXISTS(SELECT 1 FROM task_trash b WHERE b.task_id=t.id);
 `}

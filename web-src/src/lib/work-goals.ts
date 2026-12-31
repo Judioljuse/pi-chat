@@ -5,6 +5,9 @@ import type { Decision } from './types.ts'
 import type { SwarmRun, SwarmStep } from './swarm.ts'
 import { parsePrefix, parseProgress, taskBlocker } from './workstream.ts'
 import { reason as stepReason } from './swarm-reason.ts'
+import type { WorkJob, WorkLiveTurn } from './live-execution.ts'
+
+export type { WorkJob, WorkLiveTurn }
 
 export interface Workstream {
   id: string
@@ -36,6 +39,8 @@ export interface WorkSnapshot {
   plans: WorkPlan[]
   tasks: Task[]
   workstreams?: Workstream[]
+  jobs?: WorkJob[]
+  working?: WorkLiveTurn[]
   dispatch: Record<string, string>
   clipped?: boolean
   agents?: Record<string, { online: boolean; lastSeenAt: number }>
@@ -125,6 +130,7 @@ export type WorkPart = {
   child?: WorkPlan
   phase: Phase
   progress: string
+  progressAt?: number
   depends: string[]
   externalDeps?: ExternalDep[]
   resolvedPrior?: string
@@ -558,11 +564,21 @@ export function buildGoals(data: WorkSnapshot, decisions: Decision[] = [], now =
           resolvedPrior = parent.reading?.title || workTitle(parent.title)
         }
       }
+      const taskHasNewerProgress = !!task?.progress && (task.progressAt || 0) > (task.summaryAt || 0)
+      const freshTaskText = taskHasNewerProgress ? task!.progress : task?.summary || task?.progress || ''
       const progress = readableProgress(
         step?.progress && (step.progressAt || 0) >= (task?.progressAt || 0) && step.progress !== task?.progress
           ? step.progress
-          : task?.reading?.progress || task?.summary || task?.progress || '',
+          : taskHasNewerProgress
+            ? freshTaskText
+            : task?.reading?.progress || freshTaskText,
       )
+      const progressAt =
+        step?.progress && (step.progressAt || 0) >= (task?.progressAt || 0)
+          ? step.progressAt || 0
+          : taskHasNewerProgress
+            ? task?.progressAt || 0
+            : Math.max(task?.progressAt || 0, task?.summaryAt || 0)
       const check = step?.due || task?.nextCheckAt || 0
       if (!closed(phase) && phase !== 'paused' && phase !== 'delegated' && check > now && (!g.check || check < g.check))
         g.check = check
@@ -580,6 +596,7 @@ export function buildGoals(data: WorkSnapshot, decisions: Decision[] = [], now =
         depends,
         resolvedPrior,
         progress,
+        progressAt,
         check,
       })
       if (child) visit(child, depth + 1)

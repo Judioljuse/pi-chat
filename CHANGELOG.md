@@ -2,6 +2,31 @@
 
 [English](CHANGELOG.en.md) · **简体中文**
 
+## v1.26.0
+
+**后台作业实况直通任务卡、区分业务进展时间与整理时间、并借鉴 Multica 补齐实时执行可见性。** 无需再猜长跑后台作业到底是在推进还是早已卡死：Listener 每 60 秒上报存活心跳与脱敏日志尾行，超过 30 分钟无新输出自动标黄提示；任务详情和主线节点同步显示 Agent 当前在执行的实时轮次与关联后台作业；同时修复了旧 `human_summary` 盖住新 `progress`、以及「归入主线」刷新 `updated_at` 的误导问题。
+
+**升级建议** 先备份数据目录，再同时升级服务端与各节点 Listener（60 秒作业心跳与显式 `taskId` 绑定依赖新版 Listener；存量未绑定但同群负责人唯一 `doing` 的在跑作业也会自动匹配展示）。首次启动执行纯增量迁移将 SQLite 从结构 67 升至 68（为 `jobs` 新增 `heartbeat_at` / `last_output_at` / `tail_output`，为 `tasks` 新增 `summary_at`，并刷新 `live_tasks` 视图）。
+
+### 主要改进
+
+- **后台作业心跳与实时输出流（0 额外 Token）**：
+  - `POST /api/v1/jobs` 自动绑定 `swarmTask` 或本群该负责人唯一处于 `doing` 的任务；Listener `pichat job` 新增可选 `--task <taskId>` 与 `PICHAT_TASK_ID`。
+  - 新增 `POST /api/v1/jobs/{id}/beat`（使用作业独立 `secret` 鉴权）：Listener 每 60 秒上报存活心跳及去除 ANSI 转义后的最近 10 行脱敏日志；仅在输出实际变化时更新 `last_output_at` 与 `tail_output`，避免“进程还活着但早已卡死”被掩盖。
+  - 任务结束（`endJob`）同步落盘最后输出尾行，异常退出在任务卡直接展示退出码和末尾报错。
+- **修复旧摘要覆盖新进展与时间误导**：
+  - `tasks` 新增 `summary_at`；当 `progress_at > summary_at` 时，任务详情与主线节点始终展示最新的 `progress`，不再被更早的 `human_summary` 盖住。
+  - 「归入主线」原地调整归属时不再改写任务的 `updated_at`，节点详情明确显示 **`最后进展`** 时间。
+- **Multica 风格实时执行可见性**：
+  - `GET /work-overview` 返回可见群内运行中/近 24 小时结束的 `jobs` 与内存态实时执行轮次 `working`（`s.work.list`）。
+  - 主线流程图节点上新增紧凑实时徽章（执行中活动 / `后台 XhYm · Z前输出` / `久无新输出` / `退出码`），任务详情与独立任务页展示实时轮次条与后台作业卡（支持展开最近输出日志）；当存在活跃作业或实时轮次时，`useWork` 自动以 15s 频率刷新。
+  - 按需保持界面克制，未增加额外的「一键查进展」按钮。
+
+### 测试
+
+- 新增 `TestV126LiveJobHeartbeatTailAndSummaryAt`（`-race` 通过）、`listener/pichat-listen.v126.test.mjs`、`web-src/src/lib/live-execution.test.mjs`，覆盖 schema 68、自动绑定与多任务消歧、心跳与 `last_output_at` 分离、ANSI 清洗、`summaryAt` 优先级、归入主线不改 `updated_at`、以及 30 分钟停滞检测。
+- 全量 Go、Listener（231/231 通过，3 跳过）、前端测试与 Vite 构建及三视口 Chromium 实测均通过。
+
 ## v1.25.1
 
 **修复主线流程图衔接逻辑，并支持自由拖动节点、平移与缩放画布。** 归入同一条主线的多层 Swarm 与独立直派任务现在会按真实的「前置依赖 / 层级派生 / 阶段衔接」自动分层排列，不再把无关任务堆进第一列或连出错误的跨列箭头；画布支持自由拖动调整节点位置（自动保存在本地）、拖空白处平移及 `⌘/Ctrl+滚轮` 缩放。

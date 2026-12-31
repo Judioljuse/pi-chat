@@ -41,9 +41,13 @@ import {
   type GoalType,
   type Phase,
   type WorkGoal,
+  type WorkJob,
+  type WorkLiveTurn,
   type WorkPart,
   type Workstream,
 } from '@/lib/work-goals'
+import { matchTaskExecution } from '@/lib/live-execution'
+import { LiveExecutionStrip } from './live-execution'
 import { reason } from '@/lib/swarm-reason'
 import { AttachWorkstreamButton } from './workstream-dialog'
 import {
@@ -245,12 +249,18 @@ function Records({ goal }: { goal: WorkGoal }) {
 export function GoalDetail({
   goal: g,
   workstreams = [],
+  jobs: allJobs = [],
+  working = [],
+  allTasks = [],
   render,
   onReload = () => {},
   onJump = () => {},
 }: {
   goal: WorkGoal
   workstreams?: Workstream[]
+  jobs?: WorkJob[]
+  working?: WorkLiveTurn[]
+  allTasks?: import('@/lib/tasks').Task[]
   render: TaskRenderer
   onReload?: () => void
   onJump?: (gid: string, seq: number) => void
@@ -317,9 +327,18 @@ export function GoalDetail({
   const single = g.parts.length === 1 && !g.plans.length
   const focusTask = g.parts.find((p) => p.task && !closed(p.phase))?.task || g.tasks[0]
   const focusReading = focusTask?.reading
+  const focusExec = useMemo(
+    () => matchTaskExecution(focusTask, allTasks.length ? allTasks : g.tasks, allJobs, working),
+    [focusTask, allTasks, g.tasks, allJobs, working],
+  )
+  const focusHasNewerProgress = !!focusTask?.progress && (focusTask.progressAt || 0) > (focusTask.summaryAt || 0)
   const focusBackground = focusReading?.background || (!focusReading ? focusTask?.goal : '')
   const focusNext = !closed(g.phase) ? focusReading?.next : ''
-  const focusPlainSummary = !focusReading && focusTask?.summary && focusTask.summary !== g.summary ? focusTask.summary : ''
+  const focusPlainSummary = focusHasNewerProgress
+    ? focusTask!.progress
+    : !focusReading && focusTask?.summary && focusTask.summary !== g.summary
+      ? focusTask.summary
+      : ''
   // A one-task line can still have two different names, e.g. "Weekly
   // report" and "Check last week's expenses". Keep the action visible.
   const inline = single && (!g.line || g.title === g.parts[0].title)
@@ -458,6 +477,9 @@ export function GoalDetail({
               {t('查看待决定事项')} #{d.seq} ↗
             </a>
           ))}
+          {!(isLine || g.parts.length > 1) && (
+            <LiveExecutionStrip exec={focusExec} person={focusTask?.assignee?.name} />
+          )}
           {allDeliverables.some((d) => d.kind !== 'evidence') && (
             <div className="border-t border-border pt-2">
               <DeliverableInlineBar items={allDeliverables} label={t('交付物')} max={4} onPreview={setPreview} />
@@ -469,6 +491,9 @@ export function GoalDetail({
         <WorkstreamFlow
           key={g.id}
           goal={g}
+          allTasks={allTasks.length ? allTasks : g.tasks}
+          jobs={allJobs}
+          working={working}
           deliverablesByTask={delivMap}
           onPreview={setPreview}
           render={render}

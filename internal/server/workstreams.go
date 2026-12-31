@@ -94,7 +94,6 @@ func (s *Server) attachWorkstreamTx(tx *sql.Tx, after *[]func(), a *actor, owner
 	if remove {
 		targetWS = ""
 	}
-	tsNow := now()
 	// Verify every task belongs to a group this actor is in (and same owner) before updating.
 	for _, rawID := range taskIDs {
 		tid := strings.TrimSpace(rawID)
@@ -111,7 +110,7 @@ func (s *Server) attachWorkstreamTx(tx *sql.Tx, after *[]func(), a *actor, owner
 		if remove && t.WorkstreamID != wsID {
 			continue
 		}
-		if _, err := tx.Exec(`UPDATE tasks SET workstream_id=?, updated_at=? WHERE id=?`, targetWS, tsNow, tid); err != nil {
+		if _, err := tx.Exec(`UPDATE tasks SET workstream_id=? WHERE id=?`, targetWS, tid); err != nil {
 			return err
 		}
 		if updated, err := s.loadTask(tx, tid); err == nil {
@@ -150,11 +149,11 @@ func (s *Server) attachWorkstreamTx(tx *sql.Tx, after *[]func(), a *actor, owner
 		}
 		for _, tid := range linkedIDs {
 			if remove {
-				if _, err := tx.Exec(`UPDATE tasks SET workstream_id=?, updated_at=? WHERE id=? AND workstream_id=?`, "", tsNow, tid, wsID); err != nil {
+				if _, err := tx.Exec(`UPDATE tasks SET workstream_id=? WHERE id=? AND workstream_id=?`, "", tid, wsID); err != nil {
 					return err
 				}
 			} else {
-				if _, err := tx.Exec(`UPDATE tasks SET workstream_id=?, updated_at=? WHERE id=?`, wsID, tsNow, tid); err != nil {
+				if _, err := tx.Exec(`UPDATE tasks SET workstream_id=? WHERE id=?`, wsID, tid); err != nil {
 					return err
 				}
 			}

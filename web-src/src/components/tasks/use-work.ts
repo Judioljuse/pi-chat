@@ -92,7 +92,8 @@ export function useWork(path: string, preserveGroup = false) {
         reload()
       }, 350)
     }
-    const poll = window.setInterval(schedule, disconnected || current?.error ? 15000 : 60000)
+    const hasLive = !!(snapshot?.jobs?.some((j) => j.status === 'running') || (snapshot?.working?.length ?? 0) > 0)
+    const poll = window.setInterval(schedule, disconnected || current?.error || hasLive ? 15000 : 60000)
     window.addEventListener('pichat:swarm', schedule)
     const restore = (event: PageTransitionEvent) => {
       if (event.persisted) schedule()
